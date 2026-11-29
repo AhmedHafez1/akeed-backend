@@ -353,7 +353,7 @@ export class ShopifyApiService {
   async createRecurringApplicationCharge(
     integration: CommerceOutcomeConnection,
     payload: CreateRecurringApplicationChargeInput,
-  ): Promise<string> {
+  ) {
     validateUsageBillingPayload(payload);
     const lineItems = buildSubscriptionLineItems(payload);
 
@@ -384,13 +384,15 @@ export class ShopifyApiService {
       'Shopify billing validation failed',
     );
 
-    const confirmationUrl =
-      response.data.data?.appSubscriptionCreate?.confirmationUrl;
-    if (!confirmationUrl) {
+    const created = response.data.data?.appSubscriptionCreate;
+    if (!created?.confirmationUrl) {
       throw new Error('Shopify billing did not return a confirmation URL');
     }
 
-    return confirmationUrl;
+    return {
+      confirmationUrl: created.confirmationUrl,
+      subscriptionId: created.appSubscription?.id ?? null,
+    };
   }
 
   async getAppSubscriptionStatus(

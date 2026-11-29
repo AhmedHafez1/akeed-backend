@@ -271,17 +271,19 @@ export class ShopifyBillingWebhookService {
       billingStatusUpdatedAt: now,
       billingCanceledAt: isBlockedStatus ? now : null,
     };
-    if (source === 'reconciliation') {
-      const saved =
-        await this.integrationsRepo.reconcileShopifySubscriptionStatus(
-          integration,
-          subscriptionId,
-          updates,
-        );
-      if (!saved) return 'ignored_non_current';
-    } else {
-      await this.integrationsRepo.updateById(integration.id, updates);
-    }
+    const saved =
+      source === 'reconciliation'
+        ? await this.integrationsRepo.reconcileShopifySubscriptionStatus(
+            integration,
+            subscriptionId,
+            updates,
+          )
+        : await this.integrationsRepo.updateCurrentShopifySubscriptionStatus(
+            integration,
+            subscriptionId,
+            updates,
+          );
+    if (!saved) return 'ignored_non_current';
 
     // A subscription that is active again can send its blocked orders.
     if (isActiveStatus) {

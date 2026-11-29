@@ -1,6 +1,10 @@
 import { CommerceOutcomeRegistryService } from '../commerce-outcomes/commerce-outcome-registry.service';
 import { ShopifyOutcomeAdapter } from '../../infrastructure/spokes/shopify/services/shopify-outcome.adapter';
 import { BadGatewayException, BadRequestException } from '@nestjs/common';
+import {
+  USAGE_ALERTS_CONFIG,
+  parseUsageAlertsConfig,
+} from '../../shared/config/usage-alerts.config';
 import { VerificationsService, latestTimestamp } from './verifications.service';
 import type { AuthenticatedUser } from '../auth/guards/dual-auth.guard';
 
@@ -941,6 +945,7 @@ describe('Dashboard cancellation capabilities', () => {
         // The list carries the dashboard's blocked-orders summary too.
         expect(result.page_context?.capacity).toEqual({
           blocked_count: 0,
+          held_orders_state: null,
           mode: 'plan',
           remaining: 30,
           action: 'upgrade',
@@ -955,12 +960,12 @@ describe('Dashboard cancellation capabilities', () => {
 
 describe('Capacity renewal offer', () => {
   it.each([
-    ['active', 'basic'],
-    ['cancelled', null],
-    ['frozen', null],
+    ['active', null, 'out_of_capacity', 'basic'],
+    ['cancelled', 'billing_not_active', 'waiting', null],
+    ['frozen', 'billing_not_active', 'waiting', null],
   ])(
-    'offers renewing a %s Shopify subscription: %s',
-    async (billingStatus, renewPlanId) => {
+    'derives the state and renewal offer for a %s Shopify subscription',
+    async (billingStatus, reason, state, renewPlanId) => {
       const repo = {
         findByOrg: jest.fn().mockResolvedValue([]),
         countByOrg: jest.fn().mockResolvedValue(0),
@@ -971,15 +976,26 @@ describe('Capacity renewal offer', () => {
             id: 'int-1',
             orgId: 'org-1',
             isActive: true,
+            isAutoVerifyEnabled: true,
+            onboardingStatus: 'completed',
             platformType: 'shopify',
             billingStatus,
           },
         ]),
       };
       const service = new VerificationsService(
-        withHeldDefaults(repo) as never,
+        withHeldDefaults({
+          ...repo,
+          countBlocked: jest.fn().mockResolvedValue(3),
+          hasRecoverableBlockedOrder: jest.fn().mockResolvedValue(true),
+        }) as never,
         {
           beginReads: jest.fn(),
+          evaluateAccess: jest.fn().mockReturnValue({ reason }),
+          hasAvailableSlot: jest.fn().mockResolvedValue({
+            available: false,
+            reason: 'plan_limit_reached',
+          }),
           readEntitlement: jest.fn().mockResolvedValue({
             planId: 'basic',
             consumedCount: 300,
@@ -997,8 +1013,127 @@ describe('Capacity renewal offer', () => {
 
       expect(result.page_context?.capacity).toMatchObject({
         action: 'upgrade',
+        held_orders_state: state,
         renew_plan_id: renewPlanId,
       });
+    },
+  );
+
+  it.each([
+    {
+      available: false,
+      autoVerify: true,
+      recoveryEnabled: true,
+      hasCandidate: true,
+      expected: 'out_of_capacity',
+    },
+    {
+      available: true,
+      autoVerify: true,
+      recoveryEnabled: true,
+      hasCandidate: true,
+      expected: 'sending',
+    },
+    {
+      available: true,
+      autoVerify: false,
+      recoveryEnabled: true,
+      hasCandidate: true,
+      expected: 'waiting',
+    },
+    {
+      available: true,
+      autoVerify: true,
+      recoveryEnabled: false,
+      hasCandidate: true,
+      expected: 'waiting',
+    },
+    {
+      available: true,
+      autoVerify: true,
+      recoveryEnabled: true,
+      hasCandidate: false,
+      expected: 'waiting',
+    },
+  ])(
+    'reports $expected with positive credit balance and availability $available',
+    async ({
+      available,
+      autoVerify,
+      recoveryEnabled,
+      hasCandidate,
+      expected,
+    }) => {
+      const slot = jest.fn().mockResolvedValue({
+        available,
+        reason: available ? null : 'INSUFFICIENT_CREDITS',
+      });
+      const hasRecoverableBlockedOrder = jest
+        .fn()
+        .mockResolvedValue(hasCandidate);
+      const service = new VerificationsService(
+        withHeldDefaults({
+          findByOrg: jest.fn().mockResolvedValue([]),
+          countByOrg: jest.fn().mockResolvedValue(0),
+          countBlocked: jest.fn().mockResolvedValue(3),
+          hasRecoverableBlockedOrder,
+        }) as never,
+        {
+          beginReads: jest.fn(),
+          evaluateAccess: jest.fn().mockReturnValue({ reason: null }),
+          hasAvailableSlot: slot,
+          readEntitlement: jest.fn().mockResolvedValue({
+            planId: null,
+            includedLimit: 1,
+            consumedCount: 0,
+            credits: {
+              availableCredits: available ? 1 : 0,
+              spareCredit: available ? 0 : 1,
+            },
+          }),
+        } as never,
+        {
+          findByOrg: jest.fn().mockResolvedValue([
+            {
+              id: 'int-1',
+              orgId: 'org-1',
+              isActive: true,
+              isAutoVerifyEnabled: autoVerify,
+              onboardingStatus: 'completed',
+              platformType: 'standalone',
+            },
+          ]),
+        } as never,
+        {} as never,
+        new CommerceOutcomeRegistryService({} as never, []),
+        { finalizeVerification: jest.fn() } as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          get: (key: string) =>
+            key === USAGE_ALERTS_CONFIG
+              ? { ...parseUsageAlertsConfig({}), recoveryEnabled }
+              : undefined,
+        } as never,
+      );
+
+      const result = await service.listByOrg('org-1', {});
+
+      expect(result.page_context?.capacity).toMatchObject({
+        blocked_count: 3,
+        held_orders_state: expected,
+        renew_plan_id: null,
+      });
+      expect(result.page_context?.capacity?.remaining).toBeGreaterThan(0);
+      expect(hasRecoverableBlockedOrder).toHaveBeenCalledWith(
+        'org-1',
+        'int-1',
+        expect.any(String),
+      );
+      expect(slot).toHaveBeenCalledTimes(autoVerify && hasCandidate ? 1 : 0);
     },
   );
 });

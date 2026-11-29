@@ -25,7 +25,7 @@ function makeIntegration(overrides: Record<string, unknown> = {}) {
 function createMocks() {
   const integrationsRepo = {
     findByPlatformDomain: jest.fn(),
-    updateById: jest.fn(),
+    updateCurrentShopifySubscriptionStatus: jest.fn().mockResolvedValue(true),
     deleteById: jest.fn(),
     markShopifyUninstalled: jest.fn(),
   };
@@ -81,7 +81,9 @@ describe('ShopifyBillingWebhookService', () => {
         'int-1',
         expect.any(String),
       );
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
       expect(integrationsRepo.deleteById).not.toHaveBeenCalled();
     });
 
@@ -186,15 +188,19 @@ describe('ShopifyBillingWebhookService', () => {
         'app_subscriptions/update',
       );
 
-      expect(integrationsRepo.updateById).toHaveBeenCalledWith(
-        'int-1',
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'int-1', orgId: 'org-1' }),
+        'gid://shopify/AppSubscription/CURRENT',
         expect.objectContaining({
           billingStatus: 'cancelled',
         }),
       );
-      expect(integrationsRepo.updateById.mock.calls[0][1]).not.toHaveProperty(
-        'isActive',
-      );
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus.mock
+          .calls[0][2],
+      ).not.toHaveProperty('isActive');
     });
   });
 
@@ -222,7 +228,9 @@ describe('ShopifyBillingWebhookService', () => {
 
       expect(result).toEqual({ received: true });
       // Should NOT have called updateById
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
     });
 
     it('ignores cancelled status for a different subscription ID', async () => {
@@ -246,7 +254,9 @@ describe('ShopifyBillingWebhookService', () => {
       );
 
       expect(result).toEqual({ received: true });
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
     });
 
     it('ignores frozen status for a different subscription ID', async () => {
@@ -270,7 +280,9 @@ describe('ShopifyBillingWebhookService', () => {
       );
 
       expect(result).toEqual({ received: true });
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -295,7 +307,9 @@ describe('ShopifyBillingWebhookService', () => {
         'app_subscriptions/update',
       );
 
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -320,7 +334,9 @@ describe('ShopifyBillingWebhookService', () => {
           'app_subscriptions/update',
         );
 
-        expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+        expect(
+          integrationsRepo.updateCurrentShopifySubscriptionStatus,
+        ).not.toHaveBeenCalled();
       },
     );
   });
@@ -344,10 +360,8 @@ describe('ShopifyBillingWebhookService', () => {
         'app_subscriptions/update',
       );
 
-      const updates = integrationsRepo.updateById.mock.calls[0][1] as Record<
-        string,
-        unknown
-      >;
+      const updates = integrationsRepo.updateCurrentShopifySubscriptionStatus
+        .mock.calls[0][2] as Record<string, unknown>;
       expect(updates.billingStatus).toBe('active');
       expect(updates).not.toHaveProperty('billingActivatedAt');
       expect(updates).not.toHaveProperty('shopifySubscriptionId');
@@ -371,7 +385,9 @@ describe('ShopifyBillingWebhookService', () => {
         'app_subscriptions/update',
       );
 
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
     });
   });
 
@@ -395,7 +411,9 @@ describe('ShopifyBillingWebhookService', () => {
       );
 
       expect(result).toEqual({ received: true });
-      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
     });
   });
 

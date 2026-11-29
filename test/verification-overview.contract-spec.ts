@@ -15,6 +15,7 @@ import { IntegrationsRepository } from '../src/infrastructure/database/repositor
 import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
 import { VerificationsService } from '../src/modules/verifications/verifications.service';
+import { RENEWAL_CHECKOUT_METADATA_KEY } from '../src/shared/billing/subscription-renewal.policy';
 import type { AuthenticatedUser } from '../src/modules/auth/guards/dual-auth.guard';
 
 /**
@@ -169,6 +170,7 @@ const sentAt = ago(DAY - HOUR);
 
 let repository: VerificationsRepository;
 let service: VerificationsService;
+const hasAvailableSlot = jest.fn();
 const finalizeVerification = jest.fn().mockResolvedValue(undefined);
 
 beforeAll(async () => {
@@ -193,6 +195,8 @@ beforeAll(async () => {
     tables.integrations,
     tables.orders,
     tables.verifications,
+    tables.verificationMessageDispatches,
+    tables.creditReservations,
     tables.verificationAutoCancellations,
     // Read by the Needs action rule (migration 0092).
     tables.verificationChangeRequests,
@@ -397,6 +401,10 @@ beforeAll(async () => {
     repository,
     {
       beginReads: jest.fn(),
+      evaluateAccess: (source: { billingStatus: string | null }) => ({
+        reason: source.billingStatus === 'active' ? null : 'billing_not_active',
+      }),
+      hasAvailableSlot,
       readEntitlement: jest.fn().mockResolvedValue({
         consumedCount: 27,
         includedLimit: 60,
@@ -427,6 +435,112 @@ const owner = (orgId: string): AuthenticatedUser => ({
   orgId,
   role: 'owner',
   source: 'shopify',
+});
+
+describe('Shopify renewal checkout persistence', () => {
+  it('keeps the first cancellation, discards lapsed intent, and rejects an old ID after replacement', async () => {
+    const repo = new IntegrationsRepository(
+      db as never,
+      { get: () => undefined } as never,
+    );
+    const integration = { id: integrationEmpty, orgId: orgEmpty };
+    const oldId = 'gid://shopify/AppSubscription/OLD';
+    const newId = 'gid://shopify/AppSubscription/NEW';
+    const statusAt = ago(180_000);
+    const initiatedAt = ago(90_000);
+    const canceledAt = ago(45_000);
+    const duplicateAt = ago(15_000);
+    const updates = (billingStatus: string, at: string) => ({
+      billingStatus,
+      billingStatusUpdatedAt: at,
+      billingCanceledAt: at,
+    });
+    const renewal = {
+      previousSubscriptionId: oldId,
+      replacementSubscriptionId: newId,
+      planId: 'pro' as const,
+      initiatedAt,
+    };
+    const beginCheckout = () =>
+      repo.beginShopifyBillingCheckout({
+        integrationId: integration.id,
+        orgId: integration.orgId,
+        planId: renewal.planId,
+        initiatedAt,
+        observedStatusAt: statusAt,
+        renewal,
+      });
+    const activateOld =
+      () => client`UPDATE integrations SET billing_plan_id = 'pro',
+      shopify_subscription_id = ${oldId}, billing_status = 'active', billing_canceled_at = NULL,
+      billing_status_updated_at = ${statusAt}, metadata = '{"other":"kept"}' WHERE id = ${integration.id}`;
+    try {
+      await activateOld();
+      await beginCheckout();
+      await expect(
+        repo.updateCurrentShopifySubscriptionStatus(
+          integration,
+          oldId,
+          updates('cancelled', canceledAt),
+        ),
+      ).resolves.toBe(true);
+      await expect(
+        repo.updateCurrentShopifySubscriptionStatus(
+          integration,
+          oldId,
+          updates('cancelled', duplicateAt),
+        ),
+      ).resolves.toBe(true);
+      const afterCancellation = await repo.findById(integration.id);
+      expect(Date.parse(afterCancellation?.billingCanceledAt ?? '')).toBe(
+        Date.parse(canceledAt),
+      );
+      expect(afterCancellation?.metadata).toEqual({
+        other: 'kept',
+        [RENEWAL_CHECKOUT_METADATA_KEY]: renewal,
+      });
+
+      await activateOld();
+      await beginCheckout();
+      await repo.updateCurrentShopifySubscriptionStatus(
+        integration,
+        oldId,
+        updates('frozen', canceledAt),
+      );
+      await repo.updateCurrentShopifySubscriptionStatus(
+        integration,
+        oldId,
+        updates('cancelled', duplicateAt),
+      );
+      expect((await repo.findById(integration.id))?.metadata).toEqual({
+        other: 'kept',
+      });
+
+      await activateOld();
+      await beginCheckout();
+      await repo.updateById(integration.id, {
+        billingStatus: 'active',
+        shopifySubscriptionId: newId,
+        pendingBillingPlanId: null,
+      });
+      await expect(
+        repo.updateCurrentShopifySubscriptionStatus(
+          integration,
+          oldId,
+          updates('cancelled', duplicateAt),
+        ),
+      ).resolves.toBe(false);
+      expect(await repo.findById(integration.id)).toMatchObject({
+        billingStatus: 'active',
+        shopifySubscriptionId: newId,
+        metadata: { other: 'kept' },
+      });
+    } finally {
+      await client`UPDATE integrations SET billing_plan_id = NULL, pending_billing_plan_id = NULL,
+        shopify_subscription_id = NULL, billing_status = NULL, billing_initiated_at = NULL,
+        billing_canceled_at = NULL, billing_status_updated_at = NULL, metadata = '{}' WHERE id = ${integration.id}`;
+    }
+  });
 });
 
 describe('activation confirmation history', () => {
@@ -635,21 +749,57 @@ describe('overview aggregate', () => {
   ] as const)(
     'exposes renewal only for the current tenant subscription (%s)',
     async (billingStatus, expectedPlanId) => {
-      const [before] = await client<
-        { billing_status: string | null }[]
-      >`SELECT billing_status FROM integrations WHERE id = ${integrationA}`;
+      const held = randomUUID();
+      await seed({
+        orgId: orgEmpty,
+        integrationId: integrationEmpty,
+        id: held,
+        orderNumber: '9101',
+        phone: '+201000000098',
+        total: '50.00',
+        createdAt: ago(HOUR),
+        verification: {
+          status: 'blocked',
+          metadata: { reason: 'plan_limit_reached' },
+        },
+      });
       try {
-        await client`UPDATE integrations SET billing_status = ${billingStatus} WHERE id = ${integrationA}`;
-        const overview = await service.getOverview(orgA, {
+        await client`UPDATE integrations SET billing_status = ${billingStatus},
+          onboarding_status = 'completed' WHERE id = ${integrationEmpty}`;
+        hasAvailableSlot.mockResolvedValueOnce({
+          available: true,
+          reason: null,
+        });
+        const sending = await service.getOverview(orgEmpty, {
           date_range: 'last_30_days',
         });
+        expect(sending.capacity).toMatchObject({
+          held_orders_state: billingStatus === 'active' ? 'sending' : 'waiting',
+          renew_plan_id: null,
+        });
+        hasAvailableSlot.mockReset().mockResolvedValue({
+          available: false,
+          reason: 'plan_limit_reached',
+        });
+        const overview = await service.getOverview(orgEmpty, {
+          date_range: 'last_30_days',
+        });
+        expect(overview.capacity?.held_orders_state).toBe(
+          billingStatus === 'active' ? 'out_of_capacity' : 'waiting',
+        );
         expect(overview.capacity?.renew_plan_id).toBe(expectedPlanId);
         const other = await service.getOverview(orgB, {
           date_range: 'last_30_days',
         });
         expect(other.capacity?.renew_plan_id).toBeNull();
       } finally {
-        await client`UPDATE integrations SET billing_status = ${before.billing_status} WHERE id = ${integrationA}`;
+        hasAvailableSlot.mockReset();
+        const [deleted] = await client<
+          { order_id: string }[]
+        >`DELETE FROM verifications WHERE id = ${held} RETURNING order_id`;
+        await client`DELETE FROM orders WHERE id = ${deleted.order_id}`;
+        await client`UPDATE integrations SET billing_status = NULL,
+          onboarding_status = 'pending' WHERE id = ${integrationEmpty}`;
       }
     },
   );
@@ -679,6 +829,7 @@ describe('overview aggregate', () => {
     });
     expect(overview.capacity).toEqual({
       blocked_count: 0,
+      held_orders_state: null,
       mode: 'plan',
       remaining: 33,
       action: 'upgrade',

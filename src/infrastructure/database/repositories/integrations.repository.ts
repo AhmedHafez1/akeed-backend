@@ -24,6 +24,12 @@ import {
 } from '../schema';
 import { encryptToken } from '../../../shared/utils/token-encryption.util';
 import { resolvePaidThroughAtUninstall } from '../../../shared/billing/paid-through.policy';
+import type { BillingPlanId } from '../../../shared/billing/billing-plan';
+import {
+  isSubscriptionCancellation,
+  RENEWAL_CHECKOUT_METADATA_KEY,
+  type SubscriptionRenewalCheckout,
+} from '../../../shared/billing/subscription-renewal.policy';
 import {
   effectiveBillingStatus,
   isPaidThroughLive,
@@ -31,6 +37,13 @@ import {
 } from '../../../shared/utils/billing.util';
 
 type Transaction = Parameters<Parameters<DrizzleDB['transaction']>[0]>[0];
+type SubscriptionStatusUpdate = {
+  billingStatus: string;
+  billingStatusUpdatedAt: string;
+  billingCanceledAt: string | null;
+};
+
+const metadataWithoutRenewal = sql`COALESCE(${integrations.metadata}, '{}'::jsonb) - ${RENEWAL_CHECKOUT_METADATA_KEY}::text`;
 
 @Injectable()
 export class IntegrationsRepository {
@@ -185,6 +198,47 @@ export class IntegrationsRepository {
     });
   }
 
+  async beginShopifyBillingCheckout(params: {
+    integrationId: string;
+    orgId: string;
+    planId: BillingPlanId;
+    initiatedAt: string;
+    observedStatusAt: string | null;
+    renewal: SubscriptionRenewalCheckout | null;
+  }): Promise<void> {
+    const { renewal, observedStatusAt } = params;
+    // The provider call may have overlapped a status change on the old plan.
+    // Record renewal intent only while that same active subscription survives.
+    const metadata = renewal
+      ? sql`CASE
+          WHEN ${integrations.billingStatus} = 'active'
+            AND ${integrations.billingStatusUpdatedAt} IS NOT DISTINCT FROM ${observedStatusAt}::timestamptz
+            AND ${integrations.shopifySubscriptionId} = ${renewal.previousSubscriptionId}
+            AND ${integrations.billingPlanId} = ${renewal.planId}
+          THEN COALESCE(${integrations.metadata}, '{}'::jsonb) || jsonb_build_object(
+            ${RENEWAL_CHECKOUT_METADATA_KEY}::text, ${JSON.stringify(renewal)}::jsonb
+          )
+          ELSE ${metadataWithoutRenewal}
+        END`
+      : metadataWithoutRenewal;
+    await this.db
+      .update(integrations)
+      .set({
+        pendingBillingPlanId: params.planId,
+        billingInitiatedAt: params.initiatedAt,
+        updatedAt: params.initiatedAt,
+        metadata,
+      })
+      .where(
+        and(
+          eq(integrations.id, params.integrationId),
+          eq(integrations.orgId, params.orgId),
+          eq(integrations.platformType, 'shopify'),
+          eq(integrations.isActive, true),
+        ),
+      );
+  }
+
   /** Keep a delayed Shopify read from overwriting a concurrent billing update. */
   async reconcileShopifySubscriptionStatus(
     current: Pick<
@@ -192,15 +246,40 @@ export class IntegrationsRepository {
       'id' | 'orgId' | 'billingStatusUpdatedAt'
     >,
     subscriptionId: string,
-    updates: {
-      billingStatus: string;
-      billingStatusUpdatedAt: string;
-      billingCanceledAt: string | null;
-    },
+    updates: SubscriptionStatusUpdate,
   ): Promise<boolean> {
+    return this.updateCurrentShopifySubscriptionStatus(
+      current,
+      subscriptionId,
+      updates,
+      current.billingStatusUpdatedAt,
+    );
+  }
+
+  async updateCurrentShopifySubscriptionStatus(
+    current: Pick<typeof integrations.$inferSelect, 'id' | 'orgId'>,
+    subscriptionId: string,
+    updates: SubscriptionStatusUpdate,
+    expectedStatusAt?: string | null,
+  ): Promise<boolean> {
+    const cancelled = isSubscriptionCancellation(updates.billingStatus);
+    const alreadyCancelled = sql`${integrations.billingStatus} IN ('cancelled', 'canceled')`;
+    const active = eq(integrations.billingStatus, 'active');
+    const keepRenewal = cancelled
+      ? sql`(${active} OR ${alreadyCancelled})`
+      : updates.billingStatus === 'active'
+        ? active
+        : sql`false`;
     const [saved] = await this.db
       .update(integrations)
-      .set({ ...updates, updatedAt: updates.billingStatusUpdatedAt })
+      .set({
+        ...updates,
+        billingCanceledAt: cancelled
+          ? sql`CASE WHEN ${alreadyCancelled} THEN COALESCE(${integrations.billingCanceledAt}, ${updates.billingCanceledAt}::timestamptz) ELSE ${updates.billingCanceledAt}::timestamptz END`
+          : updates.billingCanceledAt,
+        metadata: sql`CASE WHEN ${keepRenewal} THEN ${integrations.metadata} ELSE ${metadataWithoutRenewal} END`,
+        updatedAt: updates.billingStatusUpdatedAt,
+      })
       .where(
         and(
           eq(integrations.id, current.id),
@@ -208,12 +287,9 @@ export class IntegrationsRepository {
           eq(integrations.platformType, 'shopify'),
           eq(integrations.isActive, true),
           eq(integrations.shopifySubscriptionId, subscriptionId),
-          current.billingStatusUpdatedAt === null
-            ? isNull(integrations.billingStatusUpdatedAt)
-            : eq(
-                integrations.billingStatusUpdatedAt,
-                current.billingStatusUpdatedAt,
-              ),
+          expectedStatusAt !== undefined
+            ? sql`${integrations.billingStatusUpdatedAt} IS NOT DISTINCT FROM ${expectedStatusAt}::timestamptz`
+            : undefined,
         ),
       )
       .returning({ id: integrations.id });
@@ -308,6 +384,15 @@ export class IntegrationsRepository {
     preference?: { orgId: string; acknowledgmentAvailable: boolean },
   ) {
     const nextUpdates = { ...updates };
+    // A completed checkout or a plan without a Shopify subscription can
+    // no longer use the previous checkout as renewal evidence.
+    if (
+      (nextUpdates.pendingBillingPlanId === null ||
+        nextUpdates.shopifySubscriptionId === null) &&
+      nextUpdates.metadata === undefined
+    ) {
+      nextUpdates.metadata = metadataWithoutRenewal;
+    }
     if (typeof nextUpdates.accessToken === 'string') {
       nextUpdates.accessToken = this.encryptAccessToken(
         nextUpdates.accessToken,
@@ -557,6 +642,7 @@ export class IntegrationsRepository {
           expiresAt: null,
           billingStatus: 'cancelled',
           pendingBillingPlanId: null,
+          metadata: metadataWithoutRenewal,
           // Shopify cancels app subscriptions on uninstall; the id is dead.
           shopifySubscriptionId: null,
           // Keep billingPlanId so onboarding can show the recovery banner.
