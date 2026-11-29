@@ -65,6 +65,31 @@ export const MANUALLY_CONFIRMABLE_STATUSES: VerificationStatus[] = [
   'no_whatsapp',
 ];
 
+function retryableInitialFailureWhere() {
+  return sql`${verifications.status} IN ('failed', 'blocked')
+    AND (${verifications.lastSentAt} IS NULL OR EXISTS (
+      SELECT 1 FROM ${verificationMessageDispatches} AS dispatch
+      JOIN ${creditReservations} AS reservation ON reservation.dispatch_id = dispatch.id AND reservation.org_id = dispatch.org_id
+      WHERE dispatch.verification_id = ${verifications.id} AND dispatch.org_id = ${verifications.orgId}
+        AND dispatch.kind = 'initial' AND dispatch.accounting_mode = 'prepaid_credit'
+        AND dispatch.state = 'accepted' AND dispatch.failed_at IS NOT NULL
+        AND reservation.status = 'released'
+        AND NOT EXISTS (SELECT 1 FROM ${verificationMessageDispatches} AS newer WHERE newer.verification_id = dispatch.verification_id AND newer.kind = dispatch.kind AND newer.generation > dispatch.generation)
+    ))
+    AND COALESCE(${verifications.metadata}->>'reason', '') IN (${sql.join(
+      RETRYABLE_VERIFICATION_REASONS.map((reason) => sql`${reason}`),
+      sql`, `,
+    )})`;
+}
+
+function capacityRecoveryScope(orgId: string) {
+  return and(
+    eq(verifications.orgId, orgId),
+    eq(orders.isTest, false),
+    sql`${orders.externalOrderId} NOT LIKE ${SYNTHETIC_TEST_ORDER_ID_PREFIX + '%'}`,
+  );
+}
+
 /**
  * Converts a Meta webhook Unix-epoch string (seconds) to an ISO-8601 string.
  * Falls back to the current server time when the input is missing or invalid.
@@ -420,22 +445,11 @@ export class VerificationsRepository {
         updatedAt: now,
       })
       .where(
-        sql`${verifications.id} = ${id}
-          AND ${verifications.orgId} = ${orgId}
-          AND ${verifications.status} IN ('failed', 'blocked')
-          AND (${verifications.lastSentAt} IS NULL OR EXISTS (
-            SELECT 1 FROM ${verificationMessageDispatches} AS dispatch
-            JOIN ${creditReservations} AS reservation ON reservation.dispatch_id = dispatch.id AND reservation.org_id = dispatch.org_id
-            WHERE dispatch.verification_id = ${verifications.id} AND dispatch.org_id = ${verifications.orgId}
-              AND dispatch.kind = 'initial' AND dispatch.accounting_mode = 'prepaid_credit'
-              AND dispatch.state = 'accepted' AND dispatch.failed_at IS NOT NULL
-              AND reservation.status = 'released'
-              AND NOT EXISTS (SELECT 1 FROM ${verificationMessageDispatches} AS newer WHERE newer.verification_id = dispatch.verification_id AND newer.kind = dispatch.kind AND newer.generation > dispatch.generation)
-          ))
-          AND COALESCE(${verifications.metadata}->>'reason', '') IN (${sql.join(
-            RETRYABLE_VERIFICATION_REASONS.map((reason) => sql`${reason}`),
-            sql`, `,
-          )})`,
+        and(
+          eq(verifications.id, id),
+          eq(verifications.orgId, orgId),
+          retryableInitialFailureWhere(),
+        ),
       )
       .returning({ id: verifications.id });
     return rows.length === 1;
@@ -1328,6 +1342,35 @@ export class VerificationsRepository {
     return row?.count ?? 0;
   }
 
+  /** A held order on this org's current source that the worker can reopen. */
+  async hasRecoverableBlockedOrder(
+    orgId: string,
+    integrationId: string,
+    cutoff: string,
+  ): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: verifications.id })
+      .from(verifications)
+      .innerJoin(
+        orders,
+        and(
+          eq(orders.id, verifications.orderId),
+          eq(orders.orgId, verifications.orgId),
+        ),
+      )
+      .where(
+        and(
+          capacityRecoveryScope(orgId),
+          eq(verifications.status, 'blocked'),
+          eq(orders.integrationId, integrationId),
+          gte(orders.createdAt, cutoff),
+          retryableInitialFailureWhere(),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  }
+
   /**
    * Orgs with at least one blocked order, or a capacity handoff stranded
    * since before `strandedBefore`, for the recovery sweep.
@@ -1423,9 +1466,7 @@ export class VerificationsRepository {
       )
       .where(
         and(
-          eq(verifications.orgId, params.orgId),
-          eq(orders.isTest, false),
-          sql`${orders.externalOrderId} NOT LIKE 'akeed-test-%'`,
+          capacityRecoveryScope(params.orgId),
           params.after
             ? sql`(${verifications.createdAt}, ${verifications.id}) > (${params.after.createdAt}::timestamptz, ${params.after.id}::uuid)`
             : undefined,

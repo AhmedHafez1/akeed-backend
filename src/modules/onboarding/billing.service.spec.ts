@@ -2,6 +2,8 @@ import { BillingService } from './billing.service';
 import { hashClaimPhone } from '../../shared/billing/free-plan-claim-phone';
 import { resolveBillingPlans } from '../../shared/billing/billing-plan';
 import type { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
+import { ShopifyBillingWebhookService } from '../../infrastructure/spokes/shopify/services/shopify-billing-webhook.service';
+import { RENEWAL_CHECKOUT_METADATA_KEY } from '../../shared/billing/subscription-renewal.policy';
 
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 
@@ -22,7 +24,7 @@ function makeIntegration(overrides: Record<string, unknown> = {}) {
     billingStatus: 'active',
     billingInitiatedAt: null,
     billingActivatedAt: '2026-01-01T00:00:00Z',
-    billingCanceledAt: null,
+    billingCanceledAt: null as string | null,
     billingStatusUpdatedAt: null,
     merchantWhatsappPhone: '+201001234567',
     ...overrides,
@@ -32,6 +34,10 @@ function makeIntegration(overrides: Record<string, unknown> = {}) {
 function createMocks() {
   const integrationsRepo = {
     findByPlatformDomain: jest.fn(),
+    beginShopifyBillingCheckout: jest.fn<
+      ReturnType<IntegrationsRepository['beginShopifyBillingCheckout']>,
+      Parameters<IntegrationsRepository['beginShopifyBillingCheckout']>
+    >(),
     updateById: jest.fn<
       ReturnType<IntegrationsRepository['updateById']>,
       Parameters<IntegrationsRepository['updateById']>
@@ -49,9 +55,10 @@ function createMocks() {
       .mockResolvedValue({ consumedCount: 0, includedLimit: 60 }),
   };
   const storePlatform = {
-    createRecurringApplicationCharge: jest
-      .fn()
-      .mockResolvedValue('https://shopify.com/confirm'),
+    createRecurringApplicationCharge: jest.fn().mockResolvedValue({
+      confirmationUrl: 'https://shopify.com/confirm',
+      subscriptionId: 'gid://shopify/AppSubscription/NEW',
+    }),
     getAppSubscriptionStatus: jest.fn(),
     cancelAppSubscription: jest.fn(),
   };
@@ -473,10 +480,18 @@ describe('BillingService', () => {
         integration,
         expect.objectContaining({ replaceImmediately: true }),
       );
-      expect(integrationsRepo.updateById).toHaveBeenCalledWith(
-        'int-1',
-        expect.objectContaining({ pendingBillingPlanId: 'pro' }),
-      );
+      expect(
+        integrationsRepo.beginShopifyBillingCheckout.mock.calls[0]?.[0],
+      ).toMatchObject({
+        integrationId: 'int-1',
+        orgId: 'org-1',
+        planId: 'pro',
+        renewal: {
+          planId: 'pro',
+          previousSubscriptionId: integration.shopifySubscriptionId,
+          replacementSubscriptionId: 'gid://shopify/AppSubscription/NEW',
+        },
+      });
     });
 
     it('never renews the one-time Starter allowance', async () => {
@@ -596,21 +611,148 @@ describe('BillingService', () => {
 
       await service.initiateBilling(integration as any, 'pro');
 
-      const updateCall = integrationsRepo.updateById.mock.calls[0];
-      expect(updateCall[0]).toBe('int-1');
-      const updates = updateCall[1];
-
-      // Should write pendingBillingPlanId
-      expect(updates.pendingBillingPlanId).toBe('pro');
-      // Should NOT write billingPlanId or billingStatus
-      expect(updates.billingPlanId).toBeUndefined();
-      expect(updates.billingStatus).toBeUndefined();
-      // Should write billingInitiatedAt
-      expect(updates.billingInitiatedAt).toBeDefined();
+      expect(
+        integrationsRepo.beginShopifyBillingCheckout.mock.calls[0]?.[0],
+      ).toMatchObject({
+        integrationId: 'int-1',
+        orgId: 'org-1',
+        planId: 'pro',
+        observedStatusAt: null,
+        renewal: null,
+      });
+      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
     });
   });
 
   describe('handleBillingCallback — active approval', () => {
+    it.each([
+      {
+        status: 'cancelled',
+        delay: 30_000,
+        matches: true,
+        event: 'plan_renewed',
+      },
+      {
+        status: 'cancelled',
+        delay: 121_000,
+        matches: true,
+        event: 'plan_upgraded',
+      },
+      {
+        status: 'cancelled',
+        delay: 30_000,
+        matches: false,
+        event: 'plan_upgraded',
+      },
+      {
+        status: 'expired',
+        delay: 30_000,
+        matches: true,
+        event: 'plan_upgraded',
+      },
+      {
+        status: 'declined',
+        delay: 30_000,
+        matches: true,
+        event: 'plan_upgraded',
+      },
+      {
+        status: 'frozen',
+        delay: 30_000,
+        matches: true,
+        event: 'plan_upgraded',
+      },
+    ])(
+      'records $event if the old $status webhook arrives $delay ms before callback (match $matches)',
+      async ({ status, delay, matches, event }) => {
+        const mocks = createMocks();
+        const adminLifecycles = {
+          markMilestone: jest.fn(),
+          recordEvent: jest.fn(),
+        };
+        const service = new BillingService(
+          mocks.integrationsRepo as any,
+          mocks.freePlanClaimsRepo as any,
+          mocks.monthlyUsageRepo as any,
+          mocks.storePlatform as any,
+          mocks.billingConfig as any,
+          adminLifecycles as any,
+        );
+        const oldId = 'gid://shopify/AppSubscription/OLD';
+        const newId = 'gid://shopify/AppSubscription/NEW';
+        const initiatedAt = new Date(Date.now() - delay - 30_000).toISOString();
+        const canceledAt = new Date(Date.now() - delay).toISOString();
+        let integration = makeIntegration({
+          billingPlanId: 'pro',
+          pendingBillingPlanId: 'pro',
+          billingInitiatedAt: initiatedAt,
+          metadata: {
+            [RENEWAL_CHECKOUT_METADATA_KEY]: {
+              previousSubscriptionId: oldId,
+              replacementSubscriptionId: matches
+                ? newId
+                : 'gid://shopify/AppSubscription/OTHER',
+              planId: 'pro',
+              initiatedAt,
+            },
+          },
+        });
+        mocks.integrationsRepo.findByPlatformDomain.mockImplementation(
+          () => integration,
+        );
+        const webhook = new ShopifyBillingWebhookService(
+          {
+            ...mocks.integrationsRepo,
+            updateCurrentShopifySubscriptionStatus: jest.fn(
+              (_, __, updates: Record<string, unknown>) => {
+                integration = {
+                  ...integration,
+                  ...updates,
+                  billingCanceledAt: canceledAt,
+                };
+                return true;
+              },
+            ),
+          } as any,
+          { insertIfNew: jest.fn().mockResolvedValue(true) } as any,
+          {} as any,
+          {} as any,
+        );
+        await webhook.handleAppSubscriptionUpdate(
+          {
+            app_subscription: {
+              admin_graphql_api_id: oldId,
+              status: status.toUpperCase(),
+            },
+          },
+          'test.myshopify.com',
+          'old-webhook-id',
+          'app_subscriptions/update',
+        );
+        mocks.storePlatform.getAppSubscriptionStatus.mockResolvedValue({
+          id: newId,
+          status: 'ACTIVE',
+        });
+
+        await service.handleBillingCallback({
+          shop: 'test.myshopify.com',
+          chargeId: newId,
+        });
+
+        expect(adminLifecycles.recordEvent).toHaveBeenCalledWith(
+          'int-1',
+          event,
+          { planId: 'pro' },
+        );
+        expect(
+          mocks.storePlatform.cancelAppSubscription,
+        ).not.toHaveBeenCalled();
+        expect(
+          mocks.monthlyUsageRepo.resetCountersForPeriod,
+        ).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it('promotes pendingBillingPlanId to billingPlanId and resets usage', async () => {
       const { service, integrationsRepo, monthlyUsageRepo, storePlatform } =
         createMocks();
@@ -800,9 +942,10 @@ describe('BillingService', () => {
       await service.initiateBilling(integration as any, 'pro');
 
       // Verify billingPlanId was NOT changed
-      const initiateUpdate = integrationsRepo.updateById.mock.calls[0][1];
-      expect(initiateUpdate.billingPlanId).toBeUndefined();
-      expect(initiateUpdate.pendingBillingPlanId).toBe('pro');
+      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      expect(integrationsRepo.beginShopifyBillingCheckout).toHaveBeenCalledWith(
+        expect.objectContaining({ planId: 'pro', renewal: null }),
+      );
 
       // Step 2: Merchant declines
       const integrationAfterInitiate = makeIntegration({

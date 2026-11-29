@@ -7,6 +7,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   capacityAction,
   renewableSubscriptionPlanId,
@@ -17,6 +18,12 @@ import {
 } from '../../shared/billing/merchant-credits';
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import { BillingEntitlementService } from '../verification-core/billing-entitlement.service';
+import { capacityRecoveryReadiness } from '../capacity-recovery/capacity-recovery-readiness';
+import { readUsageAlertsConfig } from '../../shared/config/usage-alerts.config';
+import {
+  blockedOrderCutoff,
+  type HeldOrdersState,
+} from '../../shared/verification/capacity-block';
 import { OrdersRepository } from '../../infrastructure/database/repositories/orders.repository';
 import { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
 import { integrations } from '../../infrastructure/database/schema';
@@ -334,6 +341,8 @@ export class VerificationsService {
     private readonly shippingNotifications?: ShippingNotificationsRepository,
     @Optional()
     private readonly shipping?: ShippingNotificationsService,
+    @Optional()
+    private readonly config?: ConfigService,
   ) {}
 
   async listByOrg(
@@ -676,8 +685,7 @@ export class VerificationsService {
       canceledValue,
       replyTiming,
       topRows,
-      entitlement,
-      blockedCount,
+      budget,
     ] = await Promise.all([
       this.verificationsRepo.getOverviewCounts(orgId, period),
       this.verificationsRepo.getConfirmedValueByCurrency(orgId, period),
@@ -688,9 +696,9 @@ export class VerificationsService {
         period,
         NEEDS_ACTION_TOP_LIMIT,
       ),
-      source ? this.readEntitlementOf(source) : null,
-      this.verificationsRepo.countBlocked(orgId),
+      source ? this.readCapacityBudget(orgId, source, new Date(now)) : null,
     ]);
+    const entitlement = budget?.entitlement;
     timings.pageMs = Date.now() - pageStartedAt;
     const enrichStartedAt = Date.now();
     const [historyOf, changeRequestOf, shippingOf] = await Promise.all([
@@ -720,14 +728,7 @@ export class VerificationsService {
             pools: entitlement.pools ?? null,
           }
         : null,
-      capacity:
-        source && entitlement
-          ? this.resolveCapacity(
-              entitlement,
-              blockedCount,
-              source.billingStatus,
-            )
-          : null,
+      capacity: budget?.capacity ?? null,
       kpis: {
         confirmed: { count: counts.confirmed, value: confirmedValue },
         canceled_before_shipping: {
@@ -775,6 +776,7 @@ export class VerificationsService {
       ReturnType<BillingEntitlementService['readEntitlement']>
     >,
     blockedCount: number,
+    heldOrdersState: HeldOrdersState | null,
     billingStatus: string | null | undefined,
   ): CapacitySummaryDto {
     const mode = 'credits' in entitlement ? 'credits' : 'plan';
@@ -789,11 +791,12 @@ export class VerificationsService {
         : Math.max(entitlement.includedLimit - entitlement.consumedCount, 0);
     return {
       blocked_count: blockedCount,
+      held_orders_state: heldOrdersState,
       mode,
       remaining,
       action: capacityAction({ mode, planId: entitlement.planId }),
       renew_plan_id:
-        mode === 'plan'
+        mode === 'plan' && heldOrdersState === 'out_of_capacity'
           ? renewableSubscriptionPlanId({
               planId: entitlement.planId,
               billingStatus,
@@ -1136,17 +1139,55 @@ export class VerificationsService {
     const source =
       activeIntegrations.length === 1 ? activeIntegrations[0] : null;
     if (!source) return {};
+    const { entitlement, capacity } = await this.readCapacityBudget(
+      orgId,
+      source,
+      new Date(),
+    );
+    return { usage: this.toUsageBudget(entitlement), capacity };
+  }
+
+  private async readCapacityBudget(
+    orgId: string,
+    source: IntegrationRecord,
+    now: Date,
+  ) {
+    const reads = this.billingEntitlements.beginReads(source, source);
     const [entitlement, blockedCount] = await Promise.all([
-      this.readEntitlementOf(source),
+      this.billingEntitlements.readEntitlement(source, reads),
       this.verificationsRepo.countBlocked(orgId),
     ]);
-    // The confirmations list shows the same blocked-orders warning as the
-    // dashboard, so it carries the same capacity summary.
+    let heldOrdersState: HeldOrdersState | null = null;
+    if (blockedCount > 0) {
+      const config = readUsageAlertsConfig(
+        this.config ?? { get: () => undefined },
+      );
+      const hasCandidate =
+        await this.verificationsRepo.hasRecoverableBlockedOrder(
+          orgId,
+          source.id,
+          blockedOrderCutoff(now, config.blockedOrderMaxAgeHours).toISOString(),
+        );
+      const readiness = hasCandidate
+        ? await capacityRecoveryReadiness(
+            source,
+            this.billingEntitlements,
+            reads,
+          )
+        : 'waiting';
+      heldOrdersState =
+        readiness === 'exhausted'
+          ? 'out_of_capacity'
+          : readiness === 'ready' && config.recoveryEnabled
+            ? 'sending'
+            : 'waiting';
+    }
     return {
-      usage: this.toUsageBudget(entitlement),
+      entitlement,
       capacity: this.resolveCapacity(
         entitlement,
         blockedCount,
+        heldOrdersState,
         source.billingStatus,
       ),
     };

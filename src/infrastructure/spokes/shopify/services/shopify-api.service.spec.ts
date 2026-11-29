@@ -205,6 +205,7 @@ describe('ShopifyApiService subscription replacement', () => {
           data: {
             appSubscriptionCreate: {
               confirmationUrl: 'https://shopify.com/confirm',
+              appSubscription: { id: 'gid://shopify/AppSubscription/NEW' },
               userErrors: [],
             },
           },
@@ -245,7 +246,10 @@ describe('ShopifyApiService subscription replacement', () => {
           ...charge,
           replaceImmediately,
         }),
-      ).resolves.toBe('https://shopify.com/confirm');
+      ).resolves.toEqual({
+        confirmationUrl: 'https://shopify.com/confirm',
+        subscriptionId: 'gid://shopify/AppSubscription/NEW',
+      });
       const [, body] = post.mock.calls[0] as [
         string,
         { query: string; variables: Record<string, unknown> },

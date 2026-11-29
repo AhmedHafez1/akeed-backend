@@ -54,7 +54,7 @@ describe('bulk import and order API release gates: one implementation per rule (
     // Shopify's onboarding/dashboard snapshot is also advisory: displaying
     // availability never reserves usage or changes the send-time decision.
     expect(filesMatching(/\.(resolveDenial|hasAvailableSlot)\(/)).toEqual([
-      'modules/capacity-recovery/capacity-recovery.service.ts',
+      'modules/capacity-recovery/capacity-recovery-readiness.ts',
       'modules/onboarding/sending-availability.service.ts',
       'modules/order-ingestion/standalone-send-readiness.service.ts',
       'modules/verification-core/verification-hub.service.ts',

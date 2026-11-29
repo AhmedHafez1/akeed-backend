@@ -1,4 +1,5 @@
 import { BillingService } from './billing.service';
+import type { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 
@@ -58,6 +59,10 @@ function inPaidThrough(overrides: Record<string, unknown> = {}) {
 function createMocks() {
   const integrationsRepo = {
     findByPlatformDomain: jest.fn(),
+    beginShopifyBillingCheckout: jest.fn<
+      ReturnType<IntegrationsRepository['beginShopifyBillingCheckout']>,
+      Parameters<IntegrationsRepository['beginShopifyBillingCheckout']>
+    >(),
     updateById: jest
       .fn<Promise<void>, [string, Record<string, unknown>]>()
       .mockResolvedValue(undefined),
@@ -75,8 +80,14 @@ function createMocks() {
   };
   const storePlatform = {
     createRecurringApplicationCharge: jest
-      .fn<Promise<string>, [unknown, Record<string, unknown>]>()
-      .mockResolvedValue('https://shopify.com/confirm'),
+      .fn<
+        Promise<{ confirmationUrl: string; subscriptionId: string }>,
+        [unknown, Record<string, unknown>]
+      >()
+      .mockResolvedValue({
+        confirmationUrl: 'https://shopify.com/confirm',
+        subscriptionId: 'gid://shopify/AppSubscription/NEW',
+      }),
     getAppSubscriptionStatus: jest.fn(),
     cancelAppSubscription: jest.fn(),
   };
@@ -237,9 +248,12 @@ describe('BillingService — paid-through resume', () => {
           replaceImmediately: false,
         }),
       );
-      expect(lastUpdate(mocks)).toEqual(
-        expect.objectContaining({ pendingBillingPlanId: 'pro' }),
-      );
+      expect(
+        mocks.integrationsRepo.beginShopifyBillingCheckout.mock.calls[0]?.[0],
+      ).toMatchObject({
+        planId: 'pro',
+        renewal: null,
+      });
     });
 
     it('treats a renew request as a subscription with trial days', async () => {

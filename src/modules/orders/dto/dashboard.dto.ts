@@ -4,6 +4,7 @@ import type { CapacityAction } from '../../../shared/billing/usage-alert.policy'
 import type { UsagePools } from '../../../shared/billing/usage-pools';
 import type { CommerceOutcomeOperationResult } from '../../../shared/commerce/commerce-outcome';
 import type { RemoteSyncDto } from '../../../shared/verification/outcome-sync';
+import type { HeldOrdersState } from '../../../shared/verification/capacity-block';
 import type { VerificationRowCapability } from '../../../shared/verification/verification-row-actions';
 import type { AutoCancelView } from '../../verifications/verification-schedule.policy';
 import {
@@ -438,6 +439,7 @@ export interface NeedsActionItemDto {
 
 export interface CapacitySummaryDto {
   blocked_count: number;
+  held_orders_state: HeldOrdersState | null;
   /** `credits`: prepaid credits; `plan`: a plan allowance. */
   mode: 'plan' | 'credits';
   /** Confirmations (plan) or credits left to send with. */

@@ -19,6 +19,7 @@ export const CAPACITY_BLOCK_REASONS = [
 ] as const;
 
 export type CapacityBlockReason = (typeof CAPACITY_BLOCK_REASONS)[number];
+export type HeldOrdersState = 'out_of_capacity' | 'sending' | 'waiting';
 
 /**
  * `metadata.reason` of a blocked order that recovery did not send because it
@@ -28,6 +29,10 @@ export type CapacityBlockReason = (typeof CAPACITY_BLOCK_REASONS)[number];
 export const CAPACITY_BLOCK_STALE_REASON = 'capacity_block_stale';
 
 export const DEFAULT_BLOCKED_ORDER_MAX_AGE_HOURS = 24;
+
+export function blockedOrderCutoff(now: Date, maxAgeHours: number): Date {
+  return new Date(now.getTime() - maxAgeHours * 3_600_000);
+}
 
 export function isCapacityBlockReason(
   reason: string | null | undefined,
@@ -52,5 +57,5 @@ export function isBlockedOrderStale(
   if (!orderCreatedAt) return true;
   const created = new Date(orderCreatedAt).getTime();
   if (!Number.isFinite(created)) return true;
-  return now.getTime() - created > maxAgeHours * 3_600_000;
+  return created < blockedOrderCutoff(now, maxAgeHours).getTime();
 }

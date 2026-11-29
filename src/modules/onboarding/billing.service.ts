@@ -26,6 +26,7 @@ import {
   SUBSCRIPTION_BILLING_PORT,
   type SubscriptionBillingPort,
   type CreateSubscriptionInput,
+  type CreatedSubscription,
 } from '../../shared/ports/subscription-billing.port';
 import {
   type BillingPlanConfig,
@@ -40,6 +41,7 @@ import {
 } from '../../shared/utils/billing.util';
 import { paidThroughTrialDays } from '../../shared/billing/paid-through.policy';
 import { renewableSubscriptionPlanId } from '../../shared/billing/usage-alert.policy';
+import { isCancelledSubscriptionReplacement } from '../../shared/billing/subscription-renewal.policy';
 import { isOneTimeBillingPlan } from '../../shared/billing/billing-plan';
 import {
   getBillingPeriodStart,
@@ -203,22 +205,35 @@ export class BillingService {
   ) {
     // Create the new subscription on Shopify BEFORE modifying local state.
     // The old subscription stays active until the merchant confirms the new one.
-    const confirmationUrl = await this.createPaidPlanConfirmationUrl(
+    const checkout = await this.createPaidPlanCheckout(
       integration,
       billingPlan,
       host,
       options.replaceImmediately,
     );
 
-    // Only store the pending plan — keep the current billingPlanId and
-    // billingStatus unchanged so verification processing continues.
-    await this.persistBillingState({
+    // Keep the current plan and status so verification processing continues.
+    const initiatedAt = new Date().toISOString();
+    await this.integrationsRepo.beginShopifyBillingCheckout({
       integrationId: integration.id,
-      pendingBillingPlanId: billingPlan.id,
-      markInitiatedAt: true,
+      orgId: integration.orgId,
+      planId: billingPlan.id,
+      initiatedAt,
+      observedStatusAt: integration.billingStatusUpdatedAt,
+      renewal:
+        options.replaceImmediately &&
+        integration.shopifySubscriptionId &&
+        checkout.subscriptionId
+          ? {
+              previousSubscriptionId: integration.shopifySubscriptionId,
+              replacementSubscriptionId: checkout.subscriptionId,
+              planId: billingPlan.id,
+              initiatedAt,
+            }
+          : null,
     });
 
-    return { confirmationUrl };
+    return { confirmationUrl: checkout.confirmationUrl };
   }
 
   private async initiateWithoutPaying(
@@ -681,14 +696,23 @@ export class BillingService {
         undefined,
         { paid_subscription_activated: 'captured_exact' },
       );
-      // Buying the live plan again is a renewal, not an upgrade; so is
-      // subscribing to keep the plan of a paid-through period.
       const isRenewal =
         keepsPaidPeriod ||
         renewableSubscriptionPlanId({
           planId: integration.billingPlanId,
           billingStatus: integration.billingStatus,
-        }) === activatedPlan.id;
+        }) === activatedPlan.id ||
+        isCancelledSubscriptionReplacement({
+          previousSubscriptionId: integration.shopifySubscriptionId,
+          replacementSubscriptionId: billingResolution.subscriptionId,
+          planId: activatedPlan.id,
+          previousPlanId: integration.billingPlanId,
+          status: integration.billingStatus,
+          initiatedAt: integration.billingInitiatedAt,
+          canceledAt: integration.billingCanceledAt,
+          metadata: integration.metadata,
+          now,
+        });
       await this.adminLifecycles?.recordEvent(
         integration.id,
         isRenewal ? 'plan_renewed' : 'plan_upgraded',
@@ -866,12 +890,12 @@ export class BillingService {
     };
   }
 
-  private async createPaidPlanConfirmationUrl(
+  private async createPaidPlanCheckout(
     integration: IntegrationRecord,
     plan: BillingPlanConfig,
     host: string | undefined,
     replaceImmediately: boolean,
-  ): Promise<string> {
+  ): Promise<CreatedSubscription> {
     const payload = this.buildRecurringChargePayload({
       integration,
       plan,
@@ -912,11 +936,12 @@ export class BillingService {
           }),
         );
 
-        return await this.completeOnboardingAndBuildRedirect({
+        const confirmationUrl = await this.completeOnboardingAndBuildRedirect({
           integrationId: integration.id,
           shop: integration.platformStoreUrl,
           host,
         });
+        return { confirmationUrl, subscriptionId: null };
       }
 
       this.logger.error(

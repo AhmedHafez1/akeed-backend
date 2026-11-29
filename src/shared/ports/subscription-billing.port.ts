@@ -31,11 +31,16 @@ export interface SubscriptionStatusResult {
   trialDays?: number;
 }
 
+export interface CreatedSubscription {
+  confirmationUrl: string;
+  subscriptionId: string | null;
+}
+
 export interface SubscriptionBillingPort {
   createRecurringApplicationCharge(
     integration: BillingConnection,
     input: CreateSubscriptionInput,
-  ): Promise<string>;
+  ): Promise<CreatedSubscription>;
   getAppSubscriptionStatus(
     integration: BillingConnection,
     chargeId: string,

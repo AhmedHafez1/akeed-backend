@@ -9,8 +9,8 @@ import { UsageAlertService } from '../verification-core/usage-alert.service';
 import {
   CAPACITY_BLOCK_REASONS,
   CAPACITY_BLOCK_STALE_REASON,
+  blockedOrderCutoff,
   isBlockedOrderStale,
-  isCapacityBlockReason,
 } from '../../shared/verification/capacity-block';
 import { readUsageAlertsConfig } from '../../shared/config/usage-alerts.config';
 import {
@@ -23,6 +23,7 @@ import {
   CAPACITY_RESUME_GRACE_MS,
   type CapacityRecoveryCursor,
 } from './capacity-recovery.constants';
+import { capacityRecoveryReadiness } from './capacity-recovery-readiness';
 
 type IntegrationRecord = typeof integrations.$inferSelect;
 type Candidate = Awaited<
@@ -110,8 +111,9 @@ export class CapacityRecoveryService {
           now.getTime() - CAPACITY_RESUME_GRACE_MS,
         ).toISOString(),
       });
-    const legacyFailedSince = new Date(
-      now.getTime() - blockedOrderMaxAgeHours * 3_600_000,
+    const legacyFailedSince = blockedOrderCutoff(
+      now,
+      blockedOrderMaxAgeHours,
     ).toISOString();
     const sources = new Map(
       (await this.integrationsRepo.findActiveByOrg(orgId)).map(
@@ -202,14 +204,12 @@ export class CapacityRecoveryService {
     const source = candidate.integrationId
       ? sources.get(candidate.integrationId)
       : undefined;
-    if (!source || !this.sourceCanSend(source)) return 'waiting';
-
-    const slot = await this.entitlements.hasAvailableSlot(source);
-    if (!slot.available) {
-      return isCapacityBlockReason(slot.reason ?? 'plan_limit_reached')
-        ? 'exhausted'
-        : 'waiting';
-    }
+    if (!source) return 'waiting';
+    const readiness = await capacityRecoveryReadiness(
+      source,
+      this.entitlements,
+    );
+    if (readiness !== 'ready') return readiness;
 
     const reopened = await this.verificationsRepo.reopenRetryableInitialFailure(
       candidate.verificationId,
@@ -273,19 +273,5 @@ export class CapacityRecoveryService {
         }),
       );
     }
-  }
-
-  /**
-   * A source that cannot send for a reason other than capacity (removed,
-   * paused, unpaid subscription) keeps its orders blocked; they are sent if
-   * the merchant fixes it in time, or age out to the needs-action list.
-   */
-  private sourceCanSend(source: IntegrationRecord): boolean {
-    return (
-      source.isActive === true &&
-      source.isAutoVerifyEnabled === true &&
-      source.onboardingStatus === 'completed' &&
-      this.entitlements.evaluateAccess(source).reason === null
-    );
   }
 }

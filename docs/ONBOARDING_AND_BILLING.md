@@ -207,6 +207,8 @@ Plan changes from the Settings billing tab follow the same paid-plan flow:
 4. Usage counters are reset for the new billing period.
 5. If the merchant declines the new plan, their existing plan stays active.
 
+Shopify can deliver the old subscription’s cancellation before the renewal callback. Akeed records `plan_renewed` in that order when the callback confirms the exact same-plan replacement and arrives within two minutes of the first cancellation. Checkout evidence is recorded while the old subscription is active and cleared on a subsequent lapse, decline, or freeze. The event classification uses the existing billing-period reset flow.
+
 ### Development Bypass
 
 When `SHOPIFY_BILLING_REQUIRED` is `false`:

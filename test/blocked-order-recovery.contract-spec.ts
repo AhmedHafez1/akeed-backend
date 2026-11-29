@@ -190,6 +190,39 @@ describe('PostgreSQL blocked-order recovery', () => {
   });
   afterAll(harness.teardown);
 
+  it('recognizes a reopenable, recent held order only on the matching tenant source', async () => {
+    const source = await merchant(5);
+    const other = await merchant(5);
+    const cutoff = new Date(Date.now() - 24 * HOUR).toISOString();
+    await orderAt(source, 'blocked', { hoursOld: 30 });
+    await orderAt(source, 'blocked', { isTest: true });
+    await orderAt(source, 'blocked', { reason: 'no_phone' });
+    await orderAt(source, 'blocked', { lastSentAt: new Date().toISOString() });
+    await orderAt(other, 'blocked');
+    await expect(
+      verificationsRepo.hasRecoverableBlockedOrder(
+        source.orgId,
+        source.integrationId,
+        cutoff,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      verificationsRepo.hasRecoverableBlockedOrder(
+        source.orgId,
+        other.integrationId,
+        cutoff,
+      ),
+    ).resolves.toBe(false);
+    await orderAt(source, 'blocked');
+    await expect(
+      verificationsRepo.hasRecoverableBlockedOrder(
+        source.orgId,
+        source.integrationId,
+        cutoff,
+      ),
+    ).resolves.toBe(true);
+  });
+
   it('lists blocked and recent unsent capacity failures, oldest first', async () => {
     const source = await merchant(5);
     const older = await orderAt(source, 'blocked', { hoursOld: 6 });
@@ -272,13 +305,18 @@ describe('PostgreSQL blocked-order recovery', () => {
       await orderAt(source, 'blocked', { hoursOld: 1 }),
     ];
     const run = await recoveryFor(source);
-    await run.service.recover(source.orgId);
+    await expect(run.service.recover(source.orgId)).resolves.toMatchObject({
+      exhausted: true,
+      resumed: 1,
+    });
     expect(run.claims).toEqual([blocked[0].verificationId]);
+    await expect(verificationsRepo.countBlocked(source.orgId)).resolves.toBe(1);
 
     await harness.adjust(source.orgId, 5);
     await run.service.recover(source.orgId);
 
     expect(run.claims).toEqual(blocked.map((input) => input.verificationId));
+    await expect(verificationsRepo.countBlocked(source.orgId)).resolves.toBe(0);
     await balance(source.orgId, 6, 2);
   });
 

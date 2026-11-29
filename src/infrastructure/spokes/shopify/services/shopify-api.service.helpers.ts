@@ -46,6 +46,7 @@ export type ShopNameResponse = GraphQLResponse<{
 export type AppSubscriptionCreateResponse = GraphQLResponse<{
   appSubscriptionCreate?: {
     confirmationUrl?: string;
+    appSubscription?: { id?: string } | null;
     userErrors?: GraphQLUserError[];
   };
 }>;
@@ -165,6 +166,9 @@ export const CREATE_APP_SUBSCRIPTION_MUTATION = `
       trialDays: $trialDays
     ) {
       confirmationUrl
+      appSubscription {
+        id
+      }
       userErrors {
         field
         message

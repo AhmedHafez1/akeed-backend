@@ -19,9 +19,10 @@ describe('ShopifyBillingAdapter', () => {
   };
   function setup() {
     const api = {
-      createRecurringApplicationCharge: jest
-        .fn()
-        .mockResolvedValue('https://example.com/approve'),
+      createRecurringApplicationCharge: jest.fn().mockResolvedValue({
+        confirmationUrl: 'https://example.com/approve',
+        subscriptionId: 'sub-1',
+      }),
       getAppSubscriptionStatus: jest
         .fn()
         .mockResolvedValue({ id: 'sub-1', status: 'ACTIVE' }),
@@ -32,9 +33,12 @@ describe('ShopifyBillingAdapter', () => {
   }
   it('preserves provider inputs and responses', async () => {
     const { api, adapter } = setup();
-    expect(await adapter.createRecurringApplicationCharge(source, input)).toBe(
-      'https://example.com/approve',
-    );
+    expect(
+      await adapter.createRecurringApplicationCharge(source, input),
+    ).toEqual({
+      confirmationUrl: 'https://example.com/approve',
+      subscriptionId: 'sub-1',
+    });
     expect(await adapter.getAppSubscriptionStatus(source, 'sub-1')).toEqual({
       id: 'sub-1',
       status: 'ACTIVE',
