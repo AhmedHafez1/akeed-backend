@@ -28,6 +28,7 @@ import {
   BLOCKED_EVENT_REASONS as blockedEventReasons,
   RETRYABLE_VERIFICATION_REASONS as retryableVerificationReasons,
 } from '../../../shared/verification/verification-lifecycle';
+import { SYNTHETIC_TEST_ORDER_ID_PREFIX } from '../../../shared/commerce/synthetic-order';
 import { phoneRegion } from '../../../shared/services/phone.service';
 import type { CurrentOrderDetails } from '../../../shared/ports/current-order-source.port';
 
@@ -204,6 +205,20 @@ function shopifyCustomerWebhookMatch(
 @Injectable()
 export class OrdersRepository {
   constructor(@Inject(DRIZZLE) private db: PostgresJsDatabase<typeof schema>) {}
+
+  /** Public aggregate of real orders across all sources and outcomes. */
+  async countProductionOrders(): Promise<number> {
+    const [row] = await this.db
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.isTest, false),
+          sql`${orders.externalOrderId} NOT LIKE ${SYNTHETIC_TEST_ORDER_ID_PREFIX + '%'}`,
+        ),
+      );
+    return row?.count ?? 0;
+  }
 
   /** The one insert of an order row, shared by both create paths. */
   private insertOrder(data: typeof orders.$inferInsert) {

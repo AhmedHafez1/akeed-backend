@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
+import { OrdersRepository } from '../../infrastructure/database/repositories/orders.repository';
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import {
   buildBackendLog,
@@ -19,6 +20,7 @@ export class PublicStatsService {
   constructor(
     private readonly verifications: VerificationsRepository,
     private readonly integrations: IntegrationsRepository,
+    private readonly orders: OrdersRepository,
   ) {}
 
   async getStats(now: number = Date.now()): Promise<PublicStatsDto> {
@@ -33,7 +35,7 @@ export class PublicStatsService {
   private async load(now: number): Promise<PublicStatsDto> {
     const startedAt = Date.now();
     try {
-      const [total, activeStores] = await Promise.all([
+      const [total, activeStores, processedOrders] = await Promise.all([
         this.verifications.countCustomerConfirmedProductionOrders(),
         this.integrations.countActiveStores().catch((error: unknown) => {
           this.logger.warn(
@@ -45,9 +47,20 @@ export class PublicStatsService {
           );
           return null;
         }),
+        this.orders.countProductionOrders().catch((error: unknown) => {
+          this.logger.warn(
+            buildBackendLog(PublicStatsService.name, {
+              action: 'public_stats_processed_order_count',
+              outcome: 'failure',
+              ...normalizeError(error),
+            }),
+          );
+          return null;
+        }),
       ]);
       const value: PublicStatsDto = {
         confirmed_orders_total: total,
+        processed_orders_total: processedOrders,
         active_stores_total: activeStores,
         as_of: new Date(now).toISOString(),
       };
@@ -58,6 +71,7 @@ export class PublicStatsService {
           outcome: 'success',
           durationMs: Date.now() - startedAt,
           confirmedOrdersTotal: total,
+          processedOrdersTotal: processedOrders,
           activeStoresTotal: activeStores,
         }),
       );
