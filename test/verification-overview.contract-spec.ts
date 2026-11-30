@@ -437,6 +437,45 @@ const owner = (orgId: string): AuthenticatedUser => ({
   source: 'shopify',
 });
 
+describe('public processed orders', () => {
+  it('counts each real order across tenants and outcomes, including orders without verifications', async () => {
+    const ordersRepo = new OrdersRepository(db);
+    // The baseline has 12 real rows spanning confirmed, canceled, failed,
+    // pending, read and no-reply verifications, and one synthetic test row.
+    const baseline = await ordersRepo.countProductionOrders();
+    expect(baseline).toBe(12);
+
+    const order = {
+      orgId: orgA,
+      integrationId: integrationA,
+      externalOrderId: 'public-stats-order',
+      customerPhone: '+201007611456',
+    };
+    const created = await Promise.all([
+      ordersRepo.createIfAbsent(order),
+      ordersRepo.createIfAbsent(order),
+    ]);
+    expect(created[0].id).toBe(created[1].id);
+
+    const flagged = await ordersRepo.create({
+      ...order,
+      externalOrderId: 'public-stats-flag-only',
+      isTest: true,
+    });
+    const prefixed = await ordersRepo.create({
+      ...order,
+      externalOrderId: 'akeed-test-public-stats-prefix-only',
+    });
+    try {
+      expect(await ordersRepo.countProductionOrders()).toBe(baseline + 1);
+    } finally {
+      await db.execute(
+        sql`DELETE FROM ${tables.orders} WHERE id IN (${created[0].id}, ${flagged.id}, ${prefixed.id})`,
+      );
+    }
+  });
+});
+
 describe('Shopify renewal checkout persistence', () => {
   it('keeps the first cancellation, discards lapsed intent, and rejects an old ID after replacement', async () => {
     const repo = new IntegrationsRepository(

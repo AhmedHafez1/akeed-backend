@@ -97,16 +97,20 @@ Copy lives in the `hero` namespace of every locale file.
 - **Headline:** "Confirm COD orders before you ship." / "أكّد طلبات الدفع عند الاستلام قبل ما تشحن."
 - **Primary CTA:** "Get started free" / "ابدأ مجانًا". The secondary CTA is "Install on Shopify".
 - **Phone mockup:** the registered standard confirmation template of the page's language (`hero.mockup.*`) with synthetic order data, drawn with the same `WhatsAppPhonePreview` as the settings preview. Shown on mobile too.
-- **Live totals card:** connected stores and confirmed orders from `GET /api/public/stats` (below), placed before the logos. Stores sit on the start side, or on top on phones. The card is hidden when the backend cannot answer, and the store number alone when only the store count is missing; never a fallback number.
-- **Microcopy:** free messages (`CREDIT_FREE_MESSAGES`), no credit card, official WhatsApp Business Platform.
+- **Live totals card:** connected stores and processed orders from `GET /api/public/stats` (below), placed before the supported-store logos. Stores sit on the start side at 640 px and wider, with a vertical divider, and above orders on narrower screens. The card requires a processed-order total. A missing store count leaves the order total visible. The green dot appears next to the order count while the snapshot is under 15 minutes old.
+- **Microcopy:** no credit card required and official WhatsApp Business Platform.
 
 Do not add waitlist counters, limited-offer banners or other numbers without a verified source.
 
+The mobile CTAs appear after the hero CTA row passes above the viewport. The WhatsApp button stays at the bottom-right in LTR and bottom-left in RTL, and the bar reserves space around the button.
+
 ### Live totals (`GET /api/public/stats`)
 
-Unauthenticated, `PublicStatsModule`. Answers `{ confirmed_orders_total, active_stores_total, as_of }` with `Cache-Control: public, max-age=300`; the service caches the value in memory for 5 minutes and the homepage revalidates its fetch every 10 minutes.
+Unauthenticated, `PublicStatsModule`. Answers `{ confirmed_orders_total, processed_orders_total, active_stores_total, as_of }` with `Cache-Control: public, max-age=300`; the service caches the value in memory for 5 minutes and the homepage revalidates its fetch every 10 minutes.
 
-`VerificationsRepository.countCustomerConfirmedProductionOrders` counts `DISTINCT verifications.order_id` where:
+`OrdersRepository.countProductionOrders` counts rows from `orders` with `is_test = false` and an external ID that does not start with `akeed-test-`. Every eligible order counts, including orders without a verification. The unique `(integration_id, external_order_id)` key already handles repeated ingestion of the same source order. If this count fails, `processed_orders_total` is `null` and existing consumers can still read the confirmed and store totals.
+
+For compatibility, `VerificationsRepository.countCustomerConfirmedProductionOrders` still counts `DISTINCT verifications.order_id` where:
 
 - `confirmed_at IS NOT NULL` and `confirmation_source IS DISTINCT FROM 'merchant_manual'` (a customer reply; `NULL` is a confirmation recorded before the column existed);
 - the order is real: `orders.is_test = false` and the external id does not start with `akeed-test-`.
