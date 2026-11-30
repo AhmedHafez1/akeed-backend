@@ -144,6 +144,7 @@ function detailRow(row: AdminStorePageRow): AdminStoreDetailQueryRow {
     follow_up_delay_minutes: 120,
     escalation_enabled: true,
     acknowledgment_enabled: false,
+    shipping_notifications_enabled: false,
     auto_cancel_enabled: false,
     quiet_hours_enabled: false,
     quiet_hours_start: null,
@@ -397,11 +398,13 @@ describe('AdminStoresService', () => {
       const shopify = {
         ...detailRow(shopifyRow()),
         acknowledgment_enabled: acknowledgmentEnabled,
+        shipping_notifications_enabled: !acknowledgmentEnabled,
         auto_cancel_enabled: autoCancelEnabled,
       };
       const standalone = {
         ...detailRow(standaloneRow()),
         acknowledgment_enabled: !acknowledgmentEnabled,
+        shipping_notifications_enabled: acknowledgmentEnabled,
         auto_cancel_enabled: !autoCancelEnabled,
       };
       const findStoreById = jest
@@ -419,10 +422,12 @@ describe('AdminStoresService', () => {
       ]);
       expect(first.store.settings).toMatchObject({
         acknowledgment_enabled: acknowledgmentEnabled,
+        shipping_notifications_enabled: !acknowledgmentEnabled,
         auto_cancel_enabled: autoCancelEnabled,
       });
       expect(second.store.settings).toMatchObject({
         acknowledgment_enabled: !acknowledgmentEnabled,
+        shipping_notifications_enabled: acknowledgmentEnabled,
         auto_cancel_enabled: !autoCancelEnabled,
       });
       expect(findStoreById).toHaveBeenCalledWith(
@@ -662,7 +667,12 @@ describe('AdminStoresService', () => {
     });
     const findStoreVerifications = jest.fn().mockResolvedValue({
       rows: [
-        verification('v-2', '2026-09-02T00:00:00Z'),
+        {
+          ...verification('v-2', '2026-09-02T00:00:00Z'),
+          shipping_status: 'read',
+          shipping_reason_code: null,
+          shipping_customer_reply: 'home',
+        },
         verification('v-1', '2026-09-01T00:00:00Z'),
       ],
       totalCount: 7,
@@ -688,6 +698,11 @@ describe('AdminStoresService', () => {
     expect(result.next_cursor).not.toBeNull();
     expect(result.data[0].customer_phone_masked).toBe('+9665•••••123');
     expect(result.data[0].customer_country).toBe('SA');
+    expect(result.data[0].shipping).toEqual({
+      status: 'read',
+      reason_code: null,
+      customer_reply: 'home',
+    });
     expect(JSON.stringify(result)).not.toContain('+966512345123');
   });
 
@@ -719,7 +734,11 @@ describe('AdminStoresService', () => {
       failure_code: '131026',
       failure_title: 'Message undeliverable',
     });
-    expect(data[1]).toMatchObject({ failure_code: null, failure_title: null });
+    expect(data[1]).toMatchObject({
+      failure_code: null,
+      failure_title: null,
+      shipping: null,
+    });
   });
 
   it('offers a resend only for an unresolved verification', async () => {
