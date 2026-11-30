@@ -6,6 +6,7 @@ import * as schema from '../../infrastructure/database';
 import { DRIZZLE } from '../../infrastructure/database/database.provider';
 import { PREPAID_CREDIT_PLATFORMS } from '../../shared/billing/credit-eligibility';
 import { CREDIT_FUNDING_TYPES } from '../../shared/billing/merchant-credits';
+import type { ShippingSummary } from '../../shared/shipping/shipping-summary';
 import type { AdminHealthColumns } from './admin-health-rule.service';
 import { customerCountriesSql } from './admin-customer-countries.sql';
 import { templateHealthSql } from './admin-template-health.sql';
@@ -126,6 +127,7 @@ export interface AdminStoreDetailQueryRow extends AdminStoreViewRow {
   follow_up_delay_minutes: number;
   escalation_enabled: boolean;
   acknowledgment_enabled: boolean;
+  shipping_notifications_enabled: boolean;
   auto_cancel_enabled: boolean;
   quiet_hours_enabled: boolean;
   quiet_hours_start: string | null;
@@ -197,6 +199,9 @@ export interface AdminStoreVerificationRow {
   no_reply_at: string | null;
   follow_up_sent_at: string | null;
   updated_at: string | null;
+  shipping_status: ShippingSummary['status'] | null;
+  shipping_reason_code: ShippingSummary['reason_code'];
+  shipping_customer_reply: ShippingSummary['customer_reply'];
 }
 
 export interface AdminStoreVerificationsFilter {
@@ -489,6 +494,7 @@ export class AdminQueryRepository {
         i.follow_up_delay_minutes,
         i.escalation_enabled,
         i.acknowledgment_enabled,
+        i.shipping_notifications_enabled,
         i.auto_cancel_enabled,
         i.quiet_hours_enabled,
         i.quiet_hours_start,
@@ -620,6 +626,9 @@ export class AdminQueryRepository {
           v.no_reply_at,
           v.follow_up_sent_at,
           v.updated_at,
+          shipping.status AS shipping_status,
+          shipping.reason_code AS shipping_reason_code,
+          shipping.customer_reply AS shipping_customer_reply,
           -- A first confirmation awaiting review that no provider id shows
           -- went out: staff may confirm it was not sent and resend it.
           (
@@ -634,6 +643,10 @@ export class AdminQueryRepository {
           ) AS resend_dispatch_id
         FROM orders ord
         INNER JOIN verifications v ON v.order_id = ord.id
+        LEFT JOIN verification_shipping_notifications shipping
+          ON shipping.verification_id = v.id
+          AND shipping.org_id = v.org_id
+          AND shipping.stage = 'shipped'
         WHERE ${baseWhere}${cursorCondition}
         ORDER BY v.created_at DESC, v.id DESC
         LIMIT ${filter.limit}

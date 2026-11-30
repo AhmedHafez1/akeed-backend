@@ -33,6 +33,7 @@ import { ConfigService } from '@nestjs/config';
 import { readWhatsappTemplateConfig } from '../../shared/config/whatsapp-template.config';
 import { readStandaloneCreditBillingConfig } from '../../shared/config/standalone-credit-billing.config';
 import { maskPhone } from '../../shared/utils/mask-phone.util';
+import type { ShippingSummary } from '../../shared/shipping/shipping-summary';
 import {
   readProviderErrorCode,
   readProviderErrorTitle,
@@ -208,6 +209,7 @@ export interface AdminStoreDetailView extends AdminStoreView {
     follow_up_delay_minutes: number;
     escalation_enabled: boolean;
     acknowledgment_enabled: boolean;
+    shipping_notifications_enabled: boolean;
     auto_cancel_enabled: boolean;
     quiet_hours_enabled: boolean;
     quiet_hours_start: string | null;
@@ -261,6 +263,10 @@ export interface AdminStoreVerificationView {
   expired_at: string | null;
   no_reply_at: string | null;
   follow_up_sent_at: string | null;
+  shipping: Pick<
+    ShippingSummary,
+    'status' | 'reason_code' | 'customer_reply'
+  > | null;
 }
 
 @Injectable()
@@ -728,6 +734,7 @@ export class AdminStoresService {
         follow_up_delay_minutes: row.follow_up_delay_minutes,
         escalation_enabled: row.escalation_enabled,
         acknowledgment_enabled: row.acknowledgment_enabled,
+        shipping_notifications_enabled: row.shipping_notifications_enabled,
         auto_cancel_enabled: row.auto_cancel_enabled,
         quiet_hours_enabled: row.quiet_hours_enabled,
         quiet_hours_start: row.quiet_hours_start,
@@ -850,6 +857,13 @@ export class AdminStoresService {
       expired_at: row.expired_at,
       no_reply_at: row.no_reply_at,
       follow_up_sent_at: row.follow_up_sent_at,
+      shipping: row.shipping_status
+        ? {
+            status: row.shipping_status,
+            reason_code: row.shipping_reason_code,
+            customer_reply: row.shipping_customer_reply,
+          }
+        : null,
     };
   }
 

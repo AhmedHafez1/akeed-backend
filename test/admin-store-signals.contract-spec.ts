@@ -32,6 +32,7 @@ beforeAll(async () => {
   await h.setup();
   await h.scaffold(tables.adminStoreLifecycles);
   await h.scaffold(tables.shopifyOfflineCredentials);
+  await h.scaffold(tables.verificationShippingNotifications);
   // Supabase owns auth.users; the store list reads the owner's email from it.
   await h.client.unsafe(`CREATE SCHEMA IF NOT EXISTS auth;
     CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text)`);
@@ -93,6 +94,70 @@ async function orders(
   for (let index = 0; index < count; index++)
     await intake.record(record(integrationId, overrides));
 }
+
+it('includes shipping history only for the requested store and preserves pagination', async () => {
+  const source = await store({ shippingNotificationsEnabled: false });
+  const other = await store({ shippingNotificationsEnabled: true });
+  const older = await h.verification(source);
+  const newer = await h.verification(source);
+  const foreign = await h.verification(other);
+  await h.db
+    .update(tables.verifications)
+    .set({ createdAt: '2026-11-01T00:00:00Z' })
+    .where(eq(tables.verifications.id, older.verificationId));
+  await h.db.insert(tables.verificationShippingNotifications).values([
+    {
+      orgId: newer.orgId,
+      verificationId: newer.verificationId,
+      stage: 'shipped',
+      trigger: 'fulfillment',
+      status: 'read',
+      customerReply: 'home',
+    },
+    {
+      orgId: foreign.orgId,
+      verificationId: foreign.verificationId,
+      stage: 'shipped',
+      trigger: 'fulfillment',
+      status: 'failed',
+      reasonCode: 'no_phone',
+    },
+  ]);
+
+  const first = await admin.findStoreVerifications(source.integrationId, {
+    includeTest: false,
+    limit: 1,
+  });
+  expect(first.totalCount).toBe(2);
+  expect(first.rows).toMatchObject([
+    {
+      id: newer.verificationId,
+      shipping_status: 'read',
+      shipping_reason_code: null,
+      shipping_customer_reply: 'home',
+    },
+  ]);
+  const next = await admin.findStoreVerifications(source.integrationId, {
+    includeTest: false,
+    limit: 1,
+    cursor: { createdAt: first.rows[0].created_at, id: first.rows[0].id },
+  });
+  expect(next.totalCount).toBe(2);
+  expect(next.rows).toMatchObject([
+    { id: older.verificationId, shipping_status: null },
+  ]);
+  const otherPage = await admin.findStoreVerifications(other.integrationId, {
+    includeTest: false,
+    limit: 2,
+  });
+  expect(otherPage.rows).toMatchObject([
+    {
+      id: foreign.verificationId,
+      shipping_status: 'failed',
+      shipping_reason_code: 'no_phone',
+    },
+  ]);
+});
 
 const notCod = {
   outcome: 'skipped' as const,
