@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
+import { AuthModule } from '../auth/auth.module';
 import { createRestrictedHttp } from '../../shared/http/restricted-http';
 import { OUTBOUND_WEBHOOK_TIMEOUT_MS } from '../../shared/outbound-webhooks/outbound-webhook-delivery.policy';
 import { OutboundWebhooksRepository } from '../../infrastructure/database/repositories/outbound-webhooks.repository';
@@ -20,7 +21,7 @@ import { OutboundWebhooksService } from './outbound-webhooks.service';
  * from verifications, whatever store or channel the order came from.
  */
 @Module({
-  imports: [DatabaseModule, OutboundWebhookQueueModule],
+  imports: [DatabaseModule, AuthModule, OutboundWebhookQueueModule],
   controllers: [OutboundWebhooksController],
   providers: [
     OutboundWebhooksRepository,
