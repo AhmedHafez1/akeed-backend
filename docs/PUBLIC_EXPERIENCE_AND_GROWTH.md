@@ -138,7 +138,9 @@ No monthly subscription. Credits are bought through Paymob. One credit is one Wh
 | Purchase range           | EGP 100 to 5,000, in steps of EGP 50                                                                                               | `STANDALONE_PURCHASE_MIN` / `MAX` / `STEP` = 100, 5000, 50, stored credits |
 | Quick presets            | EGP 100, 250, 500, 1,000                                                                                                           | `CREDIT_PRESETS` (200, 500, 1,000, 2,000 displayed credits)                |
 
-The public page cannot call the authenticated billing API, so it mirrors these values in `shared/config/pricing.ts`, overridable through `NEXT_PUBLIC_CREDIT_UNIT_PRICE_MINOR`, `NEXT_PUBLIC_CREDIT_FREE_GRANT` and the other `NEXT_PUBLIC_CREDIT_*` variables. Whenever the backend values change, change them in both repos. The page states that the price on the billing page is the authoritative one. The pricing section is made of `CreditPriceCard`, `CreditSlider` (credits to total and order estimate) and `PricingFactsPanel`.
+The public page cannot call the authenticated billing API, so it mirrors these values in `shared/config/pricing.ts`, overridable through `NEXT_PUBLIC_CREDIT_UNIT_PRICE_MINOR`, `NEXT_PUBLIC_CREDIT_FREE_GRANT` and the other `NEXT_PUBLIC_CREDIT_*` variables. Whenever the backend values change, change them in both repos. The page states that the price on the billing page is the authoritative one. The pricing section is made of `PayAsYouGo` (free messages, the two per-message rates and sign-up), `MessageCalculator` (expected messages to cost, from 100 to 5,000 on the slider and higher when typed) and `ShopifyGateway` (the link to the App Store listing). It names no Shopify plan, price or free allowance. The pricing and FAQ copy takes the amounts it quotes from the config through `getPublicPriceValues`.
+
+The pricing and FAQ sections report Google Analytics events through `features/marketing/domain/marketingEvents.ts`: `pricing_section_viewed`, `pricing_calculator_used` (once per visit), `pricing_signup_clicked`, `pricing_shopify_listing_clicked`, `faq_question_expanded` (once per question), `faq_full_page_clicked` and `faq_support_clicked`. Meta Pixel tracking is separate.
 
 ### Shopify: monthly plans
 
@@ -496,9 +498,9 @@ Exports:
 | Hero section         | `features/marketing/ui/sections/Hero.tsx`                     | Value proposition, badges, primary CTA.                   |
 | Trust section        | `features/marketing/ui/sections/Trust.tsx`                    | Trust points.                                             |
 | How it works         | `features/marketing/ui/sections/HowItWorks.tsx`               | Three steps, Shopify and own-store tabs.                  |
-| Pricing section      | `features/marketing/ui/sections/Pricing.tsx`                  | Credit price card, slider and facts panel.                |
+| Pricing section      | `features/marketing/ui/sections/Pricing.tsx`                  | Pay as you go, message calculator, Shopify link.          |
 | Who it is for        | `features/marketing/ui/sections/WhoItsFor.tsx`                | Audience cards.                                           |
-| FAQ section          | `features/marketing/ui/sections/FAQ.tsx`                      | Accordion FAQ.                                            |
+| FAQ section          | `features/marketing/ui/sections/FAQ.tsx`                      | Accordion FAQ, full FAQ link, WhatsApp support.           |
 | Chat demo            | `features/marketing/ui/components/ChatInterface.tsx`          | Live WhatsApp chat simulation.                            |
 | Mobile CTA           | `features/marketing/ui/components/StickyMobileCta.tsx`        | Sticky CTA bar for mobile.                                |
 | Landing primitives   | `features/marketing/ui/components/LandingPrimitives.tsx`      | Reusable section/card primitives.                         |
@@ -538,7 +540,7 @@ Exports:
 - The landing page is mode-aware: standalone visitors see the marketing homepage; embedded Shopify merchants are redirected to the dashboard.
 - Legal pages use a shared `LegalDocumentPage` component for consistent structure across Terms and Privacy.
 - The Shopify App Store listing URL is referenced from a constant (`SHOPIFY_APP_STORE_LISTING_URL`) so all CTAs point to the same destination.
-- The public page shows no unverified social proof or urgency claims (merchant counts, limited offers). Any such claim needs a verified source first. The only numbers it states are the credit price and the free launch credits, mirrored from the backend pricing config.
+- The public page shows no unverified social proof or urgency claims (merchant counts, limited offers). Any such claim needs a verified source first. The pricing and FAQ sections state only the per-message prices, the free messages and the minimum top-up, mirrored from the backend pricing config.
 - The message preview component is shared between the marketing site (demo) and the settings page (template configuration).
 - JSON-LD structured data is included on the homepage (Organization, SoftwareApplication, FAQPage) and support page (ContactPage, ContactPoint).
 
@@ -572,6 +574,6 @@ npm --prefix akeed-frontend run build
 | Scroll on desktop                          | Header gains blur backdrop effect.                                         |
 | Check Facebook Pixel fires (standalone)    | `PageView` event tracked.                                                  |
 | Check analytics absent (embedded)          | No Facebook Pixel or Google Analytics scripts loaded.                      |
-| Pricing section                            | Shows the per-credit price, the free launch credits and the slider total.  |
+| Pricing section                            | Shows free messages, both rates and the calculator.                        |
 | FAQ accordion interaction                  | Questions expand/collapse on click.                                        |
 | Legal page navigation links                | "Terms" links to terms, "Privacy" links to privacy, toggle works.          |
