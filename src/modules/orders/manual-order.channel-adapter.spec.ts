@@ -22,6 +22,7 @@ describe('ManualOrderChannelAdapter', () => {
     ).toEqual({
       externalOrderId: 'manual-225d61818928270d2113c286a31e8e16c3b59676',
       orderNumber: 'ORD-1',
+      sourceReference: 'ORD-1',
       customerPhone: '+201001234567',
       customerName: 'Customer',
       totalPrice: '10',

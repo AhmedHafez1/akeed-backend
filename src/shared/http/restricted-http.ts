@@ -56,6 +56,11 @@ export interface RestrictedHttpRequest {
   authorization?: string;
   contentType?: string;
   body?: string;
+  /**
+   * Extra headers named `X-Akeed-*` only, so a caller cannot replace the
+   * fixed ones. A name or value outside that rule refuses the request.
+   */
+  akeedHeaders?: Record<string, string>;
   /** Default 1 MiB, at most 2 MiB. */
   maxResponseBytes?: number;
   /** An outer budget; the request's own deadline applies as well. */
@@ -349,6 +354,33 @@ async function resolvePublicAddress(
   return addresses[0];
 }
 
+const AKEED_HEADER_NAME = /^X-Akeed-[A-Za-z0-9-]{1,40}$/;
+const SAFE_HEADER_VALUE = /^[ -~]{0,512}$/;
+
+function checkedAkeedHeaders(
+  headers: Record<string, string> | undefined,
+  host: string,
+): Record<string, string> {
+  if (!headers) return {};
+  for (const [name, value] of Object.entries(headers))
+    if (!AKEED_HEADER_NAME.test(name) || !SAFE_HEADER_VALUE.test(value))
+      throw new RestrictedHttpError('invalid_url', host);
+  return headers;
+}
+
+/**
+ * Applies the same URL and address rules as a request, without sending one:
+ * for checking a merchant-supplied URL when it is saved. The request repeats
+ * the check, so a host that changes its answer later is still refused.
+ */
+export async function assertRestrictedUrl(
+  raw: string,
+  lookup: RestrictedLookup = systemLookup,
+): Promise<void> {
+  const url = parseTarget(raw);
+  await resolvePublicAddress(url.hostname.replace(/^[|]$/g, ''), lookup);
+}
+
 export function createRestrictedHttp(
   deps: {
     lookup?: RestrictedLookup;
@@ -372,6 +404,7 @@ export function createRestrictedHttp(
     const signal = request.signal
       ? AbortSignal.any([deadline, request.signal])
       : deadline;
+    const akeedHeaders = checkedAkeedHeaders(request.akeedHeaders, host);
     const aborted = whenAborted(signal, host);
     // Settled by the race below or never; either way not an unhandled one.
     aborted.catch(() => undefined);
@@ -394,6 +427,7 @@ export function createRestrictedHttp(
             ...(request.contentType
               ? { 'Content-Type': request.contentType }
               : {}),
+            ...akeedHeaders,
           },
           body: request.body,
           maxResponseBytes,

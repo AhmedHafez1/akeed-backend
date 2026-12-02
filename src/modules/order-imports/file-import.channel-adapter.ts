@@ -47,6 +47,10 @@ export const FileImportChannelAdapter = {
         currency: normalized.currency ?? '',
         paymentMethod: normalized.paymentMethod,
         extras: extrasOf(normalized),
+        // The merchant's reference as the sheet holds it, when there is one.
+        ...(row.dedupeKey && normalized.orderNumber
+          ? { sourceReference: normalized.orderNumber }
+          : {}),
       },
       envelopeExtras: {
         importBatchId: batch.id,

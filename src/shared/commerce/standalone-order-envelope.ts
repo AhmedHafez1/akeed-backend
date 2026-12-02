@@ -59,6 +59,12 @@ export interface CanonicalOrderInput {
   currency: string;
   paymentMethod: string;
   extras?: CanonicalOrderExtras;
+  /**
+   * The reference exactly as the channel received it, before normalization.
+   * Stored on the order for outbound webhooks; never part of the canonical
+   * order or its fingerprint, so idempotency is unchanged.
+   */
+  sourceReference?: string;
 }
 
 export interface CanonicalOrder extends CanonicalOrderExtras {

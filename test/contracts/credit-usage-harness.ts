@@ -190,6 +190,9 @@ export function creditUsageHarness() {
     await migrate('0093_change_request_messaging.sql');
     await migrate('0094_change_request_reconfirmation.sql');
     await migrate('0095_change_request_notifications.sql');
+    // A customer answer writes its outbound webhook event in the same
+    // transaction, so the outbox tables must exist.
+    await migrate('0111_outbound_webhooks.sql');
   }
 
   async function merchant(quantity = 3, platformType = 'standalone') {

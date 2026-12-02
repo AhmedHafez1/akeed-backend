@@ -46,6 +46,7 @@ import type { CustomerReplyIntent } from '../../../shared/verification/customer-
 import { isTerminalStatus } from '../../../shared/verification/verification-lifecycle';
 import { customerRecipientHash } from '../../../shared/messaging/change-request-messaging';
 import { buildVerificationLifecyclePayload } from './verifications.repository';
+import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
 
 export type Transaction = Parameters<
   Parameters<DrizzleDB['transaction']>[0]
@@ -776,6 +777,11 @@ export class VerificationChangeRequestsRepository {
           updatedAt: new Date().toISOString(),
         })
         .where(eq(verifications.id, verification.id));
+      // Commits or rolls back with the answer; a no-op without an endpoint.
+      await insertOrderOutcomeWebhookEvent(tx, {
+        verificationId: verification.id,
+        intent: input.intent,
+      });
       const request = await lockOpenRequest(tx, verification.id);
       if (
         request &&

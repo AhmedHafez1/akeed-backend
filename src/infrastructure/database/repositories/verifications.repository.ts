@@ -22,6 +22,7 @@ import type {
   ShippingNotificationStatus,
 } from '../../../shared/shipping/shipping-notification.types';
 import { DRIZZLE } from '../database.provider';
+import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
 import {
   verifications,
   verificationMessageDispatches,
@@ -1081,7 +1082,59 @@ export class VerificationsRepository {
       ? TERMINAL_STATUSES
       : WEBHOOK_PROTECTED_STATUSES;
 
-    return await this.db
+    // A customer's own answer writes its outbound webhook event in the same
+    // transaction. Every other status write keeps its single statement.
+    const customerAnswer =
+      (status === 'confirmed' &&
+        extraUpdates?.confirmationSource === 'customer') ||
+      (status === 'canceled' &&
+        extraUpdates?.cancellationSource === 'customer');
+    if (customerAnswer) {
+      return await this.db.transaction(async (tx) => {
+        const rows = await this.statusUpdate(
+          tx,
+          id,
+          status,
+          setPayload,
+          blockedStatuses,
+          eventTs,
+          customerActionEventId,
+          isCustomerReply,
+          expectedConfirmationCycle,
+        );
+        if (rows.length > 0)
+          await insertOrderOutcomeWebhookEvent(tx, {
+            verificationId: id,
+            intent: status,
+          });
+        return rows;
+      });
+    }
+    return await this.statusUpdate(
+      this.db,
+      id,
+      status,
+      setPayload,
+      blockedStatuses,
+      eventTs,
+      customerActionEventId,
+      isCustomerReply,
+      expectedConfirmationCycle,
+    );
+  }
+
+  private statusUpdate(
+    db: Pick<PostgresJsDatabase<typeof schema>, 'update'>,
+    id: string,
+    status: VerificationStatus,
+    setPayload: Record<string, unknown>,
+    blockedStatuses: VerificationStatus[],
+    eventTs: string,
+    customerActionEventId: string,
+    isCustomerReply: boolean,
+    expectedConfirmationCycle?: number,
+  ) {
+    return db
       .update(verifications)
       .set(setPayload)
       .where(

@@ -293,6 +293,10 @@ describe('order imports PostgreSQL contract', () => {
     const appliesToBase = (migration: string, statement: string) =>
       // Free-plan claims have their own billing contracts and are absent here,
       // and 0107, 0108 and 0109 (shipping messages) change no store column.
+      // Outbound webhooks have their own contract; only 0111's orders column
+      // applies here.
+      (migration.startsWith('0111_') &&
+        !statement.includes('ALTER TABLE "orders"')) ||
       migration.startsWith('0102_') ||
       migration.startsWith('0107_') ||
       migration.startsWith('0108_') ||
@@ -427,6 +431,7 @@ describe('order imports PostgreSQL contract', () => {
         '0108_shipping_template_drafts.sql',
         '0109_shipping_track_button.sql',
         '0110_basic_allowance_country.sql',
+        '0111_outbound_webhooks.sql',
       ]) {
         for (const statement of readFileSync(
           resolve(__dirname, '../drizzle', migration),

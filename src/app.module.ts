@@ -36,6 +36,7 @@ import { OrganizationsModule } from './modules/organizations/organizations.modul
 import { OrdersModule } from './modules/orders/orders.module';
 import { OrderImportsModule } from './modules/order-imports/order-imports.module';
 import { IntegrationKeysModule } from './modules/integration-keys/integration-keys.module';
+import { OutboundWebhooksModule } from './modules/outbound-webhooks/outbound-webhooks.module';
 import { OrderApiModule } from './modules/order-api/order-api.module';
 import { VerificationsModule } from './modules/verifications/verifications.module';
 import { WebhookQueueModule } from './modules/webhook-queue/webhook-queue.module';
@@ -185,6 +186,7 @@ const billingModule = BillingModule.register({
     OrdersModule,
     OrderImportsModule,
     IntegrationKeysModule,
+    OutboundWebhooksModule,
     EasyOrdersModule,
     WooCommerceModule,
     OrderApiModule,

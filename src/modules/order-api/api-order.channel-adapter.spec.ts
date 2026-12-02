@@ -39,6 +39,7 @@ describe('ApiOrderChannelAdapter', () => {
       expect(adapter.toCanonicalOrderInput(dto())).toEqual({
         externalOrderId: 'ref:1001',
         orderNumber: '#1001',
+        sourceReference: '#1001',
         customerPhone: '+201001234567',
         customerName: 'Mona Ali',
         totalPrice: '450.00',

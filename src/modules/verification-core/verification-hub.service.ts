@@ -10,6 +10,7 @@ import { BillingEntitlementService } from './billing-entitlement.service';
 import { CreditEligibilityService } from './credit-eligibility.service';
 import { AdminStoreLifecyclesRepository } from '../../infrastructure/database/repositories/admin-store-lifecycles.repository';
 import { VerificationAutomationProducer } from '../verification-automation/verification-automation.producer';
+import { OutboundWebhookProducer } from '../outbound-webhooks/outbound-webhook.producer';
 import { adjustForQuietHours } from '../../shared/utils/quiet-hours.util';
 import { isSendFailureReason } from '../../shared/verification/verification-lifecycle';
 import { isCapacityBlockReason } from '../../shared/verification/capacity-block';
@@ -80,6 +81,8 @@ export class VerificationHubService {
     private readonly adminLifecycles?: AdminStoreLifecyclesRepository,
     @Optional()
     private readonly usageAlerts?: UsageAlertService,
+    @Optional()
+    private readonly outboundWebhooks?: OutboundWebhookProducer,
   ) {}
 
   async handleNewOrder(
@@ -417,6 +420,12 @@ export class VerificationHubService {
 
     const order = await this.ordersRepo.findById(verification.orderId);
     if (!order || order.orgId !== verification.orgId) return;
+
+    if (status === 'confirmed' || status === 'canceled') {
+      // The answer's outbound webhook event, if any, was written with it;
+      // this only makes its delivery prompt. Never throws.
+      await this.outboundWebhooks?.kickDue();
+    }
 
     if (
       !isSyntheticOrder(order) &&

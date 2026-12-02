@@ -1097,6 +1097,10 @@ export const orders = pgTable(
     shippingAddress: text('shipping_address'),
     // The country of the customer's phone (migration 0072), set at ingest.
     customerCountry: varchar('customer_country', { length: 2 }),
+    // The order reference exactly as the merchant's server sent it to the
+    // order API (migration 0111), before it was normalized into
+    // `externalOrderId`. Returned in outbound webhooks; NULL for other channels.
+    sourceReference: text('source_reference'),
     // The language tag the order was placed in (migration 0100), as the store
     // sent it. NULL for a source that does not send one.
     customerLanguage: varchar('customer_language', { length: 35 }),
@@ -5906,6 +5910,189 @@ export const announcementEmailDispatchState = pgTable(
   (table) => [
     check('announcement_dispatch_singleton', sql`${table.id} = 1`),
     pgPolicy('Service role manages announcement dispatch', {
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * One outbound webhook endpoint per organization. The signing secret is only
+ * stored encrypted; after a rotation the previous one stays usable until
+ * `previousSecretExpiresAt` so receivers can switch without dropping events.
+ * API-only: no member grants.
+ */
+export const outboundWebhookEndpoints = pgTable(
+  'outbound_webhook_endpoints',
+  {
+    id: uuid()
+      .default(sql`gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    orgId: uuid('org_id').notNull(),
+    url: text().notNull(),
+    enabled: boolean().default(true).notNull(),
+    events: text().array().notNull(),
+    signingSecretEncrypted: text('signing_secret_encrypted').notNull(),
+    secretLast4: text('secret_last4').notNull(),
+    secretRotatedAt: timestamp('secret_rotated_at', {
+      withTimezone: true,
+      mode: 'string',
+    })
+      .defaultNow()
+      .notNull(),
+    previousSecretEncrypted: text('previous_secret_encrypted'),
+    previousSecretExpiresAt: timestamp('previous_secret_expires_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique('outbound_webhook_endpoints_org_id_key').on(table.orgId),
+    unique('outbound_webhook_endpoints_id_org_key').on(table.id, table.orgId),
+    foreignKey({
+      columns: [table.orgId],
+      foreignColumns: [organizations.id],
+      name: 'outbound_webhook_endpoints_org_id_fkey',
+    }).onDelete('cascade'),
+    check(
+      'outbound_webhook_endpoints_url_check',
+      sql`char_length(${table.url}) <= 2048 AND ${table.url} LIKE 'https://%'`,
+    ),
+    check(
+      'outbound_webhook_endpoints_events_check',
+      sql`cardinality(${table.events}) BETWEEN 1 AND 2 AND ${table.events} <@ ARRAY['order.confirmed', 'order.canceled']::text[]`,
+    ),
+    check(
+      'outbound_webhook_endpoints_secret_check',
+      sql`${table.signingSecretEncrypted} LIKE 'v1:%' AND ${table.secretLast4} ~ '^[A-Za-z0-9_-]{4}$'`,
+    ),
+    check(
+      'outbound_webhook_endpoints_previous_secret_check',
+      sql`(${table.previousSecretEncrypted} IS NULL) = (${table.previousSecretExpiresAt} IS NULL) AND (${table.previousSecretEncrypted} IS NULL OR ${table.previousSecretEncrypted} LIKE 'v1:%')`,
+    ),
+    pgPolicy('Service role manages outbound webhook endpoints', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * Outbox and delivery record of outbound webhook events. A customer answer
+ * writes its event in the same transaction; `dedupeKey` keeps one event per
+ * type, verification and confirmation cycle. `payload` is frozen so every
+ * attempt sends the same logical body.
+ */
+export const outboundWebhookEvents = pgTable(
+  'outbound_webhook_events',
+  {
+    id: text().primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    endpointId: uuid('endpoint_id').notNull(),
+    type: text().notNull(),
+    verificationId: uuid('verification_id'),
+    orderId: uuid('order_id'),
+    dedupeKey: text('dedupe_key'),
+    payload: jsonb().$type<Record<string, unknown>>().notNull(),
+    state: text().default('pending').notNull(),
+    attempts: integer().default(0).notNull(),
+    nextAttemptAt: timestamp('next_attempt_at', {
+      withTimezone: true,
+      mode: 'string',
+    }).defaultNow(),
+    leaseUntil: timestamp('lease_until', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    lastAttemptAt: timestamp('last_attempt_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    lastStatusCode: integer('last_status_code'),
+    lastErrorCode: text('last_error_code'),
+    deliveredAt: timestamp('delivered_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' })
+      .default(sql`(now() + interval '24 hours')`)
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique('outbound_webhook_events_dedupe_key_key').on(table.dedupeKey),
+    foreignKey({
+      columns: [table.endpointId, table.orgId],
+      foreignColumns: [
+        outboundWebhookEndpoints.id,
+        outboundWebhookEndpoints.orgId,
+      ],
+      name: 'outbound_webhook_events_endpoint_fkey',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+      name: 'outbound_webhook_events_verification_fkey',
+    }).onDelete('cascade'),
+    check(
+      'outbound_webhook_events_id_check',
+      sql`${table.id} ~ '^evt_[0-9a-f]{32}$'`,
+    ),
+    check(
+      'outbound_webhook_events_type_check',
+      sql`${table.type} IN ('order.confirmed', 'order.canceled', 'webhook.test')`,
+    ),
+    check(
+      'outbound_webhook_events_order_check',
+      sql`(${table.type} = 'webhook.test') = (${table.verificationId} IS NULL) AND (${table.verificationId} IS NULL) = (${table.orderId} IS NULL) AND (${table.verificationId} IS NULL) = (${table.dedupeKey} IS NULL)`,
+    ),
+    check(
+      'outbound_webhook_events_state_check',
+      sql`${table.state} IN ('pending', 'delivering', 'delivered', 'failed', 'skipped')`,
+    ),
+    check(
+      'outbound_webhook_events_attempts_check',
+      sql`${table.attempts} BETWEEN 0 AND 100`,
+    ),
+    check(
+      'outbound_webhook_events_status_code_check',
+      sql`${table.lastStatusCode} IS NULL OR ${table.lastStatusCode} BETWEEN 100 AND 599`,
+    ),
+    check(
+      'outbound_webhook_events_error_code_check',
+      sql`${table.lastErrorCode} IS NULL OR ${table.lastErrorCode} ~ '^[a-z0-9_]{1,64}$'`,
+    ),
+    index('idx_outbound_webhook_events_due')
+      .using(
+        'btree',
+        table.nextAttemptAt.asc().nullsLast().op('timestamptz_ops'),
+      )
+      .where(sql`${table.state} IN ('pending', 'delivering')`),
+    index('idx_outbound_webhook_events_org_created').using(
+      'btree',
+      table.orgId.asc().nullsLast().op('uuid_ops'),
+      table.createdAt.desc().nullsFirst().op('timestamptz_ops'),
+    ),
+    index('idx_outbound_webhook_events_created').using(
+      'btree',
+      table.createdAt.asc().nullsLast().op('timestamptz_ops'),
+    ),
+    pgPolicy('Service role manages outbound webhook events', {
+      as: 'permissive',
       for: 'all',
       to: ['service_role'],
       using: sql`true`,

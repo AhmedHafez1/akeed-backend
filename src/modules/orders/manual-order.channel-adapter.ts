@@ -23,6 +23,7 @@ export const ManualOrderChannelAdapter = {
     return {
       externalOrderId: manualExternalOrderId(trusted.idempotencyKey),
       orderNumber: dto.orderNumber,
+      sourceReference: dto.orderNumber,
       customerPhone: trusted.customerPhone,
       customerName: dto.customerName,
       totalPrice: dto.totalPrice,

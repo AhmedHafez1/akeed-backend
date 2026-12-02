@@ -20,6 +20,7 @@ import { MessageTextsService } from '../message-texts/message-texts.service';
 import { TemplateMessageService } from '../template-registry/template-message.service';
 import { UsageAlertService } from './usage-alert.service';
 import { CapacityRecoveryQueueModule } from '../capacity-recovery/capacity-recovery-queue.module';
+import { OutboundWebhookQueueModule } from '../outbound-webhooks/outbound-webhook-queue.module';
 
 function extractProviderToken(provider: Provider): InjectionToken {
   if (typeof provider === 'function') {
@@ -41,6 +42,7 @@ export class VerificationCoreModule {
         DatabaseModule,
         VerificationAutomationQueueModule,
         CapacityRecoveryQueueModule,
+        OutboundWebhookQueueModule,
         ...config.imports,
       ],
       providers: [
