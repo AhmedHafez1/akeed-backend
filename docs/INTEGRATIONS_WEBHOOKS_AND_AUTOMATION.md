@@ -1235,6 +1235,60 @@ Writes are fenced by connection ID, `signup_generation`, the event key and the e
 
 **Validate.** `scripts/test-merchant-webhook-routing-contract.ps1` (disposable Postgres; also part of `scripts/test-e045-contracts.ps1`), `npx jest src/infrastructure/spokes/meta src/modules/whatsapp-sender`.
 
+## Outbound Webhooks (Standalone)
+
+One signed HTTPS endpoint per organization receives an event when a customer confirms or cancels an order on WhatsApp. It covers orders from every source: API, file import, manual, EasyOrders and WooCommerce. Merchants configure it in Settings → Webhooks (standalone only). An organization without an enabled endpoint creates no rows and sends nothing. The integrator guide is `akeed-frontend/content/docs/<locale>/webhooks.md`.
+
+**Events.** `order.confirmed` and `order.canceled`, only for a **customer** answer (`confirmation_source` / `cancellation_source = 'customer'`). Merchant, automatic and synthetic test-send outcomes create no event. `webhook.test` is sent only by the Send test button.
+
+**Payload (`apiVersion: "1"`).** `{ id, type, apiVersion, createdAt, data: { orderId, verificationId, externalOrderId, orderNumber, status, source, respondedAt } }`. It holds no phone, name, address or amount. `externalOrderId` is, in order of preference:
+1. `orders.source_reference`: the reference exactly as the order API, file import or manual form received it (migration `0111`; NULL for older orders and store platforms).
+2. `orders.order_number` when `external_order_id` is a normalized `ref:` identity.
+3. `orders.external_order_id` (the store platform's order id).
+
+`source_reference` is not part of the canonical order or its fingerprint, so idempotency is unchanged.
+
+**Outbox.** `insertOrderOutcomeWebhookEvent(tx, …)` (`infrastructure/database/repositories/outbound-webhook-outbox.ts`) is one `INSERT … SELECT … ON CONFLICT (dedupe_key) DO NOTHING`. It runs inside the transaction that saves the customer's answer: `VerificationChangeRequestsRepository.applyCustomerAnswer` (cycle buttons) and `VerificationsRepository.updateStatus` when the status is a customer answer (legacy buttons). An answer that commits always has its event; a rolled-back one never does. `dedupe_key = type:verification_id:confirmation_cycle`, so a repeated WhatsApp webhook adds nothing. The payload is frozen at insert.
+
+**Delivery.** Queue `outbound-webhooks` (`modules/outbound-webhooks/`). The row is the truth; jobs carry no data.
+
+| Piece | Behavior |
+| --- | --- |
+| Sweep | Repeating job every 30 s (`upsertJobScheduler`), plus a best-effort kick from `VerificationHubService.finalizeVerification`. A lost kick only delays delivery to the next sweep. |
+| Claim | `UPDATE … FOR UPDATE SKIP LOCKED`: due `pending` rows, or `delivering` rows whose 2-minute lease expired (worker crash or restart). The attempt is counted at the claim. `webhook.test` rows are never reclaimed. |
+| Send | `restricted-http`: HTTPS on port 443 only, every resolved address must be public, the connection goes to the pinned address (no DNS rebinding), TLS verified, redirects refused, 10 s deadline, response capped at 16 KiB and discarded. The endpoint is re-read at every attempt; a disabled or removed endpoint marks the event `skipped`. |
+| Settle | Conditional on `state = 'delivering'` and the claimed `attempts`, so a worker whose lease was taken over records nothing. |
+| Policy | `shared/outbound-webhooks/outbound-webhook-delivery.policy.ts`. 2xx delivered. Retry on 408, 429, 5xx, timeout, network and TLS errors; other 4xx, redirects and non-public addresses fail at once. Backoff `min(30 s · 2^(n-1), 1 h)` with full jitter; `Retry-After` honored up to 1 h. At most 8 attempts within 24 h. |
+| Retention | Daily job deletes events older than 30 days, in batches. |
+
+**Signing.** Secret `whsec_` + 32 random bytes (base64url), stored only as `v1:` ciphertext under `SHOPIFY_TOKEN_ENCRYPTION_KEY`, shown once on create and rotate. Every attempt gets a fresh `X-Akeed-Timestamp` (Unix seconds) and `X-Akeed-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + rawBody)>`; `X-Akeed-Event-Id` stays the same. For 24 h after a rotation the header carries both signatures (`v1=<new>,v1=<old>`).
+
+**Management (session auth, `DualAuthGuard`).**
+
+| Method | Endpoint | Who | Notes |
+| --- | --- | --- | --- |
+| `GET` | `/api/outbound-webhooks` | any member | `{ config }` or `{ config: null }`. Never the secret: `secretLast4`, `secretRotatedAt`. |
+| `PUT` | `/api/outbound-webhooks` | owner, admin | `{ url, enabled, events }`. The first save returns `signingSecret` once. |
+| `POST` | `/api/outbound-webhooks/rotate-secret` | owner, admin | Returns the new `signingSecret` once. |
+| `DELETE` | `/api/outbound-webhooks` | owner, admin | 204. Its events go with it. |
+| `POST` | `/api/outbound-webhooks/test` | owner, admin | One synchronous signed `webhook.test`, recorded in history. One per 10 s per organization. |
+| `GET` | `/api/outbound-webhooks/deliveries?limit=` | any member | Recent events (1–50, default 20): type, state, attempts, last status and error code, times. |
+
+The URL is validated on save with the same rules as delivery (`assertRestrictedUrl`) and again at every attempt.
+
+**Error codes.**
+- `OUTBOUND_WEBHOOK_ROLE_REQUIRED` (403)
+- `OUTBOUND_WEBHOOK_URL_INVALID` / `OUTBOUND_WEBHOOK_URL_NOT_PUBLIC` / `OUTBOUND_WEBHOOK_EVENTS_INVALID` / `OUTBOUND_WEBHOOK_VALIDATION_FAILED` (400)
+- `OUTBOUND_WEBHOOK_NOT_CONFIGURED` (404)
+- `OUTBOUND_WEBHOOK_ALREADY_EXISTS` (409, two first saves at once)
+- `OUTBOUND_WEBHOOK_TEST_RATE_LIMITED` (429)
+
+**Data and RLS.** `outbound_webhook_endpoints` (one per `org_id`) and `outbound_webhook_events` (migration `0111`). CHECKs pin HTTPS URLs, the event list, the `v1:` envelope, the event id format and short error codes. RLS is enabled, members have no grants, and only the service role manages them.
+
+**Logs.** Structured, with `orgId`, `eventId`, `attempt`, `statusCode` and `errorCode`. Never the secret, the body or the full URL.
+
+**Tests.** Unit specs next to the code. Contract suite: `npm run test:contract:outbound-webhooks`, or `scripts/test-outbound-webhooks-contract.ps1` for a disposable PostgreSQL. It covers the API order → WhatsApp reply → signed delivery path and runs the documented receiver (`test/fixtures/outbound-webhooks/receiver-example.ts`) against real deliveries.
+
 ## Server API Guide
 
 The integrator-facing guide for `POST /api/v1/orders` is public: `akeed-frontend/content/docs/en/server-api.md` (`/en/docs/server-api`), with a short Arabic overview at `content/docs/ar/server-api.md`. Settings → API keys links to it and shows the endpoint address.

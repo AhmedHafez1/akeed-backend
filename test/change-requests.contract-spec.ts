@@ -285,6 +285,8 @@ beforeAll(async () => {
   await migrate('0095_change_request_notifications.sql');
   await migrate('0094_change_request_reconfirmation.sql');
   await migrate('0095_change_request_notifications.sql');
+  // A customer answer also writes its outbound webhook event.
+  await migrate('0111_outbound_webhooks.sql');
 });
 
 afterAll(async () => {

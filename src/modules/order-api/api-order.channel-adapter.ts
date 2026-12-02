@@ -104,6 +104,7 @@ export class ApiOrderChannelAdapter {
     return {
       externalOrderId,
       orderNumber: dto.orderNumber ?? dto.externalOrderId,
+      sourceReference: dto.externalOrderId,
       customerPhone: this.standardizePhone(dto.customerPhone),
       customerName: dto.customerName,
       totalPrice: dto.totalPrice,

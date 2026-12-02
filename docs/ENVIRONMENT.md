@@ -120,7 +120,7 @@ npm run db:push
   - `SHOPIFY_API_VERSION` (e.g., `2026-01`)
   - `API_URL` (base URL used for OAuth callback and webhook addresses)
   - `SHOPIFY_REDIRECT_URI` (usually `${API_URL}/api/auth/shopify/callback`)
-  - `SHOPIFY_TOKEN_ENCRYPTION_KEY` (required, AES-256-GCM key used to encrypt `integrations.access_token` and the refresh token in `shopify_offline_credentials` at rest; supported formats: 32-byte UTF-8, 64-char hex, or base64-encoded 32-byte key)
+  - `SHOPIFY_TOKEN_ENCRYPTION_KEY` (required, AES-256-GCM key used to encrypt `integrations.access_token` and the refresh token in `shopify_offline_credentials` at rest; supported formats: 32-byte UTF-8, 64-char hex, or base64-encoded 32-byte key. It also encrypts outbound webhook signing secrets in `outbound_webhook_endpoints`; rotating this key makes stored webhook secrets unreadable until each merchant rotates theirs)
 
 ### Expiring offline tokens
 

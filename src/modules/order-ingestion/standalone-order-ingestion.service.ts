@@ -170,7 +170,11 @@ export class StandaloneOrderIngestionService {
           order: input,
           extras: options.envelopeExtras,
         }),
-        { channel: options.channel, idempotencyKey: options.idempotencyKey },
+        {
+          channel: options.channel,
+          idempotencyKey: options.idempotencyKey,
+          sourceReference: input.sourceReference,
+        },
       ),
     );
   }
@@ -194,6 +198,7 @@ export class StandaloneOrderIngestionService {
         this.toAcceptanceInput(ctx, envelope, {
           channel,
           idempotencyKey: options.idempotencyKey,
+          sourceReference: input.sourceReference,
           hold: options.hold,
         }),
       );
@@ -371,7 +376,12 @@ export class StandaloneOrderIngestionService {
           order: input.order,
           extras: input.envelopeExtras,
         }),
-        { channel, idempotencyKey: input.idempotencyKey, hold },
+        {
+          channel,
+          idempotencyKey: input.idempotencyKey,
+          hold,
+          sourceReference: input.order.sourceReference,
+        },
       ),
     );
 
@@ -444,6 +454,7 @@ export class StandaloneOrderIngestionService {
       channel: StandaloneIngestionChannel;
       idempotencyKey: string;
       hold?: { groupId: string };
+      sourceReference?: string;
     },
   ): ManualOrderAcceptanceInput {
     const { canonicalOrder, submissionFingerprint, rawPayload } = envelope;
@@ -472,6 +483,9 @@ export class StandaloneOrderIngestionService {
         paymentMethod: canonicalOrder.paymentMethod,
         rawPayload,
         isTest: false,
+        ...(options.sourceReference
+          ? { sourceReference: options.sourceReference }
+          : {}),
       },
     };
   }

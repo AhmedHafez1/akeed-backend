@@ -493,6 +493,9 @@ export function releaseGateHarness(
     await migrate('0093_change_request_messaging.sql');
     await migrate('0094_change_request_reconfirmation.sql');
     await migrate('0095_change_request_notifications.sql');
+    // Customer answers write their outbound webhook event in the same
+    // transaction, so the outbox tables must exist.
+    await migrate('0111_outbound_webhooks.sql');
     for (const name of [
       '0037_order_import_batches.sql',
       '0038_order_import_validation_version.sql',
