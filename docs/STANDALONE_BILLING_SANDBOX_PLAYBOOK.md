@@ -15,7 +15,7 @@ Everything used here already exists and passed `npm run test:gate:e045`. These s
 Two Akeed rules shape the numbers below:
 
 - Merchants see money: an Akeed message is EGP 1 and an own-number message EGP 0.5. The database stores credits: 1 stored credit = 1 Akeed message = EGP 1. The merchant API counts half-credits so an own-number message is a whole unit; the staff console and SQL show stored credits.
-- A new account gets **50 free messages** (50 stored credits) with no approval step.
+- A new account gets **40 free messages** (40 stored credits) with no approval step.
 - The smallest purchase is **EGP 100**: 100 stored credits at EGP 1, 100 Akeed messages.
 
 **Not in this playbook:** Vodafone Cash tests, refunds, chargebacks, production, reconciliation jobs and sign-off. See [After the milestone](#after-the-milestone).
@@ -63,7 +63,7 @@ In the SQL below, `<org>` is the merchant organization id.
 2. Sign in. Onboarding opens directly; there is no approval step.
 3. Optional staff check: give your staff Supabase user `akeed_role = admin`, set `ADMIN_CONTROL_TOWER_ENABLED=true` (locally, `ADMIN_REQUIRE_AAL2=false` unless the user has MFA), restart the backend and open `/en/admin/standalone-billing`. The merchant is listed as active.
 
-**Done:** the merchant's `/en/billing` page shows a balance of **EGP 50** and one free-grant entry of EGP 50. The stored ledger row is `+50`.
+**Done:** the merchant's `/en/billing` page shows a balance of **EGP 40** and one free-grant entry of EGP 40. The stored ledger row is `+40`.
 
 ## Session 4 — First real sandbox card payment (the milestone)
 
@@ -76,7 +76,7 @@ In the SQL below, `<org>` is the merchant organization id.
    SELECT type, quantity, posted_balance_after FROM credit_ledger_entries WHERE org_id = '<org>' ORDER BY created_at;
    ```
 
-**Done:** the purchase is `successful`, the ledger has `free_grant +30` then `purchase +100`, and the balance is **130**.
+**Done:** the purchase is `successful`, the ledger has `free_grant +40` then `purchase +100`, and the balance is **140**.
 
 ## Session 5 — Duplicate callback proof
 
@@ -89,7 +89,7 @@ In the SQL below, `<org>` is the merchant organization id.
 SELECT count(*) FROM credit_ledger_entries WHERE org_id = '<org>' AND type = 'purchase';
 ```
 
-The balance stays **130**.
+The balance stays **140**.
 
 ## Session 6 — Meta WhatsApp connectivity
 

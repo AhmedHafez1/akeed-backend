@@ -31,7 +31,7 @@ describe('Standalone credit configuration', () => {
     expect(parseStandaloneCreditBillingConfig({})).toEqual({
       enabled: false,
       priceMinor: 100,
-      freeGrant: 50,
+      freeGrant: 40,
       purchaseMin: 100,
       purchaseMax: 5000,
       purchaseStep: 50,
