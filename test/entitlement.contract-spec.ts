@@ -50,6 +50,15 @@ const service = new BillingEntitlementService(
   usageAccountingFixture(),
 );
 const identity = { id: randomUUID(), orgId: randomUUID() };
+
+async function migrateAllowanceCountry() {
+  const migration = readFileSync(
+    resolve(__dirname, '../drizzle/0110_basic_allowance_country.sql'),
+    'utf8',
+  );
+  for (const statement of migration.split('--> statement-breakpoint'))
+    if (statement.trim()) await client.unsafe(statement);
+}
 let created = false;
 
 describe('provider-neutral entitlement PostgreSQL contract', () => {
@@ -60,7 +69,7 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
       `CREATE FUNCTION "${namespace}".uuid_generate_v4() RETURNS uuid LANGUAGE sql AS 'SELECT gen_random_uuid()'`,
     );
     await client.unsafe(
-      `CREATE TABLE "${namespace}".integrations (id uuid PRIMARY KEY, org_id uuid NOT NULL, platform_type text NOT NULL, is_active boolean, billing_status text, billing_plan_id text, billing_activated_at timestamptz, paid_through_at timestamptz)`,
+      `CREATE TABLE "${namespace}".integrations (id uuid PRIMARY KEY, org_id uuid NOT NULL, platform_type text NOT NULL, is_active boolean, billing_status text, billing_plan_id text, billing_activated_at timestamptz, paid_through_at timestamptz, merchant_whatsapp_phone text, country_code varchar(2))`,
     );
     const migration = readFileSync(
       resolve(__dirname, '../drizzle/0005_chemical_lady_ursula.sql'),
@@ -70,6 +79,7 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
     await client.unsafe(
       `ALTER TABLE "${namespace}".integration_monthly_usage ADD COLUMN own_number_consumed integer NOT NULL DEFAULT 0`,
     );
+    await migrateAllowanceCountry();
   });
 
   afterAll(async () => {
@@ -228,5 +238,180 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
       )?.consumed_count,
     ).toBe(0);
     expect(rows.filter((row) => row.consumed_count === 1)).toHaveLength(2);
+  });
+
+  describe('allowance change', () => {
+    const daysAgo = (days: number) =>
+      new Date(Date.now() - days * 86_400_000).toISOString();
+    const dateOf = (iso: string) => iso.slice(0, 10);
+    // Only Date is faked, so the database client's timers keep running. The
+    // fixed clock sits after the allowance change, whatever today is.
+    const AFTER_CHANGE = new Date('2027-01-15T00:00:00Z');
+    const fakeDate = () =>
+      jest.useFakeTimers({
+        now: AFTER_CHANGE,
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'requestAnimationFrame',
+          'cancelAnimationFrame',
+          'requestIdleCallback',
+          'cancelIdleCallback',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    async function shopifyStore(params: {
+      plan: string;
+      activatedAt: string;
+      phone?: string | null;
+      country?: string | null;
+      limit?: number;
+      consumed?: number;
+    }) {
+      const store = { id: randomUUID(), orgId: identity.orgId };
+      await client`INSERT INTO ${client(namespace)}.integrations (id, org_id, platform_type, is_active, billing_status, billing_plan_id, billing_activated_at, merchant_whatsapp_phone, country_code) VALUES (${store.id}, ${store.orgId}, 'shopify', true, 'active', ${params.plan}, ${params.activatedAt}, ${params.phone ?? null}, ${params.country ?? null})`;
+      if (params.limit !== undefined)
+        await client`INSERT INTO ${client(namespace)}.integration_monthly_usage (org_id, integration_id, period_start, included_limit, consumed_count) VALUES (${store.orgId}, ${store.id}, ${dateOf(params.activatedAt)}, ${params.limit}, ${params.consumed ?? 0})`;
+      return store;
+    }
+
+    async function usageOf(id: string) {
+      return client<
+        {
+          period_start: string;
+          included_limit: number;
+          consumed_count: number;
+        }[]
+      >`SELECT period_start::text, included_limit, consumed_count FROM ${client(namespace)}.integration_monthly_usage WHERE integration_id = ${id} ORDER BY period_start`;
+    }
+
+    it('gives an Egyptian Basic 100 more without touching usage or dates, and reruns cleanly', async () => {
+      const activatedAt = daysAgo(5);
+      const egypt = await shopifyStore({
+        plan: 'basic',
+        activatedAt,
+        phone: '+201001234567',
+        limit: 300,
+        consumed: 140,
+      });
+      const morocco = await shopifyStore({
+        plan: 'basic',
+        activatedAt,
+        phone: '+212612345678',
+        country: 'MA',
+        limit: 300,
+        consumed: 84,
+      });
+      const pro = await shopifyStore({
+        plan: 'pro',
+        activatedAt,
+        phone: '+212612345679',
+        limit: 1000,
+        consumed: 327,
+      });
+      await client`UPDATE ${client(namespace)}.integrations SET allowance_country_code = NULL`;
+
+      await migrateAllowanceCountry();
+      await migrateAllowanceCountry();
+
+      const countries = await client<
+        { id: string; allowance_country_code: string | null }[]
+      >`SELECT id, allowance_country_code FROM ${client(namespace)}.integrations WHERE id IN ${client([egypt.id, morocco.id, pro.id])}`;
+      expect(
+        Object.fromEntries(
+          countries.map((row) => [row.id, row.allowance_country_code]),
+        ),
+      ).toEqual({ [egypt.id]: 'EG', [morocco.id]: 'MA', [pro.id]: 'MA' });
+      expect(await usageOf(egypt.id)).toEqual([
+        {
+          period_start: dateOf(activatedAt),
+          included_limit: 400,
+          consumed_count: 140,
+        },
+      ]);
+      expect((await usageOf(morocco.id))[0].included_limit).toBe(300);
+      expect((await usageOf(pro.id))[0].included_limit).toBe(1000);
+
+      expect(await service.reserveVerificationSlot(egypt)).toMatchObject({
+        allowed: true,
+        consumedCount: 141,
+        includedLimit: 400,
+        periodStart: dateOf(activatedAt),
+      });
+      expect(await service.reserveVerificationSlot(morocco)).toMatchObject({
+        allowed: true,
+        includedLimit: 300,
+      });
+      expect(await service.reserveVerificationSlot(pro)).toMatchObject({
+        allowed: true,
+        includedLimit: 1000,
+      });
+    });
+
+    it('lets a Starter claimed before the change finish its 60', async () => {
+      const store = await shopifyStore({
+        plan: 'starter',
+        activatedAt: '2026-11-25T00:00:00Z',
+        phone: '+201001234567',
+        limit: 60,
+        consumed: 55,
+      });
+      const results = await Promise.all(
+        Array.from({ length: 7 }, () => service.reserveVerificationSlot(store)),
+      );
+      expect(results.filter((r) => r.allowed)).toHaveLength(5);
+      expect(await usageOf(store.id)).toEqual([
+        {
+          period_start: '2026-11-25',
+          included_limit: 60,
+          consumed_count: 60,
+        },
+      ]);
+    });
+
+    it('stops a new Starter at 40', async () => {
+      fakeDate();
+      const store = await shopifyStore({
+        plan: 'starter',
+        activatedAt: '2027-01-14T00:00:00.000Z',
+        phone: '+201001234567',
+      });
+      const results = await Promise.all(
+        Array.from({ length: 45 }, () =>
+          service.reserveVerificationSlot(store),
+        ),
+      );
+      expect(results.filter((r) => r.allowed)).toHaveLength(40);
+      expect(results.at(-1)?.includedLimit).toBe(40);
+    });
+
+    it('rolls a new Pakistani Basic into a fresh 300 period after 30 days', async () => {
+      fakeDate();
+      const activatedAt = '2026-12-11T00:00:00.000Z';
+      const store = await shopifyStore({
+        plan: 'basic',
+        activatedAt,
+        phone: '+923001234567',
+        limit: 300,
+        consumed: 300,
+      });
+      expect(await service.reserveVerificationSlot(store)).toMatchObject({
+        allowed: true,
+        consumedCount: 1,
+        includedLimit: 300,
+      });
+      expect((await usageOf(store.id))[0].consumed_count).toBe(300);
+    });
   });
 });

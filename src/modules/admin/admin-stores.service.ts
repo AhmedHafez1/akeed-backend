@@ -935,6 +935,11 @@ export class AdminStoresService {
           resolvePeriodicPlanAllowances(
             plan && isBillingPlanId(plan) ? plan : null,
             row.platform_type === 'shopify' ? 'shopify' : 'legacy',
+            {
+              allowanceCountryCode:
+                row.allowance_country_code ?? row.country_code,
+              billingActivatedAt: row.billing_activated_at,
+            },
           ).ownNumberIncludedLimit,
         ),
       },

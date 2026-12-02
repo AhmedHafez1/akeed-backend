@@ -161,6 +161,30 @@ describe('BillingService', () => {
       );
     });
 
+    it('stamps the allowance country from the WhatsApp number when claiming Starter', async () => {
+      const { service, integrationsRepo, billingConfig } = createMocks();
+      billingConfig.resolveAllPlans.mockReturnValue([starterPlan]);
+
+      await service.activateStarterSilently(
+        makeIntegration({ ...planless, countryCode: 'MA' }) as any,
+      );
+      expect(integrationsRepo.updateById).toHaveBeenCalledWith(
+        'int-1',
+        expect.objectContaining({ allowanceCountryCode: 'EG' }),
+      );
+    });
+
+    it('never rewrites an allowance country already stamped', async () => {
+      const { service, integrationsRepo, billingConfig } = createMocks();
+      billingConfig.resolveAllPlans.mockReturnValue([starterPlan]);
+
+      await service.activateStarterSilently(
+        makeIntegration({ ...planless, allowanceCountryCode: 'MA' }) as any,
+      );
+      const [, updates] = integrationsRepo.updateById.mock.calls[0];
+      expect(updates).not.toHaveProperty('allowanceCountryCode');
+    });
+
     it('leaves a reinstalled store planless instead of failing setup', async () => {
       const { service, freePlanClaimsRepo, integrationsRepo, billingConfig } =
         createMocks();
@@ -214,6 +238,25 @@ describe('BillingService', () => {
         expect(
           mocks.monthlyUsageRepo.resetCountersForPeriod,
         ).not.toHaveBeenCalled();
+      });
+
+      it('does not resume a Starter claimed after the change once its 40 are used', async () => {
+        const mocks = createMocks();
+        mocks.billingConfig.resolveAllPlans.mockReturnValue([starterPlan]);
+        mocks.freePlanClaimsRepo.createIfNew.mockResolvedValue(false);
+        mocks.monthlyUsageRepo.getIntegrationUsageForPeriod.mockResolvedValue({
+          consumedCount: 40,
+          includedLimit: 40,
+        });
+
+        await expect(
+          mocks.service.activateStarterSilently(
+            makeIntegration({
+              ...cancelledStarter,
+              billingActivatedAt: '2026-12-10T00:00:00Z',
+            }) as any,
+          ),
+        ).resolves.toBe('already_claimed');
       });
 
       it('leaves the store planless once the allowance is spent', async () => {
@@ -568,11 +611,63 @@ describe('BillingService', () => {
           plan.ownNumberIncludedVerifications,
         ]),
       ).toEqual([
-        ['starter', 60, 200],
-        ['basic', 300, 2000],
+        // Starter is not this store's plan, so it would be a new claim.
+        ['starter', 40, 100],
+        ['basic', 400, 2000],
         ['pro', 1000, 5000],
         ['business', 2500, 20000],
       ]);
+      expect(
+        result.plans.find((plan) => plan.id === 'basic')
+          ?.allowanceVariesByCountry,
+      ).toBe(true);
+      expect(result.plans.find((plan) => plan.id === 'pro')).not.toHaveProperty(
+        'allowanceVariesByCountry',
+      );
+    });
+
+    it.each([
+      [{ merchantWhatsappPhone: '+212612345678' }, 300],
+      [{ merchantWhatsappPhone: '+923001234567' }, 300],
+      [{ merchantWhatsappPhone: null, countryCode: 'TR' }, 400],
+      [{ merchantWhatsappPhone: null, countryCode: null }, 300],
+      [
+        { allowanceCountryCode: 'MA', merchantWhatsappPhone: '+201001234567' },
+        300,
+      ],
+    ])(
+      'shows a new Basic store its own allowance (%j)',
+      async (store, basic) => {
+        const mocks = createMocks();
+        mocks.billingConfig.resolveAllPlans.mockReturnValue(
+          resolveBillingPlans({ currencyCode: 'USD', testMode: true }),
+        );
+        const result = await mocks.service.getBillingPlans(
+          makeIntegration({
+            ...store,
+            billingActivatedAt: '2026-12-10T00:00:00Z',
+          }) as any,
+        );
+        expect(
+          result.plans.find((plan) => plan.id === 'basic')
+            ?.includedVerifications,
+        ).toBe(basic);
+      },
+    );
+
+    it('shows a grandfathered Starter its 60 + 200', async () => {
+      const mocks = createMocks();
+      mocks.billingConfig.resolveAllPlans.mockReturnValue(
+        resolveBillingPlans({ currencyCode: 'USD', testMode: true }),
+      );
+      const result = await mocks.service.getBillingPlans(
+        makeIntegration({ billingPlanId: 'starter' }) as any,
+      );
+      const starter = result.plans.find((plan) => plan.id === 'starter');
+      expect([
+        starter?.includedVerifications,
+        starter?.ownNumberIncludedVerifications,
+      ]).toEqual([60, 200]);
     });
   });
 

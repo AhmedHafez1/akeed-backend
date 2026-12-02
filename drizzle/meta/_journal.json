@@ -778,6 +778,13 @@
       "when": 1796342400000,
       "tag": "0109_shipping_track_button",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1796428800000,
+      "tag": "0110_basic_allowance_country",
+      "breakpoints": true
     }
   ]
 }

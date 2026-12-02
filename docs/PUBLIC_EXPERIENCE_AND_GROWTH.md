@@ -134,7 +134,7 @@ No monthly subscription. Credits are bought through Paymob. One credit is one Wh
 | Item                     | Value (defaults)                                                                                                                   | Source                                                                     |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Price per message        | EGP 1 from the Akeed number, EGP 0.5 from the merchant's own number (`CREDIT_UNIT_PRICE_MINOR` = 50 piastres per displayed credit) | `STANDALONE_CREDIT_PRICE_MINOR` = 100, stored credits                      |
-| Free messages on sign-up | 100 (one-time)                                                                                                                     | `STANDALONE_FREE_GRANT` = 100, stored credits                              |
+| Free messages on sign-up | 50 (one-time)                                                                                                                      | `STANDALONE_FREE_GRANT` = 50, stored credits                               |
 | Purchase range           | EGP 100 to 5,000, in steps of EGP 50                                                                                               | `STANDALONE_PURCHASE_MIN` / `MAX` / `STEP` = 100, 5000, 50, stored credits |
 | Quick presets            | EGP 100, 250, 500, 1,000                                                                                                           | `CREDIT_PRESETS` (200, 500, 1,000, 2,000 displayed credits)                |
 
@@ -142,7 +142,7 @@ The public page cannot call the authenticated billing API, so it mirrors these v
 
 ### Shopify: monthly plans
 
-Shopify merchants subscribe to a plan billed by Shopify, and the page links to the plans instead of repeating them (a copy once drifted from the backend). The authoritative plan definitions are in `ONBOARDING_AND_BILLING.md` (Starter 60 one-time, Basic 300, Pro 1,000, Scale 2,500 per month).
+Shopify merchants subscribe to a plan billed by Shopify, and the page links to the plans instead of repeating them (a copy once drifted from the backend). The authoritative plan definitions are in `ONBOARDING_AND_BILLING.md` (Starter 40 one-time, Basic 300 or 400 by country, Pro 1,000, Scale 2,500 per month).
 
 ## Legal Pages
 

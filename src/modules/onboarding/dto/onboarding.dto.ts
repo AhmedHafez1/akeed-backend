@@ -461,6 +461,11 @@ export interface OnboardingBillingPlanDto {
    * connected. Set per plan, not as a multiple of the Akeed allowance.
    */
   ownNumberIncludedVerifications: number;
+  /**
+   * True on a plan whose Akeed-number allowance depends on the merchant's
+   * country. `includedVerifications` is already this store's own number.
+   */
+  allowanceVariesByCountry?: boolean;
 }
 
 export interface OnboardingBillingPlansResponseDto {

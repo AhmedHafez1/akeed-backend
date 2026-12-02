@@ -119,8 +119,8 @@ Plan definitions are in `akeed-backend/src/modules/onboarding/onboarding.service
 
 | Plan    | Plan ID    | Monthly price | Included confirmations | Billing type             |
 | ------- | ---------- | ------------: | ---------------------: | ------------------------ |
-| Starter | `starter`  |          `$0` |          `60` one-time | No Shopify charge        |
-| Basic   | `basic`    |       `$9.99` |          `300` monthly | Shopify recurring charge |
+| Starter | `starter`  |          `$0` |          `40` one-time | No Shopify charge        |
+| Basic   | `basic`    |       `$9.99` |          `300` or `400` monthly by country | Shopify recurring charge |
 | Pro     | `pro`      |      `$22.99` |         `1000` monthly | Shopify recurring charge |
 | Scale   | `business` |      `$49.99` |         `2500` monthly | Shopify recurring charge |
 
@@ -273,8 +273,8 @@ A send from the merchant's own WhatsApp number costs less than one from the Akee
 
 | Plan | Akeed messages | Own-number messages |
 | --- | ---: | ---: |
-| Starter (one-time) | 60 | 200 |
-| Basic | 300 | 2,000 |
+| Starter (one-time) | 40 | 100 |
+| Basic | 300 or 400 by country | 2,000 |
 | Pro | 1,000 | 5,000 |
 | Scale | 2,500 | 20,000 |
 

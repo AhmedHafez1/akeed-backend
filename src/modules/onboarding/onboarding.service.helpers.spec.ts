@@ -32,12 +32,12 @@ describe('onboarding.service.helpers', () => {
   });
 
   describe('resolveIncludedVerificationsLimit', () => {
-    it('returns 60 for starter', () => {
-      expect(resolveIncludedVerificationsLimit('starter')).toBe(60);
+    it('returns 40 for starter', () => {
+      expect(resolveIncludedVerificationsLimit('starter')).toBe(40);
     });
 
-    it('returns 300 for basic', () => {
-      expect(resolveIncludedVerificationsLimit('basic')).toBe(300);
+    it('returns the highest country allowance, 400, for basic', () => {
+      expect(resolveIncludedVerificationsLimit('basic')).toBe(400);
     });
 
     it('returns 1000 for pro', () => {
@@ -63,8 +63,8 @@ describe('onboarding.service.helpers', () => {
         amount: 0,
         currencyCode: 'USD',
         testMode: false,
-        includedVerifications: 60,
-        ownNumberIncludedVerifications: 200,
+        includedVerifications: 40,
+        ownNumberIncludedVerifications: 100,
       });
     });
 
@@ -76,7 +76,7 @@ describe('onboarding.service.helpers', () => {
       expect(plan.id).toBe('basic');
       expect(plan.name).toBe('Akeed Basic');
       expect(plan.amount).toBe(9.99);
-      expect(plan.includedVerifications).toBe(300);
+      expect(plan.includedVerifications).toBe(400);
     });
 
     it('resolves pro plan without usage billing', () => {

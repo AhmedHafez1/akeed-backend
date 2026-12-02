@@ -30,6 +30,9 @@ const entitlementColumns = {
   billingPlanId: integrations.billingPlanId,
   billingActivatedAt: integrations.billingActivatedAt,
   paidThroughAt: integrations.paidThroughAt,
+  allowanceCountryCode: integrations.allowanceCountryCode,
+  merchantWhatsappPhone: integrations.merchantWhatsappPhone,
+  countryCode: integrations.countryCode,
 };
 
 @Injectable()
