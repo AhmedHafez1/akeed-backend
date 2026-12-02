@@ -12,6 +12,7 @@ import {
   getBillingPeriodEnd,
   getOneTimePeriodStart,
 } from './billing-period';
+import { resolveAllowanceCountry } from './basic-allowance-countries';
 import { isBillingStatusActive } from '../utils/billing.util';
 
 export interface EntitlementIdentity {
@@ -27,6 +28,10 @@ export interface EntitlementSource extends EntitlementIdentity {
   billingActivatedAt: string | null;
   /** End of a resumed paid period (`billing_status = 'paid_through'`). */
   paidThroughAt?: string | null;
+  /** Frozen country for the Basic allowance; see `resolveAllowanceCountry`. */
+  allowanceCountryCode?: string | null;
+  merchantWhatsappPhone?: string | null;
+  countryCode?: string | null;
 }
 
 export type EntitlementDenialReason =
@@ -127,6 +132,10 @@ export function resolveEntitlement(
     ...resolvePeriodicPlanAllowances(
       planId,
       source?.platformType === 'shopify' ? 'shopify' : 'legacy',
+      {
+        allowanceCountryCode: source ? resolveAllowanceCountry(source) : null,
+        billingActivatedAt: source?.billingActivatedAt,
+      },
     ),
     periodStart,
     periodEnd: oneTime ? null : getBillingPeriodEnd(periodStart),

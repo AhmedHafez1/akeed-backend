@@ -12,9 +12,16 @@ import { customerCountriesSql } from './admin-customer-countries.sql';
 import { templateHealthSql } from './admin-template-health.sql';
 import { storeDeletionFactsSql } from '../../infrastructure/database/repositories/admin-store-deletion.repository';
 import {
+  ALLOWANCE_CHANGE_EFFECTIVE_AT,
   BILLING_PLAN_IDS,
+  GRANDFATHERED_BASIC_MIN_ALLOWANCE,
+  GRANDFATHERED_STARTER_ALLOWANCE,
   isPaidBillingPlan,
 } from '../../shared/billing/billing-plan';
+import {
+  BASIC_ALLOWANCE_BY_GROUP,
+  BASIC_ALLOWANCE_COUNTRIES,
+} from '../../shared/billing/basic-allowance-countries';
 
 const PAYING_PLANS = BILLING_PLAN_IDS.filter((plan) => isPaidBillingPlan(plan));
 
@@ -25,6 +32,8 @@ export interface AdminStoreQueryRow {
   store_name: string | null;
   shop_domain: string;
   country_code: string | null;
+  allowance_country_code?: string | null;
+  billing_activated_at?: string | null;
   /** The most common customer phone country over the store's real orders. */
   top_customer_country: string | null;
   /** Its share (0-100) of the real orders whose country is known. */
@@ -910,7 +919,7 @@ export class AdminQueryRepository {
             sql`, `,
           )}) AND credit_account_status IS NOT NULL) AS is_credit,
           CASE WHEN platform_type = 'shopify'
-            THEN COALESCE(NULLIF(${planLimit(derivation.planLimits)}, 0), usage_limit)
+            THEN COALESCE(NULLIF(${shopifyAllowanceSql(planLimit(derivation.planLimits))}, 0), usage_limit)
             ELSE COALESCE(NULLIF(usage_limit, 0), ${planLimit(derivation.legacyPlanLimits)})
           END AS usage_limit_effective,
           (NOT has_lifecycle AND platform_type <> 'shopify'
@@ -1000,6 +1009,7 @@ export class AdminQueryRepository {
         i.store_name,
         i.platform_store_url AS shop_domain,
         i.country_code,
+        i.allowance_country_code,
         customer_countries.top_customer_country,
         customer_countries.top_customer_country_share,
         COALESCE(customer_countries.customer_country_count, 0) AS customer_country_count,
@@ -1182,4 +1192,31 @@ export class AdminQueryRepository {
       ${where}
     `;
   }
+}
+
+/**
+ * Starter and Basic allowances depend on the store: Starter stores activated
+ * before the allowance change keep 60, and Basic follows the store's
+ * allowance country with a 300 floor for subscriptions that predate the
+ * change. Mirrors `resolvePeriodicPlanAllowances`; every other plan keeps its
+ * fixed limit.
+ */
+function shopifyAllowanceSql(fixedPlanLimit: SQL): SQL {
+  const before = sql`(billing_activated_at IS NOT NULL AND billing_activated_at < ${ALLOWANCE_CHANGE_EFFECTIVE_AT}::timestamptz)`;
+  const country = sql`upper(COALESCE(allowance_country_code, country_code, ''))`;
+  const inList = (codes: readonly string[]) =>
+    codes.length === 0
+      ? sql`false`
+      : sql`${country} IN (${sql.join(
+          codes.map((code) => sql`${code}`),
+          sql`, `,
+        )})`;
+  const basic = sql`(CASE
+    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${BASIC_ALLOWANCE_BY_GROUP.low}::int
+    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${BASIC_ALLOWANCE_BY_GROUP.expensive}::int
+    ELSE ${BASIC_ALLOWANCE_BY_GROUP.default}::int END)`;
+  return sql`(CASE plan
+    WHEN 'starter' THEN (CASE WHEN ${before} THEN ${GRANDFATHERED_STARTER_ALLOWANCE.includedLimit}::int ELSE ${fixedPlanLimit} END)
+    WHEN 'basic' THEN (CASE WHEN ${before} THEN GREATEST(${basic}, ${GRANDFATHERED_BASIC_MIN_ALLOWANCE}::int) ELSE ${basic} END)
+    ELSE ${fixedPlanLimit} END)`;
 }

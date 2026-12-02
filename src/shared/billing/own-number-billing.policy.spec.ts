@@ -154,8 +154,9 @@ describe('own-number billing policy', () => {
 
   describe('Shopify pools', () => {
     it.each([
-      ['starter', 60, 200],
-      ['basic', 300, 2000],
+      ['starter', 40, 100],
+      // Basic's template is its highest country allowance.
+      ['basic', 400, 2000],
       ['pro', 1000, 5000],
       ['business', 2500, 20000],
     ] as const)(

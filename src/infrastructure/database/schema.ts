@@ -758,6 +758,10 @@ export const integrations = pgTable(
     countryCode: varchar('country_code', { length: 2 }),
     shopTimezone: text('shop_timezone'),
     merchantWhatsappPhone: text('merchant_whatsapp_phone'),
+    // ISO-2 country the Basic plan allowance is based on. Stamped once from
+    // the merchant's WhatsApp number (else the shop country) and never
+    // rewritten, so editing the number later does not change the allowance.
+    allowanceCountryCode: varchar('allowance_country_code', { length: 2 }),
     shopPhone: text('shop_phone'),
     // The shop's email read from Shopify, where usage alerts go for an
     // embedded store. NULL until the shop profile is read again.

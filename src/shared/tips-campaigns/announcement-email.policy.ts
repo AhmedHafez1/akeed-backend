@@ -5,9 +5,9 @@ import {
 import {
   isBillingPlanId,
   isOneTimeBillingPlan,
-  resolveIncludedVerificationsLimit,
-  resolveOwnNumberIncludedVerifications,
+  resolvePeriodicPlanAllowances,
 } from '../billing/billing-plan';
+import { resolveAllowanceCountry } from '../billing/basic-allowance-countries';
 import { PREPAID_CREDIT_PLATFORMS } from '../billing/credit-eligibility';
 import { messagePricesMinor } from '../billing/merchant-credits';
 import type { TipsValidationIssue } from './tips-campaign.types';
@@ -180,7 +180,14 @@ const planCopy: Record<
 
 export function announcementPlanLine(
   locale: InterfaceLocale,
-  source: { platformType: string; billingPlanId: string | null },
+  source: {
+    platformType: string;
+    billingPlanId: string | null;
+    billingActivatedAt?: string | null;
+    allowanceCountryCode?: string | null;
+    merchantWhatsappPhone?: string | null;
+    countryCode?: string | null;
+  },
   storedCreditPriceMinor: number,
 ): string | null {
   const copy = planCopy[locale];
@@ -201,9 +208,17 @@ export function announcementPlanLine(
     !isBillingPlanId(source.billingPlanId)
   )
     return null;
+  const allowance = resolvePeriodicPlanAllowances(
+    source.billingPlanId,
+    'shopify',
+    {
+      allowanceCountryCode: resolveAllowanceCountry(source),
+      billingActivatedAt: source.billingActivatedAt,
+    },
+  );
   return copy.pool(
-    number(resolveOwnNumberIncludedVerifications(source.billingPlanId)),
-    number(resolveIncludedVerificationsLimit(source.billingPlanId)),
+    number(allowance.ownNumberIncludedLimit),
+    number(allowance.includedLimit),
     isOneTimeBillingPlan(source.billingPlanId) ? copy.once : copy.cycle,
   );
 }

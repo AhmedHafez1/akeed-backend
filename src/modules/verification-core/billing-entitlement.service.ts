@@ -47,6 +47,9 @@ function toEntitlementSource(row: EntitlementSource): EntitlementSource {
     billingPlanId: row.billingPlanId,
     billingActivatedAt: row.billingActivatedAt,
     paidThroughAt: row.paidThroughAt ?? null,
+    allowanceCountryCode: row.allowanceCountryCode ?? null,
+    merchantWhatsappPhone: row.merchantWhatsappPhone ?? null,
+    countryCode: row.countryCode ?? null,
   };
 }
 

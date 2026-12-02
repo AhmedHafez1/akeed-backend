@@ -42,7 +42,11 @@ import {
 import { paidThroughTrialDays } from '../../shared/billing/paid-through.policy';
 import { renewableSubscriptionPlanId } from '../../shared/billing/usage-alert.policy';
 import { isCancelledSubscriptionReplacement } from '../../shared/billing/subscription-renewal.policy';
-import { isOneTimeBillingPlan } from '../../shared/billing/billing-plan';
+import {
+  isOneTimeBillingPlan,
+  resolvePeriodicPlanAllowances,
+} from '../../shared/billing/billing-plan';
+import { resolveAllowanceCountry } from '../../shared/billing/basic-allowance-countries';
 import {
   getBillingPeriodStart,
   getOneTimePeriodStart,
@@ -121,14 +125,18 @@ export class BillingService {
 
     return {
       billingManagement,
-      plans: plans.map<OnboardingBillingPlanDto>((plan) => ({
-        id: plan.id,
-        name: plan.name,
-        amount: plan.amount,
-        currencyCode: plan.currencyCode,
-        includedVerifications: plan.includedVerifications,
-        ownNumberIncludedVerifications: plan.ownNumberIncludedVerifications,
-      })),
+      plans: plans.map<OnboardingBillingPlanDto>((plan) => {
+        const allowance = this.storeAllowance(integration, plan);
+        return {
+          id: plan.id,
+          name: plan.name,
+          amount: plan.amount,
+          currencyCode: plan.currencyCode,
+          includedVerifications: allowance.includedLimit,
+          ownNumberIncludedVerifications: allowance.ownNumberIncludedLimit,
+          ...(plan.id === 'basic' ? { allowanceVariesByCountry: true } : {}),
+        };
+      }),
       isFreePlanClaimed,
       currentPlanId: isBillingStatusActive(
         integration.billingStatus,
@@ -138,6 +146,34 @@ export class BillingService {
         : null,
       paidThroughAt: this.livePaidThroughAt(integration),
     };
+  }
+
+  /**
+   * The allowance this store gets, or keeps, on `plan`. The plan it holds now
+   * is read with its own activation date, so a grandfathered allowance shows
+   * as it is; any other plan would be a new activation.
+   */
+  private storeAllowance(
+    integration: IntegrationRecord,
+    plan: Pick<BillingPlanConfig, 'id'>,
+    activatedAt?: string | null,
+  ) {
+    return resolvePeriodicPlanAllowances(plan.id, 'shopify', {
+      allowanceCountryCode: resolveAllowanceCountry(integration),
+      billingActivatedAt:
+        activatedAt !== undefined
+          ? activatedAt
+          : integration.billingPlanId === plan.id
+            ? integration.billingActivatedAt
+            : null,
+    });
+  }
+
+  /** Stamps the store's allowance country once, the first time it is known. */
+  private allowanceCountryStamp(integration: IntegrationRecord) {
+    return integration.allowanceCountryCode
+      ? undefined
+      : (resolveAllowanceCountry(integration) ?? undefined);
   }
 
   async initiateBilling(
@@ -250,11 +286,12 @@ export class BillingService {
       markActivatedAt: true,
       clearCanceledAt: true,
       shopifySubscriptionId: null,
+      allowanceCountryCode: this.allowanceCountryStamp(integration),
     });
 
     await this.resetUsageForPlanChange(
       integration.id,
-      billingPlan.includedVerifications,
+      this.storeAllowance(integration, billingPlan, null).includedLimit,
     );
 
     this.logger.log(
@@ -384,11 +421,12 @@ export class BillingService {
         markActivatedAt: true,
         clearCanceledAt: true,
         shopifySubscriptionId: null,
+        allowanceCountryCode: this.allowanceCountryStamp(integration),
       });
 
       await this.resetUsageForPlanChange(
         integration.id,
-        billingPlan.includedVerifications,
+        this.storeAllowance(integration, billingPlan, null).includedLimit,
       );
     } catch (error) {
       await this.safeRollbackFreePlanClaim({
@@ -450,7 +488,8 @@ export class BillingService {
       integrationId: integration.id,
       periodStart: getOneTimePeriodStart(integration.billingActivatedAt),
     });
-    return usage.consumedCount < freePlan.includedVerifications
+    return usage.consumedCount <
+      this.storeAllowance(integration, freePlan).includedLimit
       ? freePlan
       : null;
   }
@@ -687,6 +726,7 @@ export class BillingService {
       clearCanceledAt: true,
       // The live subscription governs from now on.
       clearPaidThroughAt: Boolean(integration.paidThroughAt),
+      allowanceCountryCode: this.allowanceCountryStamp(integration),
     });
 
     if (activatedPlan && activatedPlan.amount > 0) {
@@ -738,7 +778,9 @@ export class BillingService {
       // Reset usage counters so the new plan starts with a clean slate.
       await this.resetUsageForPlanChange(
         integration.id,
-        activatedPlan?.includedVerifications,
+        activatedPlan
+          ? this.storeAllowance(integration, activatedPlan, null).includedLimit
+          : undefined,
         trialAnchor ? getBillingPeriodStart(trialAnchor, now) : undefined,
       );
       if (trialAnchor) {
@@ -1100,6 +1142,8 @@ export class BillingService {
     /** An explicit activation time; wins over `markActivatedAt`. */
     activatedAt?: string;
     clearPaidThroughAt?: boolean;
+    /** Set only while the store has none; see `allowanceCountryStamp`. */
+    allowanceCountryCode?: string;
   }): Promise<void> {
     const now = new Date().toISOString();
     const updates: Partial<typeof integrations.$inferInsert> = {};
@@ -1135,6 +1179,10 @@ export class BillingService {
 
     if (params.clearPaidThroughAt) {
       updates.paidThroughAt = null;
+    }
+
+    if (params.allowanceCountryCode !== undefined) {
+      updates.allowanceCountryCode = params.allowanceCountryCode;
     }
 
     if (params.markCanceledAt) {

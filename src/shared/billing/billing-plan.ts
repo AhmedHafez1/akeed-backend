@@ -1,4 +1,8 @@
 import {
+  BASIC_MAX_ALLOWANCE,
+  resolveBasicAllowance,
+} from './basic-allowance-countries';
+import {
   BadRequestException,
   InternalServerErrorException,
 } from '@nestjs/common';
@@ -33,13 +37,14 @@ const BILLING_PLAN_TEMPLATES: Record<BillingPlanId, BillingPlanTemplate> = {
   starter: {
     name: 'Akeed Starter',
     amount: 0,
-    includedVerifications: 60,
-    ownNumberIncludedVerifications: 200,
+    includedVerifications: 40,
+    ownNumberIncludedVerifications: 100,
   },
   basic: {
     name: 'Akeed Basic',
     amount: 9.99,
-    includedVerifications: 300,
+    // The highest country allowance; a store's own is resolved per country.
+    includedVerifications: BASIC_MAX_ALLOWANCE,
     ownNumberIncludedVerifications: 2000,
   },
   pro: {
@@ -102,8 +107,8 @@ export const ONE_TIME_BILLING_PLAN_IDS: readonly BillingPlanId[] = ['starter'];
 
 /**
  * A connected own number adds a separate pool of messages, set per plan
- * (Basic: 300 Akeed + 2,000 own number). The pool shares the plan's period, so
- * Starter's one-time 60 come with a one-time 200. No plan, no pool.
+ * (Basic: 2,000 own number in every country). The pool shares the plan's
+ * period, so Starter's one-time 40 come with a one-time 100. No plan, no pool.
  */
 export function resolveOwnNumberIncludedVerifications(
   planId: BillingPlanId | null,
@@ -132,21 +137,69 @@ export function resolveIncludedVerificationsLimit(
   return planTemplate.includedVerifications;
 }
 
+/**
+ * Shopify stores whose plan was activated before this moment keep the
+ * allowances they were given: Starter keeps 60 + 200 for its one-time period,
+ * and Basic never drops below 300 while that subscription lasts. Both are read
+ * from `billingActivatedAt`, which does not move when a 30-day period rolls
+ * over, so the grant survives every monthly reset.
+ */
+export const ALLOWANCE_CHANGE_EFFECTIVE_AT = '2026-12-02T07:30:00.000Z';
+
+export const GRANDFATHERED_STARTER_ALLOWANCE = {
+  includedLimit: 60,
+  ownNumberIncludedLimit: 200,
+};
+export const GRANDFATHERED_BASIC_MIN_ALLOWANCE = 300;
+
+/** What a store's own allowance depends on, besides its plan. */
+export interface PlanAllowanceTerms {
+  /** ISO-2 country the Basic allowance is based on; null means default. */
+  allowanceCountryCode?: string | null;
+  billingActivatedAt?: string | Date | null;
+}
+
+export function isActivatedBeforeAllowanceChange(
+  billingActivatedAt: string | Date | null | undefined,
+): boolean {
+  if (!billingActivatedAt) return false;
+  const activated = new Date(billingActivatedAt).getTime();
+  return (
+    Number.isFinite(activated) &&
+    activated < new Date(ALLOWANCE_CHANGE_EFFECTIVE_AT).getTime()
+  );
+}
+
 /** Non-Shopify sources keep their legacy allowances when billed periodically. */
 export function resolvePeriodicPlanAllowances(
   planId: BillingPlanId | null,
   billing: 'shopify' | 'legacy',
-) {
+  terms: PlanAllowanceTerms = {},
+): { includedLimit: number; ownNumberIncludedLimit: number } {
   const legacyAllowance =
     billing === 'legacy' && planId
       ? LEGACY_PERIODIC_ALLOWANCES[planId]
       : undefined;
-  return (
-    legacyAllowance ?? {
-      includedLimit: planId ? resolveIncludedVerificationsLimit(planId) : 0,
-      ownNumberIncludedLimit: resolveOwnNumberIncludedVerifications(planId),
-    }
+  if (legacyAllowance) return legacyAllowance;
+  const grandfathered = isActivatedBeforeAllowanceChange(
+    terms.billingActivatedAt,
   );
+  if (billing === 'shopify' && planId === 'starter' && grandfathered)
+    return GRANDFATHERED_STARTER_ALLOWANCE;
+  const ownNumberIncludedLimit = resolveOwnNumberIncludedVerifications(planId);
+  if (billing === 'shopify' && planId === 'basic') {
+    const countryLimit = resolveBasicAllowance(terms.allowanceCountryCode);
+    return {
+      includedLimit: grandfathered
+        ? Math.max(countryLimit, GRANDFATHERED_BASIC_MIN_ALLOWANCE)
+        : countryLimit,
+      ownNumberIncludedLimit,
+    };
+  }
+  return {
+    includedLimit: planId ? resolveIncludedVerificationsLimit(planId) : 0,
+    ownNumberIncludedLimit,
+  };
 }
 
 export function resolveBillingPlan(params: {

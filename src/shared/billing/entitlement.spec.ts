@@ -161,11 +161,131 @@ describe('provider-neutral entitlement policy', () => {
       ).toMatchObject({
         allowed: true,
         planId: 'starter',
-        includedLimit: 60,
-        ownNumberIncludedLimit: 200,
+        includedLimit: 40,
+        ownNumberIncludedLimit: 100,
       });
     },
   );
+
+  describe('Shopify allowances by store', () => {
+    const shopify: EntitlementSource = {
+      ...source,
+      platformType: 'shopify',
+      billingStatus: 'active',
+      billingActivatedAt: '2026-12-10T00:00:00Z',
+    };
+    const at = new Date('2026-12-20T00:00:00Z');
+    const limits = (overrides: Partial<EntitlementSource>, when = at) => {
+      const { includedLimit, ownNumberIncludedLimit } = resolveEntitlement(
+        { ...shopify, ...overrides },
+        shopify,
+        when,
+      );
+      return [includedLimit, ownNumberIncludedLimit];
+    };
+
+    it('gives a new Starter 40 + 100 and keeps 60 + 200 for one claimed before the change', () => {
+      expect(limits({ billingPlanId: 'starter' })).toEqual([40, 100]);
+      expect(
+        limits({
+          billingPlanId: 'starter',
+          billingActivatedAt: '2026-11-25T00:00:00Z',
+        }),
+      ).toEqual([60, 200]);
+    });
+
+    it('keeps a grandfathered Starter one-time grant however much later it sends', () => {
+      expect(
+        limits(
+          {
+            billingPlanId: 'starter',
+            billingActivatedAt: '2026-11-25T00:00:00Z',
+          },
+          new Date('2027-06-01T00:00:00Z'),
+        ),
+      ).toEqual([60, 200]);
+    });
+
+    it.each([
+      ['EG', 400],
+      ['TR', 400],
+      ['IN', 400],
+      ['MA', 300],
+      ['SA', 300],
+      ['FR', 300],
+      ['PK', 300],
+      ['AE', 300],
+      [null, 300],
+      ['', 300],
+      ['XX1', 300],
+    ])(
+      'gives a new Basic in %p %i messages and 2,000 own-number',
+      (country, akeed) => {
+        expect(
+          limits({ billingPlanId: 'basic', allowanceCountryCode: country }),
+        ).toEqual([akeed, 2000]);
+      },
+    );
+
+    it('uses the frozen country over the phone, then the phone over the shop country', () => {
+      expect(
+        limits({
+          billingPlanId: 'basic',
+          allowanceCountryCode: 'MA',
+          merchantWhatsappPhone: '+201001234567',
+          countryCode: 'EG',
+        })[0],
+      ).toBe(300);
+      expect(
+        limits({
+          billingPlanId: 'basic',
+          merchantWhatsappPhone: '+201001234567',
+          countryCode: 'MA',
+        })[0],
+      ).toBe(400);
+      expect(limits({ billingPlanId: 'basic', countryCode: 'TR' })[0]).toBe(
+        400,
+      );
+    });
+
+    it('keeps at least 300 for a Basic subscription from before the change, across monthly resets', () => {
+      const old = {
+        billingPlanId: 'basic',
+        billingActivatedAt: '2026-11-20T00:00:00Z',
+      };
+      for (const when of ['2026-12-05', '2027-01-04', '2027-03-10'])
+        expect(
+          limits({ ...old, allowanceCountryCode: 'PK' }, new Date(when)),
+        ).toEqual([300, 2000]);
+      expect(limits({ ...old, allowanceCountryCode: 'EG' })).toEqual([
+        400, 2000,
+      ]);
+      expect(limits({ ...old, allowanceCountryCode: 'MA' })).toEqual([
+        300, 2000,
+      ]);
+    });
+
+    it.each([
+      ['pro', 1000, 5000],
+      ['business', 2500, 20000],
+    ])('leaves %s unchanged in every country', (plan, akeed, own) => {
+      for (const country of ['EG', 'MA', 'PK', null])
+        expect(
+          limits({ billingPlanId: plan, allowanceCountryCode: country }),
+        ).toEqual([akeed, own]);
+    });
+
+    it('keeps the legacy allowances for non-Shopify sources', () => {
+      expect(
+        limits({
+          platformType: 'standalone',
+          billingStatus: 'not_required',
+          billingPlanId: 'basic',
+          allowanceCountryCode: 'EG',
+        }),
+      ).toEqual([300, 1000]);
+    });
+  });
 
   it('resolves both Basic pools for Shopify', () => {
     expect(
