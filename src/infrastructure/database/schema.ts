@@ -117,6 +117,7 @@ export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
   'shipping_shipped',
   'shipping_acknowledgment',
   'deposit_request',
+  'deposit_reply',
 ]);
 
 export const verificationDispatchState = pgEnum('verification_dispatch_state', [
@@ -1361,6 +1362,7 @@ export const verificationMessageDispatches = pgTable(
     integrationId: uuid('integration_id').notNull(),
     verificationId: uuid('verification_id').notNull(),
     dispatchKey: text('dispatch_key').notNull(),
+    depositReplyServiceMessageId: uuid('deposit_reply_service_message_id'),
     generation: integer('generation').notNull().default(1),
     accountingMode: text('accounting_mode')
       .$type<'periodic_plan' | 'prepaid_credit'>()
@@ -1522,8 +1524,15 @@ export const verificationMessageDispatches = pgTable(
     uniqueIndex('dispatch_one_active_generation')
       .on(table.verificationId, table.kind, table.confirmationCycle)
       .where(
-        sql`state IN ('ready', 'sending', 'outcome_unknown') OR (state = 'accepted' AND failed_at IS NULL)`,
+        sql`${table.depositReplyServiceMessageId} IS NULL AND (state IN ('ready', 'sending', 'outcome_unknown') OR (state = 'accepted' AND failed_at IS NULL))`,
       ),
+    uniqueIndex('dispatch_deposit_reply_once')
+      .on(table.depositReplyServiceMessageId)
+      .where(sql`${table.depositReplyServiceMessageId} IS NOT NULL`),
+    check(
+      'dispatch_deposit_reply_identity_check',
+      sql`(${table.kind}::text = 'deposit_reply') = (${table.depositReplyServiceMessageId} IS NOT NULL)`,
+    ),
     unique('verification_message_dispatches_dispatch_key_key').on(
       table.dispatchKey,
     ),
@@ -2791,7 +2800,7 @@ export const creditReservations = pgTable(
     }),
     check(
       'credit_reservations_kind_check',
-      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request')`,
+      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply')`,
     ),
     check('credit_reservations_generation_check', sql`generation > 0`),
     check('credit_reservations_quantity_check', sql`quantity > 0`),
@@ -4200,7 +4209,7 @@ export const whatsappMessageTexts = pgTable(
     ),
     check(
       'whatsapp_message_texts_purpose_check',
-      sql`${table.purpose} IN ('ack_confirmed', 'ack_canceled', 'unresolved_reply_nudge', 'fallback_customer_name', 'fallback_store_name', 'ack_shipping', 'deposit_request')`,
+      sql`${table.purpose} IN ('ack_confirmed', 'ack_canceled', 'unresolved_reply_nudge', 'fallback_customer_name', 'fallback_store_name', 'ack_shipping', 'deposit_request', 'deposit_receipt_ack', 'deposit_confirmed', 'deposit_receipt_rejected')`,
     ),
     check(
       'whatsapp_message_texts_language_check',
@@ -4282,6 +4291,9 @@ export const verificationServiceMessages = pgTable(
     senderReason: text('sender_reason'),
     senderPhoneNumberId: text('sender_phone_number_id'),
     kind: text('kind').$type<ServiceMessageKind>().notNull(),
+    eventKey: uuid('event_key')
+      .default('00000000-0000-0000-0000-000000000000')
+      .notNull(),
     // A deposit request has one row per confirmation cycle; every other kind
     // is sent once per verification and keeps cycle 1.
     confirmationCycle: integer('confirmation_cycle').default(1).notNull(),
@@ -4324,6 +4336,7 @@ export const verificationServiceMessages = pgTable(
       table.verificationId,
       table.kind,
       table.confirmationCycle,
+      table.eventKey,
     ),
     uniqueIndex('verification_service_messages_provider_message_idx')
       .on(table.providerMessageId)
@@ -4334,7 +4347,7 @@ export const verificationServiceMessages = pgTable(
     ),
     check(
       'verification_service_messages_kind_check',
-      sql`${table.kind} IN ('acknowledgment', 'nudge', 'shipping_acknowledgment', 'deposit_request')`,
+      sql`${table.kind} IN ('acknowledgment', 'nudge', 'shipping_acknowledgment', 'deposit_request', 'deposit_reply')`,
     ),
     check(
       'verification_service_messages_state_check',
@@ -6137,6 +6150,7 @@ export const integrationDepositSettings = pgTable(
     overdueHours: integer('overdue_hours').default(24).notNull(),
     sendReplies: boolean('send_replies').default(true).notNull(),
     autoCancelUnpaid: boolean('auto_cancel_unpaid').default(false).notNull(),
+    autoCancelRevision: integer('auto_cancel_revision').default(0).notNull(),
     autoCancelRestock: boolean('auto_cancel_restock').default(true).notNull(),
     autoCancelNotifyCustomer: boolean('auto_cancel_notify_customer')
       .default(false)
@@ -6187,6 +6201,10 @@ export const integrationDepositSettings = pgTable(
   ],
 ).enableRLS();
 
+function depositTimestamp(name: string) {
+  return timestamp(name, { withTimezone: true, mode: 'string' });
+}
+
 /**
  * One deposit asked of a customer for one confirmation cycle. The amount and
  * currency are frozen when the customer confirms. Never deleted: a replaced
@@ -6219,7 +6237,39 @@ export const verificationDeposits = pgTable(
       withTimezone: true,
       mode: 'string',
     }),
-    decidedBy: uuid('decided_by'),
+    revision: integer().default(1).notNull(),
+    overdueAt: depositTimestamp('overdue_at'),
+    dueAt: depositTimestamp('due_at'),
+    firstReceiptAt: depositTimestamp('first_receipt_at'),
+    lastReceiptAt: depositTimestamp('last_receipt_at'),
+    refundReviewedAt: depositTimestamp('refund_reviewed_at'),
+    canceledAt: depositTimestamp('canceled_at'),
+    cancelClaimedAt: depositTimestamp('cancel_claimed_at'),
+    cancelSource: text('cancel_source').$type<
+      'automatic' | 'merchant' | 'store'
+    >(),
+    cancelOperationId: text('cancel_operation_id'),
+    autoCancelRevision: integer('auto_cancel_revision'),
+    lastOutboundReply: text('last_outbound_reply'),
+    balance:
+      jsonb().$type<
+        import('../../shared/deposits/deposit-handoff').DepositBalance
+      >(),
+    editAttempt:
+      jsonb('edit_attempt').$type<
+        import('../../shared/deposits/deposit-handoff').DepositEditAttempt
+      >(),
+    handoffState:
+      text('handoff_state').$type<
+        import('../../shared/deposits/deposit-handoff').DepositHandoffState
+      >(),
+    handoffBy: text('handoff_by'),
+    handoffAt: depositTimestamp('handoff_at'),
+    nextSyncAt: depositTimestamp('next_sync_at'),
+    syncLeaseUntil: depositTimestamp('sync_lease_until'),
+    remoteRevision: integer('remote_revision').default(0).notNull(),
+    syncAttempts: integer('sync_attempts').default(0).notNull(),
+    decidedBy: text('decided_by'),
     decidedAt: timestamp('decided_at', { withTimezone: true, mode: 'string' }),
     voidedAt: timestamp('voided_at', { withTimezone: true, mode: 'string' }),
     voidReason: text('void_reason').$type<DepositVoidReason>(),
@@ -6269,7 +6319,7 @@ export const verificationDeposits = pgTable(
     ),
     check(
       'verification_deposits_sync_check',
-      sql`${table.storeSyncState} IN ('pending', 'synced', 'failed') AND (${table.desiredStoreTag} IS NULL OR ${table.desiredStoreTag} = 'waiting_for_deposit')`,
+      sql`${table.storeSyncState} IN ('pending', 'synced', 'failed') AND (${table.desiredStoreTag} IS NULL OR ${table.desiredStoreTag} IN ('waiting_for_deposit', 'receipt_to_review', 'deposit_not_paid', 'deposit_received'))`,
     ),
     pgPolicy('Service role manages verification deposits', {
       as: 'permissive',
@@ -6279,4 +6329,122 @@ export const verificationDeposits = pgTable(
       withCheck: sql`true`,
     }),
   ],
+).enableRLS();
+
+function depositServicePolicy(name: string) {
+  return pgPolicy(name, {
+    as: 'permissive',
+    for: 'all',
+    to: ['service_role'],
+    using: sql`true`,
+    withCheck: sql`true`,
+  });
+}
+
+export const verificationDepositReceipts = pgTable(
+  'verification_deposit_receipts',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    orgId: uuid('org_id').notNull(),
+    depositId: uuid('deposit_id').notNull(),
+    providerMessageId: text('provider_message_id').unique(),
+    mediaId: text('media_id'),
+    declaredMime: text('declared_mime'),
+    declaredSize: integer('declared_size'),
+    state: text()
+      .$type<
+        import('../../shared/deposits/deposit-handoff').DepositReceiptState
+      >()
+      .default('pending')
+      .notNull(),
+    contentType: text('content_type'),
+    failureCode: text('failure_code'),
+    attempts: integer().default(0).notNull(),
+    nextAttemptAt: depositTimestamp('next_attempt_at').defaultNow().notNull(),
+    receivedAt: depositTimestamp('received_at').notNull(),
+    createdAt: depositTimestamp('created_at').defaultNow().notNull(),
+    expiresAt: depositTimestamp('expires_at').notNull(),
+    ackPending: boolean('ack_pending').default(false).notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.depositId, table.orgId],
+      foreignColumns: [verificationDeposits.id, verificationDeposits.orgId],
+      name: 'verification_deposit_receipts_deposit_id_org_id_fkey',
+    }).onDelete('cascade'),
+    check(
+      'verification_deposit_receipts_state_check',
+      sql`${table.state} IN ('pending','saved','failed','expired','redacted')`,
+    ),
+    index('idx_deposit_receipts_latest').on(
+      table.orgId,
+      table.depositId,
+      table.receivedAt.desc(),
+      table.id.desc(),
+    ),
+    index('idx_deposit_receipts_pending')
+      .on(table.nextAttemptAt)
+      .where(sql`${table.state} = 'pending'`),
+    index('idx_deposit_receipts_expiration')
+      .on(table.expiresAt)
+      .where(sql`${table.state} IN ('pending','saved','failed')`),
+    depositServicePolicy('Service role manages deposit receipts'),
+  ],
+).enableRLS();
+
+export const verificationDepositReceiptDeletions = pgTable(
+  'verification_deposit_receipt_deletions',
+  {
+    receiptId: uuid('receipt_id').primaryKey(),
+    nextAttemptAt: depositTimestamp('next_attempt_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_deposit_receipt_deletions_due').on(table.nextAttemptAt),
+    depositServicePolicy('Service role manages deposit receipt deletion'),
+  ],
+).enableRLS();
+
+export const verificationDepositActions = pgTable(
+  'verification_deposit_actions',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    orgId: uuid('org_id').notNull(),
+    depositId: uuid('deposit_id').notNull(),
+    idempotencyKey: uuid('idempotency_key').notNull(),
+    action: text()
+      .$type<import('../../shared/deposits/deposit-handoff').DepositAction>()
+      .notNull(),
+    actorId: text('actor_id').notNull(),
+    expectedRevision: integer('expected_revision').notNull(),
+    balance:
+      jsonb().$type<
+        import('../../shared/deposits/deposit-handoff').DepositBalance
+      >(),
+    replyPending: boolean('reply_pending').default(false).notNull(),
+    createdAt: depositTimestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.depositId, table.orgId],
+      foreignColumns: [verificationDeposits.id, verificationDeposits.orgId],
+      name: 'verification_deposit_actions_deposit_id_org_id_fkey',
+    }).onDelete('cascade'),
+    unique('verification_deposit_actions_deposit_id_idempotency_key_key').on(
+      table.depositId,
+      table.idempotencyKey,
+    ),
+    index('idx_deposit_actions_reply')
+      .on(table.createdAt)
+      .where(sql`${table.replyPending}`),
+    depositServicePolicy('Service role manages deposit actions'),
+  ],
+).enableRLS();
+
+export const depositReceiptRoutingPrompts = pgTable(
+  'deposit_receipt_routing_prompts',
+  {
+    conversationHash: text('conversation_hash').primaryKey(),
+    promptedAt: depositTimestamp('prompted_at').notNull(),
+  },
+  () => [depositServicePolicy('Service role manages deposit routing prompts')],
 ).enableRLS();

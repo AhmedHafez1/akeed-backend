@@ -32,6 +32,11 @@ export class DepositConfirmPlanner {
     /** The receiving number's organization, when the reply names one. */
     orgId?: string;
   }): Promise<DepositPlan | null> {
+    const carried = await this.deposits.carriedForConfirm(
+      params.verificationId,
+      params.orgId,
+    );
+    if (carried) return carried;
     const switchOn = readDepositRequestsConfig(this.config).enabled;
     if (!switchOn) return null;
     const facts = await this.deposits.loadConfirmFacts(

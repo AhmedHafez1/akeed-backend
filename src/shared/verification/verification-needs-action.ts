@@ -8,6 +8,12 @@
  * same vocabulary.
  */
 export const NEEDS_ACTION_REASONS = [
+  'deposit_refund_check',
+  'deposit_discount_failed',
+  'deposit_cod_handoff_required',
+  'deposit_receipt_review',
+  'deposit_overdue',
+  'deposit_request_failed',
   'change_requested',
   // After the Shipped message: the customer asked to reschedule or to change
   // the address.

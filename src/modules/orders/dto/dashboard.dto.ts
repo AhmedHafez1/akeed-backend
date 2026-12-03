@@ -118,7 +118,12 @@ export class GetVerificationStatsQueryDto {
   date_range?: DashboardDateRange;
 }
 
+type DepositSummaryDto = ReturnType<
+  typeof import('../../deposits/deposit-workflow.service').depositView
+>;
+
 export interface VerificationListItemDto {
+  deposit?: DepositSummaryDto;
   capabilities: VerificationRowCapability[];
   cancellation_operation?: CommerceOutcomeOperationResult;
   /**
@@ -434,6 +439,7 @@ export interface NeedsActionItemDto {
   customer_history?: CustomerHistory | null;
   /** Set for `change_requested`. */
   change_request?: ChangeRequestSummaryDto | null;
+  deposit?: DepositSummaryDto;
   /** Set for `delivery_request` and `shipping_not_reachable`. */
   shipping?: ShippingSummaryDto | null;
 }
@@ -454,6 +460,11 @@ export interface CapacitySummaryDto {
 
 /** Everything the embedded dashboard shows, from one request. */
 export interface VerificationOverviewDto {
+  deposits?: {
+    requested: number;
+    receipt_received: number;
+    marked_received: number;
+  };
   date_range: DashboardDateRange;
   reporting_timezone: string;
   source: DashboardSourceState;

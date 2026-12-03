@@ -116,7 +116,7 @@ npm run db:push
 
 - Configure the following variables for Shopify OAuth:
   - `SHOPIFY_API_KEY` and `SHOPIFY_API_SECRET`
-  - `SHOPIFY_SCOPES` (e.g., `read_orders,write_orders`)
+  - `SHOPIFY_SCOPES` (e.g., `read_orders,write_orders`). The COD deposit order-edit path also needs `write_order_edits` and Shopify permission to apply discounts. The merchant handoff path uses the order metafield through `write_orders`.
   - `SHOPIFY_API_VERSION` (e.g., `2026-01`)
   - `API_URL` (base URL used for OAuth callback and webhook addresses)
   - `SHOPIFY_REDIRECT_URI` (usually `${API_URL}/api/auth/shopify/callback`)
@@ -542,6 +542,8 @@ name and an InstaPay link (`https://ipn.eg/...`) and/or a wallet number.
 When a customer confirms a qualifying order, the order moves to
 `awaiting_deposit` and the deposit request replaces the thank-you message,
 billed as one message.
+
+Before enabling receipts, provision the `deposit-receipts` Supabase Storage bucket as private in the target environment. It needs no anonymous or authenticated client policy. The backend uses the configured Supabase service-role key to upload and delete opaque receipt objects and issue 60-second download URLs after checking the merchant's organization. Use a 5 MB file size limit and allow `image/jpeg`, `image/png`, `image/webp`, and `application/pdf`. The app checks bucket privacy before accessing it.
 
 ### Merchant own WhatsApp number
 

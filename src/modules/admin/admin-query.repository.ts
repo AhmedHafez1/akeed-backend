@@ -770,7 +770,7 @@ export class AdminQueryRepository {
           AND d.accepted_at < ${filter.toExclusive}::timestamptz
           -- A thank-you or deposit request is free-form text after the
           -- outcome, not a template send.
-          AND d.kind::text NOT IN ('acknowledgment', 'change_acknowledgment', 'deposit_request')
+          AND d.kind::text NOT IN ('acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply')
           ${testFilter}
       ),
       credited AS (

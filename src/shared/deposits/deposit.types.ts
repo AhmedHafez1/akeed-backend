@@ -57,7 +57,11 @@ export type DepositOverdueHours = (typeof DEPOSIT_OVERDUE_HOURS)[number];
 export type DepositStoreSyncState = 'pending' | 'synced' | 'failed';
 
 /** The neutral name of the store tag a deposit should carry. */
-export type DepositStoreTag = 'waiting_for_deposit';
+export type DepositStoreTag =
+  | 'waiting_for_deposit'
+  | 'receipt_to_review'
+  | 'deposit_not_paid'
+  | 'deposit_received';
 
 /** A store's deposit settings as the merchant sees them. Money in minor units. */
 export interface DepositSettings {

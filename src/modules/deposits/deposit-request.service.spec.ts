@@ -110,6 +110,7 @@ describe('DepositRequestService.send', () => {
 
   it('shows the cancellation hours only with auto-cancel on', async () => {
     const { service, followUps } = setup({
+      deposit: { ...pendingDeposit, autoCancelRevision: 1 },
       settings: { autoCancelUnpaid: true },
     });
     await service.send(JOB);

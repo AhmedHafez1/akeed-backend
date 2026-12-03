@@ -25,7 +25,25 @@ export interface MessagingSenderStatus {
   status: 'configured' | 'not_configured' | 'unknown';
 }
 
+export interface DepositMediaRequest {
+  mediaId: string;
+  orgId: string;
+  phoneNumberId: string;
+  connectionId: string | null;
+  signupGeneration: number | null;
+}
+
+export class DepositMediaError extends Error {
+  constructor(
+    readonly code: string,
+    readonly retryable: boolean,
+  ) {
+    super(code);
+  }
+}
+
 export interface MessagingPort {
+  downloadDepositMedia?(request: DepositMediaRequest): Promise<Buffer>;
   /** Optional: an adapter that cannot tell is reported as `unknown`. */
   getSenderStatus?(): MessagingSenderStatus;
   sendVerificationTemplate(params: {

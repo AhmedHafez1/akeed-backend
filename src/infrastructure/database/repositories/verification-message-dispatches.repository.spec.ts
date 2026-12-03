@@ -54,6 +54,7 @@ function dispatchRow(overrides: DispatchOverrides = {}) {
     'integration-1', // integration_id
     'verification-1', // verification_id
     'verification-1:initial:1', // dispatch_key
+    null, // deposit_reply_service_message_id
     1,
     accountingMode,
     kind,

@@ -464,6 +464,14 @@ One informational **Shipped** message per order, for Shopify stores that switche
 - **Thank-you.** A recorded tap queues one `verification.shipping_acknowledgment` under the acknowledgment rules: the store's thank-you preference, on Akeed's number with the acknowledgment switch (billed like a confirmation thank-you), on the merchant's number when it received the tap. It is the staff-managed text `ack_shipping`, once per order, separate from the confirmation thank-you.
 - **API.** Confirmation list rows and needs-action items carry `shipping`: `status`, `reason_code`, `trigger`, `matched_tag`, `tracking_number`, `tracking_url`, `customer_reply`, `customer_replied_at`, `delivery_request`, `resolved_at` and `updated_at`, or null when no Shipped message was due.
 
+### Cash-on-delivery deposits
+
+An eligible customer confirmation moves to `awaiting_deposit`. Akeed sends the request in place of the thank-you. A receipt can attach to the quoted request or the sole eligible request on the receiving number. A merchant reviews it, records the requested amount as received, asks for a replacement, or waives the deposit. Akeed keeps receipt files for up to 30 days. Deposit replies follow the 24-hour service window and use one message each.
+
+The response under `GET /api/verifications/:id/deposit` contains the current deposit, its revision, the latest receipt state and the actions the merchant can perform. The action endpoint takes the current revision and an idempotency key. Akeed resolves delivery-backed automatic cancellation only when the store opted in for that request and the order remains unpaid, unfulfilled, and free of matched receipts.
+
+Akeed publishes the amount and currency to the Shopify order metafield `akeed.cod_deposit`. The default Shopify order edit must yield exactly the same current total and outstanding amount. Stores that collect a separate COD balance confirm their handoff in Akeed. After either path, or a waiver with the full balance, the order can receive `Akeed: Verified`. Shipping messages use the published COD balance. An order change that invalidates the balance returns an unshipped order to merchant review.
+
 ## Merchant Controls
 
 Controls are edited from the Settings page and persisted on the `integrations` table through `PATCH /api/onboarding/settings`.

@@ -885,6 +885,10 @@ export class VerificationAutomationProcessor extends WorkerHost {
     const outcome = await this.verificationSendService.sendShipped(
       data.verificationId,
     );
+    if (outcome.reason === 'deposit_cod_handoff_required' && token) {
+      await job.moveToDelayed(Date.now() + 5 * 60_000, token);
+      throw new DelayedError();
+    }
     await this.recordShippingOutcome(data, outcome);
   }
 

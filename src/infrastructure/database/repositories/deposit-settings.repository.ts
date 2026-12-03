@@ -101,7 +101,11 @@ export class DepositSettingsRepository {
       .values({ integrationId, orgId, ...values })
       .onConflictDoUpdate({
         target: integrationDepositSettings.integrationId,
-        set: { ...values, updatedAt: sql`now()` },
+        set: {
+          ...values,
+          autoCancelRevision: sql`${integrationDepositSettings.autoCancelRevision} + CASE WHEN ${integrationDepositSettings.autoCancelUnpaid} IS DISTINCT FROM ${values.autoCancelUnpaid} THEN 1 ELSE 0 END`,
+          updatedAt: sql`now()`,
+        },
         // The key is the store; the org check keeps another tenant's id inert.
         setWhere: eq(integrationDepositSettings.orgId, orgId),
       });

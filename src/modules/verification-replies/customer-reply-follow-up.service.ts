@@ -28,6 +28,7 @@ import {
   CUSTOMER_SERVICE_WINDOW_MS,
   fillMessageText,
   type MessageTextPurpose,
+  type DepositReplyPurpose,
   type ServiceMessageKind,
   type ServiceMessageSkipReason,
 } from '../../shared/messaging/message-texts.types';
@@ -71,6 +72,7 @@ export interface CustomerReplyFollowUp {
   /** A deposit request: the cycle it belongs to and what it says. */
   confirmationCycle?: number;
   deposit?: DepositRequestContent;
+  depositReply?: { eventKey: string; purpose: DepositReplyPurpose };
 }
 
 /** Why no message was attempted, for logs. No row is written for these. */
@@ -100,8 +102,16 @@ function isAcknowledgment(
 /** Kinds billed as one message, from Akeed's number or the merchant's own. */
 function isBilled(
   kind: ServiceMessageKind,
-): kind is 'acknowledgment' | 'shipping_acknowledgment' | 'deposit_request' {
-  return isAcknowledgment(kind) || kind === 'deposit_request';
+): kind is
+  | 'acknowledgment'
+  | 'shipping_acknowledgment'
+  | 'deposit_request'
+  | 'deposit_reply' {
+  return (
+    isAcknowledgment(kind) ||
+    kind === 'deposit_request' ||
+    kind === 'deposit_reply'
+  );
 }
 
 const TEXT_PURPOSES: Record<'confirmed' | 'canceled', MessageTextPurpose> = {
@@ -141,7 +151,7 @@ export class CustomerReplyFollowUpService {
 
   /** Whether this kind of message is on at all. */
   isEnabled(kind: ServiceMessageKind): boolean {
-    if (kind === 'deposit_request')
+    if (kind === 'deposit_request' || kind === 'deposit_reply')
       return this.config
         ? readDepositRequestsConfig(this.config).enabled
         : false;
@@ -266,6 +276,10 @@ export class CustomerReplyFollowUpService {
       )
         return ineligible('not_customer_answer');
       purpose = 'deposit_request';
+    } else if (request.kind === 'deposit_reply') {
+      if (!request.depositReply || verification.status === 'canceled')
+        return ineligible('verification_closed');
+      purpose = request.depositReply.purpose;
     } else {
       if (AUTOMATION_FINAL_STATUSES.includes(verification.status as never)) {
         return ineligible('verification_closed');
@@ -281,6 +295,9 @@ export class CustomerReplyFollowUpService {
       ...(merchantSender ? { sender: merchantSender } : {}),
       ...(request.kind === 'deposit_request'
         ? { confirmationCycle: request.confirmationCycle }
+        : {}),
+      ...(request.depositReply
+        ? { eventKey: request.depositReply.eventKey }
         : {}),
     });
     if (!claim) return ineligible('already_handled');
@@ -369,6 +386,9 @@ export class CustomerReplyFollowUpService {
           integrationId: integration.id,
           verificationId: verification.id,
           kind: billedKind,
+          ...(billedKind === 'deposit_reply'
+            ? { serviceMessageId: claim.id }
+            : {}),
           ...(billedKind === 'deposit_request'
             ? { confirmationCycle: request.confirmationCycle }
             : {}),
@@ -382,7 +402,8 @@ export class CustomerReplyFollowUpService {
                   kind: 'merchant_own' as const,
                   connectionId: merchantSender.connectionId,
                   reason:
-                    billedKind === 'deposit_request'
+                    billedKind === 'deposit_request' ||
+                    billedKind === 'deposit_reply'
                       ? 'own_number_service_message'
                       : 'own_number_thank_you',
                   units: 1,
@@ -502,7 +523,8 @@ export class CustomerReplyFollowUpService {
                 dispatchId: acceptedDispatch.id,
                 verificationId: verification.id,
                 kind: (request.kind === 'shipping_acknowledgment' ||
-                request.kind === 'deposit_request'
+                request.kind === 'deposit_request' ||
+                request.kind === 'deposit_reply'
                   ? request.kind
                   : 'acknowledgment') satisfies DispatchKind,
                 generation: acceptedDispatch.generation,

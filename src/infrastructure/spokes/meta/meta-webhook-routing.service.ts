@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { readDepositRequestsConfig } from '../../../shared/config/deposit-requests.config';
+import { CUSTOMER_SERVICE_WINDOW_MS } from '../../../shared/messaging/message-texts.types';
+import { DepositReceiptsRepository } from '../../database/repositories/deposit-receipts.repository';
+import type { DrizzleDB } from '../../database/database.provider';
+import { MetaDepositMediaService } from './meta-deposit-media.service';
 import { plainToInstance } from 'class-transformer';
 import {
   CustomerMessagesRepository,
@@ -55,12 +60,15 @@ export class MetaWebhookRoutingService {
     private readonly messages: WhatsAppWebhookService,
     private readonly templates: MetaTemplateWebhookHandler,
     private readonly lifecycle: ConnectionLifecycleService,
+    private readonly depositReceipts?: DepositReceiptsRepository,
+    private readonly depositMedia?: MetaDepositMediaService,
   ) {}
 
   /** Drops unrelated content before durable persistence, retaining original dedupe identities. */
   async prepare(
     rawBody: Buffer,
     customers: CustomerMessagesRepository = this.customers,
+    tx?: DrizzleDB,
   ): Promise<Buffer> {
     const body = asRecord(parseBody(rawBody));
     if (!body || !Array.isArray(body.entry))
@@ -98,7 +106,58 @@ export class MetaWebhookRoutingService {
             for (const item of Array.isArray(value.messages)
               ? value.messages
               : []) {
-              const message = this.message(asRecord(item));
+              const raw = asRecord(item);
+              const type = text(raw?.type);
+              if (type === 'image' || type === 'document') {
+                const attachment = asRecord(raw?.[type]);
+                const mediaId = text(attachment?.id);
+                const messageId = text(raw?.id);
+                const from = text(raw?.from);
+                const received = Number(raw?.timestamp) * 1000;
+                if (
+                  this.depositReceipts &&
+                  readDepositRequestsConfig(this.config).enabled &&
+                  mediaId &&
+                  /^\d{1,30}$/.test(mediaId) &&
+                  messageId &&
+                  messageId.length <= 256 &&
+                  from &&
+                  /^\+?\d{7,16}$/.test(from) &&
+                  received > 0 &&
+                  received <= Date.now() + 300_000
+                ) {
+                  const size = Number(attachment?.file_size);
+                  const match = await this.depositReceipts
+                    .admit(
+                      receiver,
+                      {
+                        from,
+                        messageId,
+                        mediaId,
+                        receivedAt: new Date(received).toISOString(),
+                        quotedMessageId: text(
+                          asRecord(raw?.context)?.id,
+                        )?.slice(0, 256),
+                        mime: text(attachment?.mime_type)?.slice(0, 100),
+                        size:
+                          Number.isSafeInteger(size) && size >= 0
+                            ? Math.min(size, 2147483647)
+                            : undefined,
+                      },
+                      tx,
+                    )
+                    .catch(() => {
+                      throw new Error('deposit_receipt_admission_failed');
+                    });
+                  if (match === 'prompt') {
+                    const prompts = (safe.akeed_deposit_prompts ??=
+                      []) as JsonRecord[];
+                    prompts.push({ from, received });
+                  }
+                }
+                continue;
+              }
+              const message = this.message(raw);
               if (!message) continue;
               const admission = await customers.admit(receiver, message);
               if (!admission.allowed) {
@@ -197,6 +256,28 @@ export class MetaWebhookRoutingService {
         if (field === 'messages') {
           const phoneNumberId = text(asRecord(value.metadata)?.phone_number_id);
           const receiver = await this.receiver(phoneNumberId, wabaId);
+          if (
+            receiver &&
+            this.depositReceipts &&
+            this.depositMedia &&
+            Array.isArray(value.akeed_deposit_prompts) &&
+            readDepositRequestsConfig(this.config).enabled
+          ) {
+            for (const item of value.akeed_deposit_prompts) {
+              const prompt = asRecord(item);
+              const from = text(prompt?.from);
+              const age = Date.now() - Number(prompt?.received);
+              const key = this.config.get<string>('META_APP_SECRET');
+              if (
+                from &&
+                key &&
+                age >= -300_000 &&
+                age < CUSTOMER_SERVICE_WINDOW_MS &&
+                (await this.depositReceipts.claimPrompt(receiver, from, key))
+              )
+                await this.depositMedia.prompt(receiver, from);
+            }
+          }
           const bindings: Record<string, string> = {};
           const admitted: WhatsAppMessageDto[] = [];
           if (receiver)

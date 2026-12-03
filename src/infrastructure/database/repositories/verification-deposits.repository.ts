@@ -71,7 +71,22 @@ export async function openDepositForConfirmInTx(
     .orderBy(asc(verificationDeposits.confirmationCycle))
     .for('update');
   const received = existing.find((row) => row.state === 'received');
-  if (received) return { outcome: 'carried', depositId: received.id };
+  if (received) {
+    await tx
+      .update(verificationDeposits)
+      .set({
+        storeSyncState: 'pending',
+        nextSyncAt: sql`now()`,
+        syncAttempts: 0,
+      })
+      .where(
+        and(
+          eq(verificationDeposits.id, received.id),
+          eq(verificationDeposits.orgId, plan.orgId),
+        ),
+      );
+    return { outcome: 'carried', depositId: received.id };
+  }
   const current = existing.find(
     (row) => row.confirmationCycle === plan.confirmationCycle,
   );
@@ -96,6 +111,7 @@ export async function openDepositForConfirmInTx(
       amountType: plan.amountType,
       amountValue: plan.amountValue,
       overdueHours: plan.overdueHours,
+      autoCancelRevision: sql`(SELECT auto_cancel_revision FROM integration_deposit_settings WHERE org_id = ${plan.orgId} AND integration_id = ${plan.integrationId} AND auto_cancel_unpaid)`,
       customerConfirmedAt,
       desiredStoreTag: 'waiting_for_deposit',
       storeSyncState: 'pending',
@@ -124,6 +140,8 @@ export async function voidUnpaidDepositsInTx(
       voidedAt: sql`now()`,
       voidReason: input.reason,
       desiredStoreTag: null,
+      storeSyncState: 'pending',
+      nextSyncAt: sql`now()`,
       updatedAt: sql`now()`,
     })
     .where(
@@ -145,6 +163,56 @@ export async function voidUnpaidDepositsInTx(
 @Injectable()
 export class VerificationDepositsRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDB) {}
+
+  async carriedForConfirm(
+    verificationId: string,
+    expectedOrgId?: string,
+  ): Promise<DepositPlan | null> {
+    const [row] = await this.db
+      .select({
+        orgId: verificationDeposits.orgId,
+        integrationId: verificationDeposits.integrationId,
+        verificationId: verificationDeposits.verificationId,
+        orderId: verificationDeposits.orderId,
+        confirmationCycle: verifications.confirmationCycle,
+        amountMinor: verificationDeposits.amountMinor,
+        currency: verificationDeposits.currency,
+        orderTotalMinor: verificationDeposits.orderTotalMinor,
+        amountType: verificationDeposits.amountType,
+        amountValue: verificationDeposits.amountValue,
+        overdueHours: verificationDeposits.overdueHours,
+      })
+      .from(verificationDeposits)
+      .innerJoin(
+        verifications,
+        and(
+          eq(verifications.id, verificationDeposits.verificationId),
+          eq(verifications.orgId, verificationDeposits.orgId),
+        ),
+      )
+      .innerJoin(
+        integrations,
+        and(
+          eq(integrations.id, verificationDeposits.integrationId),
+          eq(integrations.orgId, verificationDeposits.orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(verificationDeposits.verificationId, verificationId),
+          eq(verificationDeposits.state, 'received'),
+          eq(integrations.isActive, true),
+          isNull(verifications.merchantCanceledAt),
+          sql`${verifications.confirmationCycle} > ${verificationDeposits.confirmationCycle}`,
+          sql`${verifications.status} NOT IN ('confirmed','canceled','awaiting_deposit')`,
+          expectedOrgId
+            ? eq(verificationDeposits.orgId, expectedOrgId)
+            : undefined,
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
 
   async loadConfirmFacts(
     verificationId: string,
@@ -254,6 +322,7 @@ export class VerificationDepositsRepository {
         state: 'requested',
         requestDispatchId: input.dispatchId,
         requestedAt: input.requestedAt,
+        dueAt: sql`${input.requestedAt}::timestamptz + make_interval(hours => ${verificationDeposits.overdueHours})`,
         updatedAt: sql`now()`,
       })
       .where(

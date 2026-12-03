@@ -159,6 +159,14 @@ export class ShopifyOutcomeAdapter implements CommerceOutcomeAdapter {
 
   constructor(private readonly shopify: ShopifyApiService) {}
 
+  executeDeposit(
+    connection: import('../../../../shared/commerce/commerce-outcome').CommerceOutcomeConnection,
+    externalOrderId: string,
+    operation: import('../../../../shared/commerce/deposit-commerce-outcome').DepositCommerceOperation,
+  ) {
+    return this.shopify.depositOutcome(connection, externalOrderId, operation);
+  }
+
   async execute(
     request: CommerceOutcomeAdapterRequest,
   ): Promise<CommerceOutcomeOperationResult> {

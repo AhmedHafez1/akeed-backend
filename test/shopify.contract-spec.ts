@@ -737,6 +737,8 @@ describe('Shopify isolated PostgreSQL contract', () => {
         schema.verifications,
         schema.webhookEvents,
         schema.customerMessages,
+        schema.verificationDeposits,
+        schema.verificationDepositReceipts,
         schema.metaWebhookEvents,
         schema.whatsappConnections,
       ])

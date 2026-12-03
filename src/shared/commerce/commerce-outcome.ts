@@ -115,6 +115,11 @@ export type CommerceOutcomeDispatchResult = CommerceOutcomeOperationResult &
   CommerceOutcomeDispatchCommand;
 
 export interface CommerceOutcomeAdapter {
+  executeDeposit?(
+    connection: CommerceOutcomeConnection,
+    externalOrderId: string,
+    operation: import('./deposit-commerce-outcome').DepositCommerceOperation,
+  ): Promise<import('./deposit-commerce-outcome').DepositCommerceResult>;
   readonly platformType: PlatformType;
   readonly capabilities: ReadonlySet<CommerceOutcomeAction>;
   readonly requiresActiveConnection: boolean;

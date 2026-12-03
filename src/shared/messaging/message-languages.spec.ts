@@ -477,11 +477,10 @@ describe('starter template drafts', () => {
       ).toEqual(
         (['ur', 'es', 'fr', 'tr'] as const).flatMap((language) =>
           MESSAGE_TEXT_PURPOSES
-            // The shipping thank-you and the deposit request came later,
-            // each seeded in every language by its own migration.
+            // Shipping and deposit workflow texts are seeded by later migrations.
             .filter(
               (purpose) =>
-                purpose !== 'ack_shipping' && purpose !== 'deposit_request',
+                purpose !== 'ack_shipping' && !purpose.startsWith('deposit_'),
             )
             .map((purpose) => [language, purpose]),
         ),

@@ -48,6 +48,8 @@ import { WhatsappTemplatesRepository } from './repositories/whatsapp-templates.r
 import { WhatsappMessageTextsRepository } from './repositories/whatsapp-message-texts.repository';
 import { VerificationServiceMessagesRepository } from './repositories/verification-service-messages.repository';
 import { DepositSettingsRepository } from './repositories/deposit-settings.repository';
+import { DepositWorkflowRepository } from './repositories/deposit-workflow.repository';
+import { DepositReceiptsRepository } from './repositories/deposit-receipts.repository';
 import { VerificationDepositsRepository } from './repositories/verification-deposits.repository';
 import { WhatsappTemplateSyncRepository } from './repositories/whatsapp-template-sync.repository';
 import { WhatsappTemplateDraftsRepository } from './repositories/whatsapp-template-drafts.repository';
@@ -106,6 +108,8 @@ import { CustomerMessagesRepository } from './repositories/customer-messages.rep
     VerificationServiceMessagesRepository,
     DepositSettingsRepository,
     VerificationDepositsRepository,
+    DepositReceiptsRepository,
+    DepositWorkflowRepository,
     WhatsappTemplateSyncRepository,
     ChangeRequestPreparationRepository,
     WhatsappTemplateDraftsRepository,
@@ -160,6 +164,8 @@ import { CustomerMessagesRepository } from './repositories/customer-messages.rep
     VerificationServiceMessagesRepository,
     DepositSettingsRepository,
     VerificationDepositsRepository,
+    DepositReceiptsRepository,
+    DepositWorkflowRepository,
     WhatsappTemplateSyncRepository,
     ChangeRequestPreparationRepository,
     WhatsappTemplateDraftsRepository,

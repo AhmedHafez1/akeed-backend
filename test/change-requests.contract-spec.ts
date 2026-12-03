@@ -1,7 +1,14 @@
+import { ConfigService } from '@nestjs/config';
+import { DepositConfirmPlanner } from '../src/modules/deposits/deposit-confirm-planner';
+import { DepositWorkflowService } from '../src/modules/deposits/deposit-workflow.service';
+import type {
+  DepositCommerceOperation,
+  DepositCommerceResult,
+} from '../src/shared/commerce/deposit-commerce-outcome';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { SQL } from 'drizzle-orm';
+import { SQL, eq } from 'drizzle-orm';
 import { getTableConfig, PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -13,6 +20,9 @@ import { VerificationsRepository } from '../src/infrastructure/database/reposito
 import { VerificationMessageDispatchesRepository } from '../src/infrastructure/database/repositories/verification-message-dispatches.repository';
 import { AutoCancellationService } from '../src/modules/auto-cancellation/auto-cancellation.service';
 import { usageAccountingFixture } from './contracts/usage-accounting-fixture';
+import { DepositReceiptsRepository } from '../src/infrastructure/database/repositories/deposit-receipts.repository';
+import { DepositWorkflowRepository } from '../src/infrastructure/database/repositories/deposit-workflow.repository';
+import { depositActionPatch } from '../src/modules/deposits/deposit-workflow.policy';
 import { VerificationDepositsRepository } from '../src/infrastructure/database/repositories/verification-deposits.repository';
 import type { DepositPlan } from '../src/shared/deposits/deposit-plan';
 import { customerRecipientHash } from '../src/shared/messaging/change-request-messaging';
@@ -257,6 +267,8 @@ beforeAll(async () => {
     tables.verificationAutoCancellationEvents,
     // Read by the answer and needs-action queries.
     tables.verificationShippingNotifications,
+    tables.verificationServiceMessages,
+    tables.customerMessages,
   ])
     await scaffold(table);
   // The new columns came from the scaffold; drop them so the migration adds
@@ -294,6 +306,7 @@ beforeAll(async () => {
   await migrate('0111_outbound_webhooks.sql');
   // A confirmation can open a deposit instead of verifying the order.
   await migrate('0112_deposit_requests.sql');
+  await migrate('0113_deposit_receipts_and_handoff.sql');
 });
 
 afterAll(async () => {
@@ -895,6 +908,327 @@ describe('change requests against PostgreSQL', () => {
       ).toBe(true);
     });
   });
+  describe('deposit receipt routing and decisions', () => {
+    const receipts = new DepositReceiptsRepository(db as never);
+    const deposits = new DepositWorkflowRepository(db as never);
+    const shared = { orgId: null, connectionId: null, phoneNumberId: '889002' };
+    const customer = '201000001020';
+
+    async function waiting(
+      orgId: string,
+      integrationId: string,
+      receiver = shared.phoneNumberId,
+    ) {
+      const order = await seed({
+        orgId,
+        integrationId,
+        verification: { status: 'awaiting_deposit' },
+        dispatch: { kind: 'deposit_request', senderPhoneNumberId: receiver },
+      });
+      await client`UPDATE orders SET customer_phone = ${'+' + customer} WHERE id = ${order.orderId}`;
+      const [deposit] = await db
+        .insert(tables.verificationDeposits)
+        .values({
+          orgId,
+          integrationId,
+          verificationId: order.verificationId,
+          orderId: order.orderId,
+          confirmationCycle: 1,
+          state: 'requested',
+          amountMinor: 2500,
+          currency: 'EGP',
+          orderTotalMinor: 10000,
+          amountType: 'percent',
+          amountValue: 25,
+          overdueHours: 24,
+          customerConfirmedAt: ago(HOUR),
+          requestedAt: ago(HOUR),
+          requestDispatchId: order.dispatchId,
+        })
+        .returning();
+      return { ...order, deposit };
+    }
+
+    function media(quotedMessageId?: string) {
+      return {
+        from: customer,
+        messageId: 'receipt-' + randomUUID(),
+        mediaId: '123',
+        mime: 'image/png',
+        size: 150,
+        receivedAt: new Date().toISOString(),
+        quotedMessageId,
+      };
+    }
+
+    it('requires a direct quote with two stores and claims a duplicated receipt once', async () => {
+      const first = await waiting(orgA, integrationA);
+      const second = await waiting(orgB, integrationB);
+      expect(await receipts.admit(shared, media())).toBe('prompt');
+      const input = media(second.wamid);
+      await Promise.all([
+        receipts.admit(shared, input),
+        receipts.admit(shared, input),
+      ]);
+      expect(await receipts.latest(orgA, first.deposit.id)).toBeUndefined();
+      expect(await receipts.latest(orgA, second.deposit.id)).toBeUndefined();
+      expect(await receipts.latest(orgB, second.deposit.id)).toMatchObject({
+        state: 'pending',
+      });
+      expect(
+        await client`SELECT id FROM verification_deposit_receipts WHERE deposit_id = ${second.deposit.id}`,
+      ).toHaveLength(1);
+    });
+
+    it('requires a direct quote for late receipts and never falls through to an open deposit', async () => {
+      const late = await waiting(orgA, integrationA, '889003');
+      const open = await waiting(orgB, integrationB, '889003');
+      await db
+        .update(tables.verificationDeposits)
+        .set({
+          state: 'voided',
+          voidReason: 'order_canceled',
+          voidedAt: ago(1000),
+          canceledAt: ago(1000),
+          cancelSource: 'automatic',
+        })
+        .where(eq(tables.verificationDeposits.id, late.deposit.id));
+      const receiver = { ...shared, phoneNumberId: '889003' };
+      expect(await receipts.admit(receiver, media())).toBe('prompt');
+      expect(await receipts.admit(receiver, media(late.wamid))).toBe('matched');
+      expect(await receipts.latest(orgA, late.deposit.id)).toMatchObject({
+        state: 'pending',
+      });
+      expect(await receipts.latest(orgB, open.deposit.id)).toBeUndefined();
+    });
+
+    it('holds cancellation for an admitted receipt and queues deletion when redacted during fetch', async () => {
+      const { deposit, wamid } = await waiting(orgA, integrationA, '889004');
+      await receipts.admit(
+        { ...shared, phoneNumberId: '889004' },
+        media(wamid),
+      );
+      const latest = await receipts.latest(orgA, deposit.id);
+      if (!latest) throw new Error('Synthetic receipt was not admitted');
+      const work = await receipts.claim(latest.id);
+      if (!work) throw new Error('Synthetic receipt was not claimed');
+      const current = await deposits.context(orgA, deposit.id);
+      const cancel = await deposits.update(current!.deposit, {
+        cancelClaimedAt: ago(50),
+        cancelSource: 'merchant',
+      });
+      if (!cancel)
+        throw new Error('Synthetic cancellation could not be prepared');
+      expect(await deposits.fenceCancellation(cancel)).toBeUndefined();
+      await client`UPDATE verification_deposit_receipts SET state = 'redacted', media_id = NULL, provider_message_id = NULL WHERE id = ${latest.id}`;
+      expect(await receipts.saved(work, 'image/png')).toBe(false);
+      expect(
+        await client`SELECT receipt_id FROM verification_deposit_receipt_deletions WHERE receipt_id = ${latest.id}`,
+      ).toHaveLength(1);
+    });
+
+    it('fences automatic cancellation on the original setting generation and dispatch delivery', async () => {
+      const { deposit, dispatchId, verificationId } = await waiting(
+        orgB,
+        integrationB,
+        '889007',
+      );
+      await db.insert(tables.integrationDepositSettings).values({
+        orgId: orgB,
+        integrationId: integrationB,
+        enabled: true,
+        amountType: 'fixed',
+        amountValue: 2500,
+        accountHolderName: 'Synthetic store',
+        walletNumber: '201000000000',
+        autoCancelUnpaid: true,
+        autoCancelRevision: 4,
+      });
+      const armed = await deposits.update(deposit, {
+        cancelSource: 'automatic',
+        cancelClaimedAt: ago(1000),
+        autoCancelRevision: 3,
+      });
+      if (!armed) throw new Error('Synthetic deadline could not be armed');
+      expect(await deposits.fenceCancellation(armed)).toBeUndefined();
+      const current = await deposits.update(armed, { autoCancelRevision: 4 });
+      if (!current)
+        throw new Error('Synthetic merchant setting could not be updated');
+      await db
+        .update(tables.verificationMessageDispatches)
+        .set({ deliveredAt: null })
+        .where(eq(tables.verificationMessageDispatches.id, dispatchId));
+      expect(await deposits.fenceCancellation(current)).toBeUndefined();
+      await db
+        .update(tables.verificationMessageDispatches)
+        .set({ deliveredAt: ago(1000) })
+        .where(eq(tables.verificationMessageDispatches.id, dispatchId));
+      expect(await deposits.fenceCancellation(current)).toMatchObject({
+        cancelOperationId: 'unknown',
+      });
+      expect(
+        await client`SELECT event FROM verification_auto_cancellation_events WHERE verification_id = ${verificationId}`,
+      ).toEqual([{ event: 'dispatch_started' }]);
+      expect(await deposits.fenceCancellation(current)).toBeUndefined();
+    });
+
+    it('publishes a manual balance before readiness and reopens the handoff on order changes', async () => {
+      const { verificationId, orderId, deposit } = await waiting(
+        orgA,
+        integrationA,
+        '889006',
+      );
+      await db.insert(tables.integrationDepositSettings).values({
+        orgId: orgA,
+        integrationId: integrationA,
+        discountOrder: false,
+      });
+      const actions: DepositCommerceOperation[] = [];
+      let revision = 'initial';
+      let totalMinor = 10_000;
+      const fake = {
+        depositOutcome: (
+          _target: unknown,
+          operation: DepositCommerceOperation,
+        ): Promise<DepositCommerceResult> => {
+          actions.push(operation);
+          return Promise.resolve(
+            operation.kind === 'inspect'
+              ? {
+                  outcome: 'inspected',
+                  order: {
+                    revision,
+                    currency: 'EGP',
+                    totalMinor,
+                    outstandingMinor: totalMinor,
+                    unpaid: true,
+                    canceled: false,
+                    unshipped: true,
+                    hasDepositDiscount: false,
+                  },
+                }
+              : { outcome: 'applied' },
+          );
+        },
+      };
+      const workflow = new DepositWorkflowService(
+        deposits,
+        receipts,
+        {} as never,
+        fake as never,
+        new ConfigService({ depositRequests: { enabled: true } }),
+        {} as never,
+      );
+      const user = {
+        userId: 'synthetic-merchant',
+        orgId: orgA,
+        role: 'owner',
+        source: 'shopify',
+      } as const;
+      await expect(
+        workflow.decide({ ...user, role: 'viewer' }, verificationId, {
+          action: 'received',
+          expectedRevision: deposit.revision,
+          idempotencyKey: randomUUID(),
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'VERIFICATION_ROLE_REQUIRED' },
+      });
+      await workflow.decide(user, verificationId, {
+        action: 'received',
+        expectedRevision: deposit.revision,
+        idempotencyKey: randomUUID(),
+      });
+      await workflow.sync(orgA, deposit.id);
+      const pending = await workflow.get(user, verificationId);
+      expect(pending).toMatchObject({
+        handoffState: 'manual_required',
+        codToCollectMinor: 7500,
+      });
+      expect(
+        actions.some(
+          (operation) => operation.kind === 'tags' && operation.verified,
+        ),
+      ).toBe(false);
+      expect((await statusOf(verificationId)).status).toBe('awaiting_deposit');
+      await workflow.decide(user, verificationId, {
+        action: 'confirm_handoff',
+        expectedRevision: pending.revision,
+        idempotencyKey: randomUUID(),
+      });
+      await workflow.sync(orgA, deposit.id);
+      expect(actions.at(-2)).toMatchObject({
+        kind: 'publish',
+        balance: { codToCollectMinor: 7500 },
+      });
+      expect(actions.at(-1)).toMatchObject({ kind: 'tags', verified: true });
+      expect((await statusOf(verificationId)).status).toBe('confirmed');
+      revision = 'merchant-edit';
+      totalMinor = 12_000;
+      expect(
+        await deposits.markOrderChanged(orgA, integrationA, 'ext-' + orderId),
+      ).toBe(true);
+      await workflow.sync(orgA, deposit.id);
+      expect(await workflow.get(user, verificationId)).toMatchObject({
+        handoffState: 'review_required',
+      });
+      expect(actions.at(-2)).toMatchObject({ kind: 'tags', verified: false });
+      expect(actions.at(-1)).toEqual({ kind: 'publish', balance: null });
+      expect((await statusOf(verificationId)).status).toBe('awaiting_deposit');
+
+      await db
+        .update(tables.verifications)
+        .set({ status: 'sent', confirmationCycle: 2 })
+        .where(eq(tables.verifications.id, verificationId));
+      const beforeReplay = actions.length;
+      await deposits.markOrderChanged(orgA, integrationA, 'ext-' + orderId);
+      await workflow.sync(orgA, deposit.id);
+      expect(actions.slice(beforeReplay)).toEqual([
+        expect.objectContaining({ kind: 'inspect' }),
+      ]);
+      expect((await statusOf(verificationId)).status).toBe('sent');
+      const planner = new DepositConfirmPlanner(
+        new ConfigService(),
+        new VerificationDepositsRepository(db as never),
+      );
+      await expect(
+        planner.planForConfirm({ verificationId, orgId: orgA }),
+      ).resolves.toMatchObject({
+        confirmationCycle: 2,
+        amountMinor: 2500,
+      });
+    });
+
+    it('lets one concurrent decision win and replays its idempotency key', async () => {
+      const { deposit, verificationId } = await waiting(
+        orgA,
+        integrationA,
+        '889005',
+      );
+      const receive = {
+        action: 'received' as const,
+        expectedRevision: deposit.revision,
+        idempotencyKey: randomUUID(),
+      };
+      const waive = {
+        ...receive,
+        action: 'waive' as const,
+        idempotencyKey: randomUUID(),
+      };
+      const decide = (input: typeof receive | typeof waive, orgId = orgA) =>
+        deposits.decide(orgId, verificationId, 'actor', input, (row) =>
+          depositActionPatch(row, input.action, 'actor', new Date()),
+        );
+      expect(await decide(receive, orgB)).toBe('missing');
+      const results = await Promise.all([decide(receive), decide(waive)]);
+      expect(results.slice().sort()).toEqual(['applied', 'conflict']);
+      expect(await decide(results[0] === 'applied' ? receive : waive)).toBe(
+        'replayed',
+      );
+      expect((await statusOf(verificationId)).status).toBe('awaiting_deposit');
+    });
+  });
+
   describe('deposits', () => {
     const depositsRepo = new VerificationDepositsRepository(db as never);
 

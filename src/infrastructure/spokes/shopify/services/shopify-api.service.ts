@@ -81,6 +81,9 @@ interface AppSubscriptionStatusResult {
   trialDays?: number;
 }
 
+import { executeShopifyDeposit } from './shopify-deposit-operations';
+import type { DepositCommerceOperation } from '../../../../shared/commerce/deposit-commerce-outcome';
+
 @Injectable()
 export class ShopifyApiService {
   private readonly logger = new Logger(ShopifyApiService.name);
@@ -93,6 +96,35 @@ export class ShopifyApiService {
     @Optional()
     private readonly credentials?: ShopifyCredentialService,
   ) {}
+
+  depositOutcome(
+    integration: CommerceOutcomeConnection,
+    orderId: string,
+    operation: DepositCommerceOperation,
+  ) {
+    return executeShopifyDeposit(
+      async <T>(query: string, variables: Record<string, unknown>) => {
+        const response = await this.executeGraphql<{
+          data?: T;
+          errors?: GraphQLErrorItem[];
+        }>(integration, query, variables, 10_000);
+        throwIfGraphQLErrors(
+          response.data.errors,
+          'Shopify deposit operation failed',
+        );
+        if (!response.data.data)
+          throw new Error('Shopify deposit outcome unknown');
+        for (const value of Object.values(response.data.data))
+          throwIfUserErrors(
+            (value as { userErrors?: GraphQLUserError[] } | null)?.userErrors,
+            'Shopify deposit operation rejected',
+          );
+        return response.data.data;
+      },
+      orderId,
+      operation,
+    );
+  }
 
   async addOrderTag(
     integration: CommerceOutcomeConnection,

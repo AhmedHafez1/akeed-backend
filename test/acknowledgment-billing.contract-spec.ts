@@ -117,6 +117,7 @@ describe('paid thank-you messages against PostgreSQL', () => {
           WHATSAPP_ACKNOWLEDGMENT_ENABLED: 'true',
         }),
         whatsappOwnNumber: { sendingEnabled: true },
+        depositRequests: { enabled: true },
         WA_PHONE_NUMBER_ID: 'shared-phone',
         WA_ACCESS_TOKEN: 'synthetic-shared-token',
         SHOPIFY_TOKEN_ENCRYPTION_KEY: key,
@@ -207,6 +208,47 @@ describe('paid thank-you messages against PostgreSQL', () => {
           .where(eq(verificationMessageDispatches.orgId, orgId)),
       };
     }
+
+    it('bills each distinct deposit reply once and never charges for a closed window', async () => {
+      const f = await merchantReply('shopify');
+      const before = await snapshot(f.params.verificationId);
+      f.http.post.mockImplementation(() =>
+        of({ data: { messages: [{ id: 'wamid.' + randomUUID() }] } }),
+      );
+      const request = {
+        ...f.request,
+        kind: 'deposit_reply' as const,
+        depositReply: {
+          eventKey: randomUUID(),
+          purpose: 'deposit_receipt_ack' as const,
+        },
+      };
+      await Promise.all([f.service.handle(request), f.service.handle(request)]);
+      const confirmed = await f.service.handle({
+        ...request,
+        depositReply: { eventKey: randomUUID(), purpose: 'deposit_confirmed' },
+      });
+      expect(confirmed.outcome).toBe('sent');
+      const closed = await f.service.handle({
+        ...request,
+        repliedAt: new Date(Date.now() - 25 * 3_600_000).toISOString(),
+        depositReply: {
+          eventKey: randomUUID(),
+          purpose: 'deposit_receipt_rejected',
+        },
+      });
+      expect(closed).toEqual({ outcome: 'skipped', reason: 'outside_window' });
+      expect(f.http.post).toHaveBeenCalledTimes(2);
+      const { dispatches: billed, pools } = await accountingSnapshot(
+        f.params.orgId,
+      );
+      expect(
+        billed.filter(({ kind }) => kind === 'deposit_reply'),
+      ).toHaveLength(2);
+      expect(pools[0].consumedCount).toBe(0);
+      expect(pools[0].ownNumberConsumed).toBe(2);
+      expect(await snapshot(f.params.verificationId)).toEqual(before);
+    });
 
     it.each(['standalone', 'shopify'])(
       'charges one message from the actual sender once, then reverses a failed delivery once (%s)',

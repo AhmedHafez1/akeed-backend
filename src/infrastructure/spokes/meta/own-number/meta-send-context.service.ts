@@ -81,6 +81,7 @@ export class MetaSendContextService {
           'change_acknowledgment',
           'shipping_acknowledgment',
           'deposit_request',
+          'deposit_reply',
         ].includes(dispatch.kind)
       )
         return refuse();
@@ -88,6 +89,16 @@ export class MetaSendContextService {
         dispatch.kind === 'deposit_request' &&
         (!readDepositRequestsConfig(this.config).enabled ||
           !(await this.serviceMessages?.isClaimedDepositRequestDispatch({
+            orgId: params.dispatchContext.orgId,
+            dispatchId: params.dispatchContext.dispatchId,
+            verificationId: params.verificationId,
+          })))
+      )
+        return refuse();
+      if (
+        dispatch.kind === 'deposit_reply' &&
+        (!readDepositRequestsConfig(this.config).enabled ||
+          !(await this.serviceMessages?.isClaimedDepositReplyDispatch({
             orgId: params.dispatchContext.orgId,
             dispatchId: params.dispatchContext.dispatchId,
             verificationId: params.verificationId,

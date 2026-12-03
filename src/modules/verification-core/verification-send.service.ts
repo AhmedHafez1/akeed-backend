@@ -82,6 +82,9 @@ import { shippingTrackingLinkKind } from '../../shared/shipping/shipping-courier
 import { shippingButtonPayloads } from '../../shared/shipping/shipping-reply';
 import { isShippingDispatchKind } from '../../infrastructure/database/repositories/verification-message-dispatches.repository';
 
+import { DepositWorkflowRepository } from '../../infrastructure/database/repositories/deposit-workflow.repository';
+import { fromMinorUnits } from '../deposits/deposit-amount.policy';
+
 export type SendKind = 'initial' | 'follow_up' | 'shipping_shipped';
 
 export interface SendOutcome {
@@ -220,6 +223,7 @@ export class VerificationSendService {
     private readonly changeTemplates?: ChangeRequestTemplatesService,
     @Optional()
     private readonly shippingNotifications?: ShippingNotificationsRepository,
+    @Optional() private readonly deposits?: DepositWorkflowRepository,
   ) {}
 
   private switches() {
@@ -563,6 +567,24 @@ export class VerificationSendService {
     // from the same values and a send whose outcome is never learned still
     // says which template it carried.
     const shipping = kind === 'shipping_shipped';
+    const deposit = shipping
+      ? (await this.deposits?.current(order.orgId, verification.id))?.deposit
+      : undefined;
+    if (
+      deposit &&
+      (deposit.handoffState !== 'ready' ||
+        !deposit.balance ||
+        deposit.storeSyncState !== 'synced')
+    )
+      return { status: 'skipped', reason: 'deposit_cod_handoff_required' };
+    const shippingBalance = deposit?.balance;
+    const payableTotal = shippingBalance
+      ? fromMinorUnits(
+          shippingBalance.codToCollectMinor,
+          shippingBalance.currency,
+        )
+      : order.totalPrice;
+    const payableCurrency = shippingBalance?.currency ?? order.currency;
     const selection = recovery.template
       ? {
           template: recovery.template,
@@ -872,12 +894,8 @@ export class VerificationSendService {
         // It stays as the fallback for rows whose number was never captured.
         orderNumber: order.orderNumber?.trim() || order.externalOrderId,
         totalPrice: switches.amountFormatting
-          ? formatOrderTotal(
-              order.totalPrice,
-              order.currency,
-              template.language,
-            )
-          : legacyOrderTotal(order.totalPrice, order.currency),
+          ? formatOrderTotal(payableTotal, payableCurrency, template.language)
+          : legacyOrderTotal(payableTotal, payableCurrency),
         verificationId: verification.id,
         confirmationCycle: dispatchClaim.dispatch.confirmationCycle,
         template,

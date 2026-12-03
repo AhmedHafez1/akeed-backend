@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { DepositSettingsRepository } from '../../infrastructure/database/repositories/deposit-settings.repository';
 import { VerificationDepositsRepository } from '../../infrastructure/database/repositories/verification-deposits.repository';
 import { VerificationServiceMessagesRepository } from '../../infrastructure/database/repositories/verification-service-messages.repository';
+import { DepositDeadlineQueue } from './deposit-queue';
 import type { DepositRequestFailure } from '../../shared/deposits/deposit.types';
 import { buildBackendLog } from '../../shared/logging/backend-log.util';
 import type { ServiceMessageSkipReason } from '../../shared/messaging/message-texts.types';
@@ -55,6 +56,7 @@ export class DepositRequestService {
     private readonly settings: DepositSettingsRepository,
     private readonly serviceMessages: VerificationServiceMessagesRepository,
     private readonly followUps: CustomerReplyFollowUpService,
+    @Optional() private readonly deadlines?: DepositDeadlineQueue,
   ) {}
 
   /**
@@ -98,27 +100,33 @@ export class DepositRequestService {
           holder,
           wallet: settings.walletNumber,
           note: settings.note,
-          overdueHours: settings.autoCancelUnpaid ? deposit.overdueHours : null,
+          overdueHours:
+            settings.autoCancelUnpaid && deposit.autoCancelRevision != null
+              ? deposit.overdueHours
+              : null,
           instapayUrl: settings.instapayUrl,
         },
       });
     }
-    await this.record(job, deposit.id, result);
+    await this.record(job, deposit.id, deposit.overdueHours, result);
   }
 
   private async record(
     job: DepositRequestJob,
     depositId: string,
+    overdueHours: number,
     result: CustomerReplyFollowUpOutcome,
   ): Promise<void> {
     const ref = { orgId: job.orgId, depositId };
     if (result.outcome === 'sent') {
       const claimed = await this.findClaimed(job);
-      const moved = await this.deposits.markRequested({
-        ...ref,
-        dispatchId: claimed?.dispatchId ?? null,
-        requestedAt: claimed?.sentAt ?? new Date().toISOString(),
-      });
+      const requestedAt = claimed?.sentAt ?? new Date().toISOString();
+      const moved = await this.markRequested(
+        ref,
+        claimed?.dispatchId ?? null,
+        requestedAt,
+        overdueHours,
+      );
       this.log(job, 'success', { recorded: moved });
       return;
     }
@@ -133,7 +141,7 @@ export class DepositRequestService {
       return;
     }
     if (result.reason === 'already_handled') {
-      await this.reconcileClaimed(job, depositId);
+      await this.reconcileClaimed(job, depositId, overdueHours);
       return;
     }
     // Nothing was attempted. While the order still waits for this cycle's
@@ -151,15 +159,17 @@ export class DepositRequestService {
   private async reconcileClaimed(
     job: DepositRequestJob,
     depositId: string,
+    overdueHours: number,
   ): Promise<void> {
     const claimed = await this.findClaimed(job);
     const ref = { orgId: job.orgId, depositId };
     if (claimed?.state === 'sent') {
-      await this.deposits.markRequested({
-        ...ref,
-        dispatchId: claimed.dispatchId,
-        requestedAt: claimed.sentAt ?? claimed.createdAt,
-      });
+      await this.markRequested(
+        ref,
+        claimed.dispatchId,
+        claimed.sentAt ?? claimed.createdAt,
+        overdueHours,
+      );
     } else if (claimed?.state === 'skipped' || claimed?.state === 'failed') {
       await this.deposits.markRequestFailed({
         ...ref,
@@ -184,6 +194,28 @@ export class DepositRequestService {
       reason: 'already_handled',
       claimState: claimed?.state ?? 'missing',
     });
+  }
+
+  private async markRequested(
+    ref: { orgId: string; depositId: string },
+    dispatchId: string | null,
+    requestedAt: string,
+    overdueHours: number,
+  ) {
+    const moved = await this.deposits.markRequested({
+      ...ref,
+      dispatchId,
+      requestedAt,
+    });
+    if (moved && this.deadlines)
+      await this.deadlines.schedule(
+        ref.orgId,
+        ref.depositId,
+        new Date(
+          Date.parse(requestedAt) + overdueHours * 3_600_000,
+        ).toISOString(),
+      );
+    return moved;
   }
 
   private findClaimed(job: DepositRequestJob) {

@@ -204,6 +204,8 @@ beforeAll(async () => {
     tables.orderImportBatches,
     tables.orderImportRows,
     tables.customerMessages,
+    tables.verificationDeposits,
+    tables.verificationDepositReceipts,
     tables.metaWebhookEvents,
     tables.whatsappConnections,
     // Joined by the export for the Shipping columns.

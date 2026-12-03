@@ -46,6 +46,7 @@ export function shippingFailureForOutcome(
       return 'no_allowance';
     case 'skipped':
       if (
+        result.reason === 'deposit_cod_handoff_required' ||
         result.reason === 'dispatch_in_progress' ||
         result.reason === 'recovery_finished'
       )

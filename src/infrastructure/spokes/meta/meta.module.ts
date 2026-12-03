@@ -1,3 +1,4 @@
+import { MetaDepositMediaService } from './meta-deposit-media.service';
 import { MetaSendContextService } from './own-number/meta-send-context.service';
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
@@ -37,6 +38,7 @@ import { META_WEBHOOK_QUEUE } from './meta-webhook-queue.constants';
     MetaWebhookRoutingService,
     WhatsAppService,
     MetaSendContextService,
+    MetaDepositMediaService,
     WhatsAppWebhookService,
     DepositConfirmPlanner,
     MetaTemplateCatalogAdapter,
