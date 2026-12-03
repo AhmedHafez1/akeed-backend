@@ -28,7 +28,7 @@ describe('VerificationsRepository follow-up SQL contract', () => {
       'COALESCE("verifications"."follow_up_attempts", 0) + 1',
     );
     expect(query).toMatch(
-      /where \("verifications"\."id" = \$\d+ and "verifications"\."status" not in \(\$\d+, \$\d+\)\)/,
+      /where \("verifications"\."id" = \$\d+ and "verifications"\."status" not in \(\$\d+, \$\d+, \$\d+\)\)/,
     );
     expect(params).toEqual(
       expect.arrayContaining([
@@ -36,6 +36,7 @@ describe('VerificationsRepository follow-up SQL contract', () => {
         'ver-1',
         'confirmed',
         'canceled',
+        'awaiting_deposit',
         '2026-05-15T00:00:00.000Z',
       ]),
     );

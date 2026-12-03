@@ -11,11 +11,14 @@ import type { VerificationStatus } from '../interfaces/verification.interface';
 
 /**
  * Statuses that must never be overwritten once reached. A customer's confirm
- * or cancel reply is the final word on a verification.
+ * or cancel reply is the final word on a verification. `awaiting_deposit` is
+ * a customer's confirm too: no send, receipt or later answer changes it; only
+ * the deposit flow does.
  */
 export const TERMINAL_STATUSES: VerificationStatus[] = [
   'confirmed',
   'canceled',
+  'awaiting_deposit',
 ];
 
 /**
@@ -153,8 +156,12 @@ export const AUTOMATION_FINAL_STATUSES: VerificationStatus[] = [
 
 export function isTerminalStatus(
   status: string | null | undefined,
-): status is 'confirmed' | 'canceled' {
-  return status === 'confirmed' || status === 'canceled';
+): status is 'confirmed' | 'canceled' | 'awaiting_deposit' {
+  return (
+    status === 'confirmed' ||
+    status === 'canceled' ||
+    status === 'awaiting_deposit'
+  );
 }
 
 export function isRetryableVerificationReason(

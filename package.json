@@ -76,7 +76,7 @@
     "test:contract:change-request-release": "jest --config ./test/jest-change-request-release-contract.json --runInBand",
     "test:contract:change-request-notifications": "jest --config ./test/jest-change-request-notifications-contract.json --runInBand",
     "test:contract:shipping-notifications": "jest --config ./test/jest-shipping-notifications-contract.json --runInBand",
-    "test:core:platform-neutral": "jest --runInBand src/modules/verification-core src/modules/commerce-outcomes src/modules/shipping-notifications",
+    "test:core:platform-neutral": "jest --runInBand src/modules/verification-core src/modules/commerce-outcomes src/modules/shipping-notifications src/modules/deposits",
     "test:gate:e02": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e02-release-gate.ps1",
     "test:gate:e03": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e03-release-gate.ps1",
     "test:gate:e04": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e04-release-gate.ps1",

@@ -529,6 +529,20 @@ A store's settings are `shipping_notifications_enabled` (off by default),
 (empty by default, at most 10 tags of 1-40 characters, none starting with
 `Akeed:`). Tags that differ only in case or spacing are saved once.
 
+### COD deposit requests
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DEPOSIT_REQUESTS_ENABLED` | `false` | `true` lets eligible stores ask customers for a deposit after they confirm a cash-on-delivery order. Each store still switches it on. Only Shopify stores whose country is Egypt can use it; the country is resolved as for the Basic allowance (allowance country, then the merchant's WhatsApp number, then the shop country). Outside that, and while the switch is `false`, `GET /api/settings` omits `deposit`, `PATCH /api/settings` refuses it with `SETTINGS_DEPOSIT_UNAVAILABLE`, and no order is asked for a deposit. Any value other than `true`, `false` or empty stops the boot. |
+
+A store's deposit settings live in `integration_deposit_settings`: off by
+default, a fixed amount or a percentage of the order total (rounded up to a
+whole currency unit), an optional minimum order total, the account holder
+name and an InstaPay link (`https://ipn.eg/...`) and/or a wallet number.
+When a customer confirms a qualifying order, the order moves to
+`awaiting_deposit` and the deposit request replaces the thank-you message,
+billed as one message.
+
 ### Merchant own WhatsApp number
 
 A merchant can connect its own WhatsApp number. Its connection, signup tickets

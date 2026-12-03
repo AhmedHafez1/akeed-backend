@@ -1,5 +1,6 @@
 import { SUBSCRIPTION_BILLING_PORT } from '../../shared/ports/subscription-billing.port';
 import { ShopifyBillingAdapter } from '../../infrastructure/spokes/shopify/services/shopify-billing.adapter';
+import { DepositsModule } from '../deposits/deposits.module';
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
 import { ShopifyModule } from '../../infrastructure/spokes/shopify/shopify.module';
@@ -38,6 +39,7 @@ import {
     ShopifyModule,
     EasyOrdersIngestionModule,
     WooCommerceIngestionModule,
+    DepositsModule,
   ],
   controllers: [
     OnboardingController,

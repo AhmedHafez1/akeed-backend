@@ -193,6 +193,10 @@ export function creditUsageHarness() {
     // A customer answer writes its outbound webhook event in the same
     // transaction, so the outbox tables must exist.
     await migrate('0111_outbound_webhooks.sql');
+    // 0064 and 0068 widen the text languages to all six; 0112 seeds each.
+    await client.unsafe(`ALTER TABLE whatsapp_message_texts DROP CONSTRAINT whatsapp_message_texts_language_check;
+      ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'))`);
+    await migrate('0112_deposit_requests.sql');
   }
 
   async function merchant(quantity = 3, platformType = 'standalone') {

@@ -12,6 +12,7 @@ import { WhatsappTemplateSyncModule } from '../../../modules/template-registry/w
 import { WhatsappSenderModule } from '../../../modules/whatsapp-sender/whatsapp-sender.module';
 import { MetaTemplateCatalogAdapter } from './meta-template-catalog.adapter';
 import { MetaTemplateWebhookHandler } from './meta-template-webhook.handler';
+import { DepositConfirmPlanner } from '../../../modules/deposits/deposit-confirm-planner';
 import { VerificationAutomationQueueModule } from '../../../modules/verification-automation/verification-automation-queue.module';
 import { MetaWebhookEventsProcessor } from './meta-webhook-events.processor';
 import { MetaWebhookEventsScheduler } from './meta-webhook-events.scheduler';
@@ -37,6 +38,7 @@ import { META_WEBHOOK_QUEUE } from './meta-webhook-queue.constants';
     WhatsAppService,
     MetaSendContextService,
     WhatsAppWebhookService,
+    DepositConfirmPlanner,
     MetaTemplateCatalogAdapter,
     MetaTemplateWebhookHandler,
     MetaWebhookEventsService,

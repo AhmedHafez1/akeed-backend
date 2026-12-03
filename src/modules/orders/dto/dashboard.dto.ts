@@ -274,6 +274,7 @@ export const RETRY_GUARD_STATUSES = [
   'failed',
   'no_reply',
   'no_whatsapp',
+  'awaiting_deposit',
   'review_required',
 ] as const;
 

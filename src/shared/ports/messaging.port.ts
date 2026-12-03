@@ -87,6 +87,11 @@ export interface MessagingPort {
     sender?: MerchantFreeFormSender;
     /** A paid change-request reply is authorized by its immutable dispatch. */
     dispatchContext?: { orgId: string; dispatchId: string };
+    /**
+     * One link button under the text (a deposit request's payment link). The
+     * body then holds at most 1,024 characters and the label at most 20.
+     */
+    urlButton?: { displayText: string; url: string };
   }): Promise<FreeFormTextOutcome>;
 }
 

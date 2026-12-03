@@ -23,6 +23,8 @@ import type {
 } from '../../../shared/shipping/shipping-notification.types';
 import { DRIZZLE } from '../database.provider';
 import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
+import { openDepositForConfirmInTx } from './verification-deposits.repository';
+import type { DepositPlan } from '../../../shared/deposits/deposit-plan';
 import {
   verifications,
   verificationMessageDispatches,
@@ -182,6 +184,13 @@ export function buildVerificationLifecyclePayload(
       payload.canceledAt = eventTs;
       break;
 
+    // The customer confirmed; the order is confirmed only once the deposit
+    // is settled, so `confirmed_at` stays empty until then.
+    case 'awaiting_deposit':
+      payload.deliveredAt = sql`COALESCE(${verifications.deliveredAt}, ${eventTs})`;
+      payload.readAt = sql`COALESCE(${verifications.readAt}, ${eventTs})`;
+      break;
+
     case 'no_reply':
       payload.noReplyAt = eventTs;
       break;
@@ -330,7 +339,7 @@ export class VerificationsRepository {
         total: sql<number>`count(*)::int`,
         // Rolled up here so both dashboards read one definition of "still
         // moving" and "needs me", instead of each summing statuses its own way.
-        inProgress: sql<number>`count(CASE WHEN ${verifications.status} IN ('pending', 'sent', 'delivered', 'read') THEN 1 END)::int`,
+        inProgress: sql<number>`count(CASE WHEN ${verifications.status} IN ('pending', 'sent', 'delivered', 'read', 'awaiting_deposit') THEN 1 END)::int`,
         needsAttention: sql<number>`count(CASE WHEN ${verifications.status} IN ('failed', 'expired', 'no_reply', 'no_whatsapp') THEN 1 END)::int`,
         pending: sql<number>`count(CASE WHEN ${verifications.status} = 'pending' THEN 1 END)::int`,
         failed: sql<number>`count(CASE WHEN ${verifications.status} = 'failed' THEN 1 END)::int`,
@@ -1054,12 +1063,27 @@ export class VerificationsRepository {
     extraUpdates?: Record<string, unknown>,
     failureInfo?: { code?: number | string; title?: string },
     expectedConfirmationCycle?: number,
+    /**
+     * A customer's Confirm on an order that asks for a deposit: the order
+     * moves to `awaiting_deposit` and the deposit record is opened in the
+     * same transaction. Used only when it was computed for the expected cycle.
+     */
+    deposit?: DepositPlan,
   ) {
     const now = new Date().toISOString();
     const eventTs = toIsoTimestamp(eventTimestamp);
+    const depositPlan =
+      deposit &&
+      status === 'confirmed' &&
+      extraUpdates?.confirmationSource === 'customer' &&
+      expectedConfirmationCycle !== undefined &&
+      deposit.confirmationCycle === expectedConfirmationCycle &&
+      deposit.verificationId === id
+        ? deposit
+        : undefined;
 
     const setPayload = buildVerificationLifecyclePayload(
-      status,
+      depositPlan ? 'awaiting_deposit' : status,
       eventTs,
       now,
       failureInfo,
@@ -1102,7 +1126,11 @@ export class VerificationsRepository {
           isCustomerReply,
           expectedConfirmationCycle,
         );
-        if (rows.length > 0)
+        // A deposit order is not confirmed yet: no outcome event until the
+        // deposit flow confirms it.
+        if (rows.length > 0 && depositPlan)
+          await openDepositForConfirmInTx(tx, depositPlan, eventTs);
+        else if (rows.length > 0)
           await insertOrderOutcomeWebhookEvent(tx, {
             verificationId: id,
             intent: status,

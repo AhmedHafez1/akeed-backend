@@ -28,6 +28,14 @@ import type { EmailMessage } from '../../shared/ports/email.port';
 import type { SenderAlertKind } from '../../shared/notifications/sender-alert.policy';
 import type { SelectedCodTemplate } from '../../shared/messaging/cod-template-selector';
 import type { SenderFailure } from '../../shared/ports/sender-recovery.port';
+import type {
+  DepositAmountType,
+  DepositRequestFailure,
+  DepositState,
+  DepositStoreSyncState,
+  DepositStoreTag,
+  DepositVoidReason,
+} from '../../shared/deposits/deposit.types';
 import type { OrderLineItem } from '../../shared/interfaces/order.interface';
 import type {
   UsageAlertEmailStatus,
@@ -97,6 +105,7 @@ export const verificationStatus = pgEnum('verification_status', [
   'no_reply',
   'no_whatsapp',
   'blocked',
+  'awaiting_deposit',
 ]);
 
 export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
@@ -107,6 +116,7 @@ export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
   'acknowledgment',
   'shipping_shipped',
   'shipping_acknowledgment',
+  'deposit_request',
 ]);
 
 export const verificationDispatchState = pgEnum('verification_dispatch_state', [
@@ -2781,7 +2791,7 @@ export const creditReservations = pgTable(
     }),
     check(
       'credit_reservations_kind_check',
-      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment')`,
+      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request')`,
     ),
     check('credit_reservations_generation_check', sql`generation > 0`),
     check('credit_reservations_quantity_check', sql`quantity > 0`),
@@ -4190,7 +4200,7 @@ export const whatsappMessageTexts = pgTable(
     ),
     check(
       'whatsapp_message_texts_purpose_check',
-      sql`${table.purpose} IN ('ack_confirmed', 'ack_canceled', 'unresolved_reply_nudge', 'fallback_customer_name', 'fallback_store_name', 'ack_shipping')`,
+      sql`${table.purpose} IN ('ack_confirmed', 'ack_canceled', 'unresolved_reply_nudge', 'fallback_customer_name', 'fallback_store_name', 'ack_shipping', 'deposit_request')`,
     ),
     check(
       'whatsapp_message_texts_language_check',
@@ -4272,6 +4282,9 @@ export const verificationServiceMessages = pgTable(
     senderReason: text('sender_reason'),
     senderPhoneNumberId: text('sender_phone_number_id'),
     kind: text('kind').$type<ServiceMessageKind>().notNull(),
+    // A deposit request has one row per confirmation cycle; every other kind
+    // is sent once per verification and keeps cycle 1.
+    confirmationCycle: integer('confirmation_cycle').default(1).notNull(),
     state: text('state')
       .$type<ServiceMessageState>()
       .default('claimed')
@@ -4310,6 +4323,7 @@ export const verificationServiceMessages = pgTable(
     unique('verification_service_messages_once_key').on(
       table.verificationId,
       table.kind,
+      table.confirmationCycle,
     ),
     uniqueIndex('verification_service_messages_provider_message_idx')
       .on(table.providerMessageId)
@@ -4320,7 +4334,7 @@ export const verificationServiceMessages = pgTable(
     ),
     check(
       'verification_service_messages_kind_check',
-      sql`${table.kind} IN ('acknowledgment', 'nudge', 'shipping_acknowledgment')`,
+      sql`${table.kind} IN ('acknowledgment', 'nudge', 'shipping_acknowledgment', 'deposit_request')`,
     ),
     check(
       'verification_service_messages_state_check',
@@ -6092,6 +6106,172 @@ export const outboundWebhookEvents = pgTable(
       table.createdAt.asc().nullsLast().op('timestamptz_ops'),
     ),
     pgPolicy('Service role manages outbound webhook events', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * A store's COD deposit settings, one row per store. Money is in minor units of
+ * the store's deposit currency. Absent, the store has never saved them.
+ */
+export const integrationDepositSettings = pgTable(
+  'integration_deposit_settings',
+  {
+    integrationId: uuid('integration_id').primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    enabled: boolean('enabled').default(false).notNull(),
+    amountType: text('amount_type').$type<DepositAmountType>(),
+    amountValue: bigint('amount_value', { mode: 'number' }),
+    minimumOrderTotalMinor: bigint('minimum_order_total_minor', {
+      mode: 'number',
+    }),
+    accountHolderName: text('account_holder_name'),
+    instapayUrl: text('instapay_url'),
+    walletNumber: text('wallet_number'),
+    note: text('note'),
+    overdueHours: integer('overdue_hours').default(24).notNull(),
+    sendReplies: boolean('send_replies').default(true).notNull(),
+    autoCancelUnpaid: boolean('auto_cancel_unpaid').default(false).notNull(),
+    autoCancelRestock: boolean('auto_cancel_restock').default(true).notNull(),
+    autoCancelNotifyCustomer: boolean('auto_cancel_notify_customer')
+      .default(false)
+      .notNull(),
+    discountOrder: boolean('discount_order').default(true).notNull(),
+    updatedBy: uuid('updated_by'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.integrationId, table.orgId],
+      foreignColumns: [integrations.id, integrations.orgId],
+      name: 'integration_deposit_settings_integration_id_fkey',
+    }).onDelete('cascade'),
+    index('idx_integration_deposit_settings_org').on(table.orgId),
+    check(
+      'integration_deposit_settings_amount_check',
+      sql`(${table.amountType} IS NULL AND ${table.amountValue} IS NULL) OR (${table.amountType} = 'fixed' AND ${table.amountValue} > 0) OR (${table.amountType} = 'percent' AND ${table.amountValue} BETWEEN 1 AND 90)`,
+    ),
+    check(
+      'integration_deposit_settings_minimum_check',
+      sql`${table.minimumOrderTotalMinor} IS NULL OR ${table.minimumOrderTotalMinor} >= 0`,
+    ),
+    check(
+      'integration_deposit_settings_overdue_check',
+      sql`${table.overdueHours} IN (6, 12, 24, 48)`,
+    ),
+    check(
+      'integration_deposit_settings_text_check',
+      sql`(${table.accountHolderName} IS NULL OR char_length(${table.accountHolderName}) BETWEEN 1 AND 60) AND (${table.walletNumber} IS NULL OR ${table.walletNumber} ~ '^\\+?[0-9]{1,20}$') AND (${table.note} IS NULL OR char_length(${table.note}) BETWEEN 1 AND 200) AND (${table.instapayUrl} IS NULL OR ${table.instapayUrl} LIKE 'https://%')`,
+    ),
+    check(
+      'integration_deposit_settings_enabled_check',
+      sql`NOT ${table.enabled} OR (${table.amountType} IS NOT NULL AND ${table.accountHolderName} IS NOT NULL AND (${table.instapayUrl} IS NOT NULL OR ${table.walletNumber} IS NOT NULL))`,
+    ),
+    pgPolicy('Service role manages deposit settings', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * One deposit asked of a customer for one confirmation cycle. The amount and
+ * currency are frozen when the customer confirms. Never deleted: a replaced
+ * or canceled request is voided and kept for audit.
+ */
+export const verificationDeposits = pgTable(
+  'verification_deposits',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    integrationId: uuid('integration_id').notNull(),
+    verificationId: uuid('verification_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    confirmationCycle: integer('confirmation_cycle').notNull(),
+    state: text('state').$type<DepositState>().default('pending').notNull(),
+    reasonCode: text('reason_code').$type<DepositRequestFailure>(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    currency: char('currency', { length: 3 }).notNull(),
+    orderTotalMinor: bigint('order_total_minor', { mode: 'number' }).notNull(),
+    amountType: text('amount_type').$type<DepositAmountType>().notNull(),
+    amountValue: bigint('amount_value', { mode: 'number' }).notNull(),
+    overdueHours: integer('overdue_hours').notNull(),
+    // The customer's Confirm, which opened this record (provider time).
+    customerConfirmedAt: timestamp('customer_confirmed_at', {
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+    requestDispatchId: uuid('request_dispatch_id'),
+    requestedAt: timestamp('requested_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    decidedBy: uuid('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true, mode: 'string' }),
+    voidedAt: timestamp('voided_at', { withTimezone: true, mode: 'string' }),
+    voidReason: text('void_reason').$type<DepositVoidReason>(),
+    // What the store order should show next; US-12-02 syncs it.
+    desiredStoreTag: text('desired_store_tag').$type<DepositStoreTag>(),
+    storeSyncState: text('store_sync_state')
+      .$type<DepositStoreSyncState>()
+      .default('pending')
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+      name: 'verification_deposits_verification_fkey',
+    }).onDelete('cascade'),
+    unique('verification_deposits_cycle_key').on(
+      table.verificationId,
+      table.confirmationCycle,
+    ),
+    unique('verification_deposits_id_org_key').on(table.id, table.orgId),
+    index('idx_verification_deposits_org_state').on(table.orgId, table.state),
+    index('idx_verification_deposits_pending')
+      .on(table.createdAt)
+      .where(sql`${table.state} = 'pending'`),
+    check(
+      'verification_deposits_state_check',
+      sql`${table.state} IN ('pending', 'requested', 'request_failed', 'receipt_received', 'received', 'receipt_rejected', 'waived', 'voided')`,
+    ),
+    check(
+      'verification_deposits_reason_check',
+      sql`(${table.state} = 'request_failed') = (${table.reasonCode} IS NOT NULL) AND (${table.reasonCode} IS NULL OR ${table.reasonCode} IN ('no_allowance', 'window_closed', 'send_failed', 'text_unavailable'))`,
+    ),
+    check(
+      'verification_deposits_void_check',
+      sql`(${table.state} = 'voided') = (${table.voidedAt} IS NOT NULL) AND (${table.voidReason} IS NULL OR ${table.voidReason} IN ('new_confirmation', 'order_canceled'))`,
+    ),
+    check(
+      'verification_deposits_amount_check',
+      sql`${table.amountMinor} > 0 AND ${table.amountMinor} < ${table.orderTotalMinor} AND ${table.currency} ~ '^[A-Z]{3}$' AND ${table.amountType} IN ('fixed', 'percent') AND ${table.confirmationCycle} > 0`,
+    ),
+    check(
+      'verification_deposits_sync_check',
+      sql`${table.storeSyncState} IN ('pending', 'synced', 'failed') AND (${table.desiredStoreTag} IS NULL OR ${table.desiredStoreTag} = 'waiting_for_deposit')`,
+    ),
+    pgPolicy('Service role manages verification deposits', {
       as: 'permissive',
       for: 'all',
       to: ['service_role'],

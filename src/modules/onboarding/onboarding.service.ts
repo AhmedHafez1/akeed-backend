@@ -9,6 +9,9 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { DepositSettingsService } from '../deposits/deposit-settings.service';
+import { DEPOSIT_SETTINGS_ERROR_CODES } from '../deposits/deposit-settings.policy';
+import type { DepositStore } from '../deposits/deposit-settings.service';
 import {
   CREDITS_PER_AKEED_MESSAGE,
   CREDITS_PER_OWN_NUMBER_MESSAGE,
@@ -161,6 +164,7 @@ export class OnboardingService {
     @Optional()
     private readonly sendingAvailability?: SendingAvailabilityService,
     @Optional() private readonly planNotices?: PlanRequiredNoticesRepository,
+    @Optional() private readonly depositSettings?: DepositSettingsService,
   ) {}
 
   async getState(user: AuthenticatedUser): Promise<OnboardingStateDto> {
@@ -213,7 +217,15 @@ export class OnboardingService {
     payload: UpdateOnboardingSettingsDto,
   ): Promise<OnboardingStateDto> {
     this.assertCanUpdateConfiguration(user);
+    // Deposit settings are checked before anything is saved, so a refusal
+    // leaves the whole form as it was.
+    const deposit =
+      payload.deposit === undefined
+        ? null
+        : await this.prepareDepositSettings(user, payload.deposit);
     await this.onboardingState.updateSettings(user, payload);
+    if (deposit)
+      await deposit.service.save(deposit.store, deposit.settings, user.userId);
     return this.getState(user);
   }
 
@@ -345,7 +357,35 @@ export class OnboardingService {
       ...(state.shippingNotificationsEnabled === undefined
         ? {}
         : { shipping: await this.shippingPreview() }),
+      ...(await this.depositSettingsView(hydratedIntegration)),
     };
+  }
+
+  /** Only while the store is offered deposits. */
+  private async depositSettingsView(
+    integration: DepositStore,
+  ): Promise<Pick<SettingsResponseDto, 'deposit'>> {
+    const view = await this.depositSettings?.view(integration);
+    return view ? { deposit: view } : {};
+  }
+
+  private async prepareDepositSettings(
+    user: AuthenticatedUser,
+    input: unknown,
+  ) {
+    const integration = await this.onboardingState.resolveCurrentIntegration(
+      user,
+      { allowDisconnected: true },
+    );
+    if (!this.depositSettings)
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Deposit requests are not available for this store',
+        code: DEPOSIT_SETTINGS_ERROR_CODES.unavailable,
+      });
+    const settings = await this.depositSettings.prepare(integration, input);
+    return { service: this.depositSettings, store: integration, settings };
   }
 
   /** The Shipped message as Settings previews it, in every language. */

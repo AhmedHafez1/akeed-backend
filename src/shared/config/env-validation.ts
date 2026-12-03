@@ -38,6 +38,10 @@ import {
   parseMetaWebhookConfig,
 } from './meta-webhook.config';
 import {
+  DEPOSIT_REQUESTS_CONFIG,
+  parseDepositRequestsConfig,
+} from './deposit-requests.config';
+import {
   parseShippingNotificationsConfig,
   SHIPPING_NOTIFICATIONS_CONFIG,
 } from './shipping-notifications.config';
@@ -190,6 +194,7 @@ export function validateEnv(
     [META_GRAPH_CONFIG]: parseMetaGraphConfig(config),
     [META_WEBHOOK_CONFIG]: parseMetaWebhookConfig(config),
     [SHIPPING_NOTIFICATIONS_CONFIG]: parseShippingNotificationsConfig(config),
+    [DEPOSIT_REQUESTS_CONFIG]: parseDepositRequestsConfig(config),
     [WHATSAPP_OWN_NUMBER_CONFIG]: parseWhatsappOwnNumberConfig(config),
     [DATABASE_RESILIENCE_CONFIG]: parseDatabaseResilienceConfig(config),
   };

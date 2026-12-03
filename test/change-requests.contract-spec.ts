@@ -13,6 +13,9 @@ import { VerificationsRepository } from '../src/infrastructure/database/reposito
 import { VerificationMessageDispatchesRepository } from '../src/infrastructure/database/repositories/verification-message-dispatches.repository';
 import { AutoCancellationService } from '../src/modules/auto-cancellation/auto-cancellation.service';
 import { usageAccountingFixture } from './contracts/usage-accounting-fixture';
+import { VerificationDepositsRepository } from '../src/infrastructure/database/repositories/verification-deposits.repository';
+import type { DepositPlan } from '../src/shared/deposits/deposit-plan';
+import { customerRecipientHash } from '../src/shared/messaging/change-request-messaging';
 
 /**
  * Change requests over PostgreSQL: migration 0092 and its defaults, one open
@@ -252,6 +255,8 @@ beforeAll(async () => {
     tables.commerceOutcomeSyncs,
     tables.verificationAutoCancellations,
     tables.verificationAutoCancellationEvents,
+    // Read by the answer and needs-action queries.
+    tables.verificationShippingNotifications,
   ])
     await scaffold(table);
   // The new columns came from the scaffold; drop them so the migration adds
@@ -287,6 +292,8 @@ beforeAll(async () => {
   await migrate('0095_change_request_notifications.sql');
   // A customer answer also writes its outbound webhook event.
   await migrate('0111_outbound_webhooks.sql');
+  // A confirmation can open a deposit instead of verifying the order.
+  await migrate('0112_deposit_requests.sql');
 });
 
 afterAll(async () => {
@@ -886,6 +893,216 @@ describe('change requests against PostgreSQL', () => {
           status: 'done',
         }),
       ).toBe(true);
+    });
+  });
+  describe('deposits', () => {
+    const depositsRepo = new VerificationDepositsRepository(db as never);
+
+    function planFor(seeded: Seeded, cycle = 1): DepositPlan {
+      return {
+        orgId: orgA,
+        integrationId: integrationA,
+        verificationId: seeded.verificationId,
+        orderId: seeded.orderId,
+        confirmationCycle: cycle,
+        amountMinor: 2500,
+        currency: 'EGP',
+        orderTotalMinor: 10000,
+        amountType: 'percent',
+        amountValue: 25,
+        overdueHours: 24,
+      };
+    }
+
+    async function depositsOf(verificationId: string) {
+      return client<
+        {
+          state: string;
+          confirmation_cycle: number;
+          amount_minor: string;
+          desired_store_tag: string | null;
+          void_reason: string | null;
+          org_id: string;
+        }[]
+      >`SELECT state, confirmation_cycle, amount_minor, desired_store_tag, void_reason, org_id
+        FROM verification_deposits WHERE verification_id = ${verificationId}
+        ORDER BY confirmation_cycle`;
+    }
+
+    function customerConfirm(seeded: Seeded, plan?: DepositPlan, cycle = 1) {
+      return verificationsRepo.updateStatus(
+        seeded.verificationId,
+        'confirmed',
+        undefined,
+        undefined,
+        {
+          confirmationSource: 'customer',
+          customerActionAt: new Date().toISOString(),
+          customerActionEventId: `wamid.answer-${randomUUID()}`,
+        },
+        undefined,
+        cycle,
+        ...(plan ? [plan] : []),
+      );
+    }
+
+    it('opens exactly one deposit under concurrent legacy answers, and leaves the order unconfirmed', async () => {
+      const seeded = await seed();
+      const plan = planFor(seeded);
+      await Promise.all([
+        customerConfirm(seeded, plan),
+        customerConfirm(seeded, plan),
+        customerConfirm(seeded, plan),
+      ]);
+      const [row] = await client<
+        {
+          status: string;
+          confirmed_at: string | null;
+          confirmation_source: string;
+        }[]
+      >`SELECT status, confirmed_at, confirmation_source FROM verifications WHERE id = ${seeded.verificationId}`;
+      expect(row).toEqual({
+        status: 'awaiting_deposit',
+        confirmed_at: null,
+        confirmation_source: 'customer',
+      });
+      expect(await depositsOf(seeded.verificationId)).toEqual([
+        expect.objectContaining({
+          state: 'pending',
+          confirmation_cycle: 1,
+          amount_minor: '2500',
+          desired_store_tag: 'waiting_for_deposit',
+          org_id: orgA,
+        }),
+      ]);
+      // The order is closed to later answers until the deposit flow settles it.
+      expect(await customerConfirm(seeded)).toHaveLength(0);
+    });
+
+    it('opens exactly one deposit under concurrent cycle-button answers', async () => {
+      const seeded = await seed();
+      const plan = planFor(seeded);
+      const input = {
+        verificationId: seeded.verificationId,
+        expectedOrgId: orgA,
+        sourceProviderMessageId: seeded.wamid,
+        cycle: 1,
+        eventId: `wamid.answer-${randomUUID()}`,
+        occurredAt: new Date().toISOString(),
+        recipientHash: customerRecipientHash('+201000000001'),
+        sender: { kind: 'akeed_system' as const },
+        intent: 'confirmed' as const,
+        deposit: plan,
+      };
+      const results = await Promise.all([
+        repo.applyCustomerAnswer(input),
+        repo.applyCustomerAnswer(input),
+        repo.applyCustomerAnswer(input),
+      ]);
+      expect(results.map((result) => result.outcome).sort()).toEqual([
+        'already_applied',
+        'already_applied',
+        'applied',
+      ]);
+      expect((await statusOf(seeded.verificationId)).status).toBe(
+        'awaiting_deposit',
+      );
+      expect(await depositsOf(seeded.verificationId)).toHaveLength(1);
+    });
+
+    it('ignores a plan computed for another cycle or verification', async () => {
+      const seeded = await seed();
+      await customerConfirm(seeded, planFor(seeded, 2));
+      expect((await statusOf(seeded.verificationId)).status).toBe('confirmed');
+      const other = await seed();
+      await customerConfirm(other, planFor(seeded));
+      expect((await statusOf(other.verificationId)).status).toBe('confirmed');
+      expect(await depositsOf(seeded.verificationId)).toHaveLength(0);
+      expect(await depositsOf(other.verificationId)).toHaveLength(0);
+    });
+
+    it('voids the unpaid deposit of an earlier cycle and keeps it', async () => {
+      const seeded = await seed();
+      await customerConfirm(seeded, planFor(seeded));
+      // An updated confirmation reopened the order in a new cycle.
+      await client`UPDATE verifications SET status = 'delivered', confirmation_cycle = 2,
+        customer_action_at = NULL, customer_action_event_id = NULL
+        WHERE id = ${seeded.verificationId}`;
+      await customerConfirm(seeded, planFor(seeded, 2), 2);
+      expect(await depositsOf(seeded.verificationId)).toEqual([
+        expect.objectContaining({
+          confirmation_cycle: 1,
+          state: 'voided',
+          void_reason: 'new_confirmation',
+          desired_store_tag: null,
+        }),
+        expect.objectContaining({ confirmation_cycle: 2, state: 'pending' }),
+      ]);
+    });
+
+    it('moves a record once and only inside its organization', async () => {
+      const seeded = await seed();
+      await customerConfirm(seeded, planFor(seeded));
+      const record = await depositsRepo.findForCycle(
+        orgA,
+        seeded.verificationId,
+        1,
+      );
+      expect(record).not.toBeNull();
+      expect(
+        await depositsRepo.findForCycle(orgB, seeded.verificationId, 1),
+      ).toBeNull();
+      const requestedAt = new Date().toISOString();
+      expect(
+        await depositsRepo.markRequested({
+          orgId: orgB,
+          depositId: record!.id,
+          dispatchId: null,
+          requestedAt,
+        }),
+      ).toBe(false);
+      expect(
+        await depositsRepo.markRequested({
+          orgId: orgA,
+          depositId: record!.id,
+          dispatchId: null,
+          requestedAt,
+        }),
+      ).toBe(true);
+      expect(
+        await depositsRepo.markRequestFailed({
+          orgId: orgA,
+          depositId: record!.id,
+          reason: 'send_failed',
+        }),
+      ).toBe(false);
+      expect((await depositsOf(seeded.verificationId))[0].state).toBe(
+        'requested',
+      );
+    });
+
+    it('rejects a request_failed record without its reason', async () => {
+      const seeded = await seed();
+      await customerConfirm(seeded, planFor(seeded));
+      await expect(
+        client`UPDATE verification_deposits SET state = 'request_failed'
+          WHERE verification_id = ${seeded.verificationId}`,
+      ).rejects.toThrow(/verification_deposits_reason_check/);
+    });
+
+    it('lists only stale pending requests of the current cycle for recovery', async () => {
+      const seeded = await seed();
+      await customerConfirm(seeded, planFor(seeded));
+      const future = new Date(Date.now() + HOUR).toISOString();
+      const past = new Date(Date.now() - HOUR).toISOString();
+      const ids = (rows: { verificationId: string }[]) =>
+        rows.map((row) => row.verificationId);
+      expect(ids(await depositsRepo.findStalePending(future, 500))).toContain(
+        seeded.verificationId,
+      );
+      expect(ids(await depositsRepo.findStalePending(past, 500))).not.toContain(
+        seeded.verificationId,
+      );
     });
   });
 });

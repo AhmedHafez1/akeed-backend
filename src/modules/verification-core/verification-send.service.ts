@@ -473,6 +473,7 @@ export class VerificationSendService {
         ? loaded.context.verification.status === 'canceled'
         : [
             'confirmed',
+            'awaiting_deposit',
             'canceled',
             'expired',
             'no_reply',

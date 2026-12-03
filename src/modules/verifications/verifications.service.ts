@@ -157,6 +157,7 @@ function readConfirmationSource(
 }
 
 const ALLOWED_STATUSES: VerificationStatus[] = [
+  'awaiting_deposit',
   'pending',
   'sent',
   'delivered',

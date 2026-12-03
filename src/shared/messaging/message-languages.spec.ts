@@ -477,9 +477,12 @@ describe('starter template drafts', () => {
       ).toEqual(
         (['ur', 'es', 'fr', 'tr'] as const).flatMap((language) =>
           MESSAGE_TEXT_PURPOSES
-            // The shipping thank-you came later, seeded in every language by
-            // its own migration.
-            .filter((purpose) => purpose !== 'ack_shipping')
+            // The shipping thank-you and the deposit request came later,
+            // each seeded in every language by its own migration.
+            .filter(
+              (purpose) =>
+                purpose !== 'ack_shipping' && purpose !== 'deposit_request',
+            )
             .map((purpose) => [language, purpose]),
         ),
       );

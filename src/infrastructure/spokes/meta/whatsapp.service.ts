@@ -19,6 +19,7 @@ import {
   type MessagingPort,
 } from '../../../shared/ports/messaging.port';
 import { MESSAGE_TEXT_MAX_LENGTH } from '../../../shared/messaging/message-texts.types';
+import { buildFreeFormPayload } from './free-form-payload';
 
 /** Record 4.10.3: a free-form message outside the window. */
 const WINDOW_CLOSED_ERROR_CODE = 131047;
@@ -457,12 +458,8 @@ export class WhatsAppService {
     if (!params.body || params.body.length > MESSAGE_TEXT_MAX_LENGTH) {
       return { outcome: 'rejected', code: 'body_length' };
     }
-    const payload = {
-      messaging_product: 'whatsapp',
-      to: params.to,
-      type: 'text',
-      text: { body: params.body },
-    };
+    const payload = buildFreeFormPayload(params);
+    if (!payload) return { outcome: 'rejected', code: 'button_invalid' };
     let context: MetaSendContext = {
       url: this.apiUrl,
       token: this.accessToken,

@@ -43,6 +43,17 @@ const PURPOSE_VARIABLES: Record<MessageTextPurpose, readonly string[]> = {
   fallback_customer_name: [],
   fallback_store_name: [],
   ack_shipping: ['order', 'store'],
+  // A line whose wallet, note, hours or instapay value is empty is dropped.
+  deposit_request: [
+    'order',
+    'store',
+    'amount',
+    'holder',
+    'wallet',
+    'note',
+    'hours',
+    'instapay',
+  ],
 };
 
 const TOKEN = /{{([^{}]*)}}/g;
