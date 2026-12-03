@@ -26,6 +26,8 @@ import { MessageImprovementSwitches } from '../../../shared/config/message-impro
 import { MESSAGE_IMPROVEMENT_SWITCHES_OFF } from '../../../shared/config/whatsapp-template.config';
 import { VerificationServiceMessagesRepository } from '../../database/repositories/verification-service-messages.repository';
 import { VerificationAutomationProducer } from '../../../modules/verification-automation/verification-automation.producer';
+import { DepositConfirmPlanner } from '../../../modules/deposits/deposit-confirm-planner';
+import type { DepositPlan } from '../../../shared/deposits/deposit-plan';
 import { VerificationAutoCancellationsRepository } from '../../database/repositories/verification-auto-cancellations.repository';
 import { VerificationSendService } from '../../../modules/verification-core/verification-send.service';
 import { classifyOwnNumberFailure } from './own-number/own-number-send-failure.policy';
@@ -84,7 +86,62 @@ export class WhatsAppWebhookService {
     private readonly changeAcknowledgments?: ChangeRequestAcknowledgmentService,
     @Optional()
     private readonly shippingNotifications?: ShippingNotificationsService,
+    @Optional() private readonly depositPlanner?: DepositConfirmPlanner,
   ) {}
+
+  /** The deposit a customer's Confirm opens; undefined for every other answer. */
+  private async depositPlanFor(
+    verificationId: string,
+    intent: CustomerReplyIntent,
+    orgId: string | undefined,
+  ): Promise<DepositPlan | undefined> {
+    if (intent !== 'confirmed' || !this.depositPlanner) return undefined;
+    const plan = await this.depositPlanner.planForConfirm({
+      verificationId,
+      ...(orgId ? { orgId } : {}),
+    });
+    return plan ?? undefined;
+  }
+
+  /**
+   * After a saved Confirm: when the order now waits for its deposit, the
+   * request replaces the thank-you and the confirmation is not finalized
+   * (no Verified tag, no confirmation events) until the deposit is settled.
+   * Queued again on a replay; the job id and the claimed message keep it to
+   * one request per cycle.
+   */
+  private async queueDepositRequestIfWaiting(
+    verificationId: string,
+    message: WhatsAppMessageDto,
+    options: WebhookRunOptions,
+  ): Promise<boolean> {
+    if (!this.depositPlanner) return false;
+    const verification = await this.verificationsRepo.findById(verificationId);
+    if (verification?.status !== 'awaiting_deposit') return false;
+    try {
+      await this.automation?.enqueueDepositRequest({
+        verificationId,
+        orgId: verification.orgId,
+        confirmationCycle:
+          verification.confirmationCycle ?? LEGACY_CONFIRMATION_CYCLE,
+        repliedAt: this.messageTime(message),
+        ...(options.receivingSender
+          ? { receivingSender: options.receivingSender }
+          : {}),
+      });
+    } catch (error) {
+      // The recovery sweep sends a request whose job was never queued.
+      this.logger.error(
+        buildBackendLog(WhatsAppWebhookService.name, {
+          action: 'whatsapp-webhook-deposit-request-enqueue',
+          outcome: 'failure',
+          verificationId,
+          ...normalizeError(error),
+        }),
+      );
+    }
+    return true;
+  }
 
   /**
    * The customer's own answer settles an open change request of the current
@@ -531,7 +588,14 @@ export class WhatsAppWebhookService {
     verification: Awaited<ReturnType<VerificationsRepository['findById']>>,
     answer: CustomerReplyIntent,
   ): boolean {
-    if (verification?.status !== answer) return false;
+    if (!verification) return false;
+    // A Confirm on an order that asks for a deposit is saved as
+    // `awaiting_deposit`.
+    const status =
+      answer === 'confirmed' && verification.status === 'awaiting_deposit'
+        ? 'confirmed'
+        : verification.status;
+    if (status !== answer) return false;
     return answer === 'confirmed'
       ? verification.confirmationSource === 'customer'
       : verification.cancellationSource === 'customer';
@@ -613,9 +677,15 @@ export class WhatsAppWebhookService {
           if (result.outcome === 'opened' || result.outcome === 'already_open')
             await this.changeAcknowledgments?.drain(result.request.id);
         } else {
+          const deposit = await this.depositPlanFor(
+            button.verificationId,
+            button.intent,
+            input.expectedOrgId,
+          );
           const result = await this.changeRequests.applyCustomerAnswer({
             ...input,
             intent: button.intent,
+            ...(deposit ? { deposit } : {}),
           });
           if (
             result.outcome === 'rejected' &&
@@ -628,11 +698,19 @@ export class WhatsAppWebhookService {
               message,
             );
           if (result.outcome !== 'rejected') {
-            await this.verificationHub.finalizeVerification(
-              button.verificationId,
-              button.intent,
-              { skipIfSynced: true },
-            );
+            const awaitingDeposit =
+              button.intent === 'confirmed' &&
+              (await this.queueDepositRequestIfWaiting(
+                button.verificationId,
+                message,
+                options,
+              ));
+            if (!awaitingDeposit)
+              await this.verificationHub.finalizeVerification(
+                button.verificationId,
+                button.intent,
+                { skipIfSynced: true },
+              );
             // The admin lifecycle reads a store as active from the first
             // answer it records, so every accepted answer path records it.
             await this.adminLifecycles?.recordMessageStatus({
@@ -640,7 +718,10 @@ export class WhatsAppWebhookService {
               status: button.intent,
               occurredAt: input.occurredAt,
             });
-            if (options.receivingSender || this.switches().acknowledgment)
+            if (
+              !awaitingDeposit &&
+              (options.receivingSender || this.switches().acknowledgment)
+            )
               await this.queueAcknowledgment(
                 button.verificationId,
                 button.intent,
@@ -769,6 +850,11 @@ export class WhatsAppWebhookService {
         extraUpdates.confirmationSource = 'customer';
       }
 
+      const deposit = await this.depositPlanFor(
+        verificationId,
+        newStatus,
+        existing?.orgId,
+      );
       const rows = await this.verificationsRepo.updateStatus(
         verificationId,
         newStatus,
@@ -777,6 +863,7 @@ export class WhatsAppWebhookService {
         extraUpdates,
         undefined,
         existing?.confirmationCycle ?? LEGACY_CONFIRMATION_CYCLE,
+        ...(deposit ? [deposit] : []),
       );
 
       // A retry finishes what the run before it left: the answer is saved, so
@@ -798,11 +885,19 @@ export class WhatsAppWebhookService {
           }),
         );
         await this.resolveChangeRequest(verificationId, newStatus, message);
-        await this.verificationHub.finalizeVerification(
-          verificationId,
-          newStatus,
-          ...(finishing ? ([{ skipIfSynced: true }] as const) : []),
-        );
+        const awaitingDeposit =
+          newStatus === 'confirmed' &&
+          (await this.queueDepositRequestIfWaiting(
+            verificationId,
+            message,
+            options,
+          ));
+        if (!awaitingDeposit)
+          await this.verificationHub.finalizeVerification(
+            verificationId,
+            newStatus,
+            ...(finishing ? ([{ skipIfSynced: true }] as const) : []),
+          );
         await this.adminLifecycles?.recordMessageStatus({
           verificationId,
           status: newStatus,
@@ -810,7 +905,10 @@ export class WhatsAppWebhookService {
             ? new Date(Number(message.timestamp) * 1000).toISOString()
             : undefined,
         });
-        if (options.receivingSender || this.switches().acknowledgment) {
+        if (
+          !awaitingDeposit &&
+          (options.receivingSender || this.switches().acknowledgment)
+        ) {
           await this.queueAcknowledgment(
             verificationId,
             newStatus,

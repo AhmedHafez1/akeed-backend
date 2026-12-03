@@ -18,6 +18,11 @@ import { isSyntheticOrder } from '../../shared/commerce/synthetic-order';
 import { CommerceOutcomeSyncTracker } from './commerce-outcome-sync-tracker.service';
 import { VerificationChangeRequestsRepository } from '../../infrastructure/database/repositories/verification-change-requests.repository';
 
+import type {
+  DepositCommerceOperation,
+  DepositCommerceResult,
+} from '../../shared/commerce/deposit-commerce-outcome';
+
 const TAGGING_ACTIONS = new Set<CommerceOutcomeAction>([
   'customer_confirmation',
   'customer_cancellation',
@@ -64,6 +69,37 @@ export class CommerceOutcomeRegistryService {
     return (
       this.adaptersByPlatform.get(platformType)?.capabilities.has(action) ??
       false
+    );
+  }
+
+  async depositOutcome(
+    command: Pick<
+      CommerceOutcomeDispatchCommand,
+      'orgId' | 'integrationId' | 'externalOrderId'
+    >,
+    operation: DepositCommerceOperation,
+  ): Promise<DepositCommerceResult> {
+    const order = await this.ordersRepository.findForOutcomeDispatch(command);
+    const connection = order?.integration;
+    if (
+      !order ||
+      order.orgId !== command.orgId ||
+      order.integrationId !== command.integrationId ||
+      order.externalOrderId !== command.externalOrderId ||
+      !connection ||
+      !connection.isActive ||
+      connection.orgId !== command.orgId ||
+      connection.id !== command.integrationId ||
+      isSyntheticOrder(order)
+    )
+      return { outcome: 'rejected' };
+    const adapter = this.adaptersByPlatform.get(connection.platformType);
+    return (
+      adapter?.executeDeposit?.(
+        connection,
+        command.externalOrderId,
+        operation,
+      ) ?? { outcome: 'rejected' }
     );
   }
 

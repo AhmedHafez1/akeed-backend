@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import type { CommerceOutcomeOperationResult } from '../../../shared/commerce/commerce-outcome';
 import { Injectable, Inject } from '@nestjs/common';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
@@ -23,6 +24,8 @@ import type {
 } from '../../../shared/shipping/shipping-notification.types';
 import { DRIZZLE } from '../database.provider';
 import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
+import { openDepositForConfirmInTx } from './verification-deposits.repository';
+import type { DepositPlan } from '../../../shared/deposits/deposit-plan';
 import {
   verifications,
   verificationMessageDispatches,
@@ -45,6 +48,7 @@ import {
   NO_REPLY_CANCELLABLE_REASONS,
   NO_REPLY_CANCELLABLE_STATUSES,
   type NeedsActionReason,
+  type NeedsActionReasonFilter,
   type VerificationListTab,
 } from '../../../shared/verification/verification-needs-action';
 import type { OverviewCounts } from '../../../shared/verification/verification-metrics';
@@ -182,6 +186,13 @@ export function buildVerificationLifecyclePayload(
       payload.canceledAt = eventTs;
       break;
 
+    // The customer confirmed; the order is confirmed only once the deposit
+    // is settled, so `confirmed_at` stays empty until then.
+    case 'awaiting_deposit':
+      payload.deliveredAt = sql`COALESCE(${verifications.deliveredAt}, ${eventTs})`;
+      payload.readAt = sql`COALESCE(${verifications.readAt}, ${eventTs})`;
+      break;
+
     case 'no_reply':
       payload.noReplyAt = eventTs;
       break;
@@ -249,7 +260,10 @@ function strandedCapacityResume(olderThan: string) {
 
 @Injectable()
 export class VerificationsRepository {
-  constructor(@Inject(DRIZZLE) private db: PostgresJsDatabase<typeof schema>) {}
+  constructor(
+    @Inject(DRIZZLE) private db: PostgresJsDatabase<typeof schema>,
+    private readonly depositConfig?: ConfigService,
+  ) {}
 
   /**
    * Ends a store's open verifications when it uninstalls, so nothing sends
@@ -330,7 +344,7 @@ export class VerificationsRepository {
         total: sql<number>`count(*)::int`,
         // Rolled up here so both dashboards read one definition of "still
         // moving" and "needs me", instead of each summing statuses its own way.
-        inProgress: sql<number>`count(CASE WHEN ${verifications.status} IN ('pending', 'sent', 'delivered', 'read') THEN 1 END)::int`,
+        inProgress: sql<number>`count(CASE WHEN ${verifications.status} IN ('pending', 'sent', 'delivered', 'read', 'awaiting_deposit') THEN 1 END)::int`,
         needsAttention: sql<number>`count(CASE WHEN ${verifications.status} IN ('failed', 'expired', 'no_reply', 'no_whatsapp') THEN 1 END)::int`,
         pending: sql<number>`count(CASE WHEN ${verifications.status} = 'pending' THEN 1 END)::int`,
         failed: sql<number>`count(CASE WHEN ${verifications.status} = 'failed' THEN 1 END)::int`,
@@ -540,7 +554,9 @@ export class VerificationsRepository {
       ...(opts?.withActionReason
         ? {
             extras: {
-              actionReason: needsActionReasonSql().as('action_reason'),
+              actionReason: needsActionReasonSql(
+                Boolean(this.depositConfig),
+              ).as('action_reason'),
             },
           }
         : {}),
@@ -603,6 +619,31 @@ export class VerificationsRepository {
   }
 
   /**
+   * How many of the period's verifications wait on the merchant for one
+   * reason. Null when the reason cannot occur (deposits switched off).
+   */
+  async countNeedsActionReason(
+    orgId: string,
+    period: { startAt: string; endAt: string },
+    onlyReason: NeedsActionReasonFilter,
+  ): Promise<number | null> {
+    if (!this.depositConfig) return null;
+    const reason = needsActionReasonSql(true);
+    const [row] = await this.db
+      .select({ value: sql<number>`count(*)::int` })
+      .from(verifications)
+      .where(
+        and(
+          eq(verifications.orgId, orgId),
+          gte(verifications.createdAt, period.startAt),
+          lt(verifications.createdAt, period.endAt),
+          sql`${reason} = ${onlyReason}`,
+        ),
+      );
+    return row?.value ?? 0;
+  }
+
+  /**
    * Row counts for every confirmations tab in one scan.
    *
    * Built from the same conditions as the list (search excluded), so each
@@ -615,7 +656,7 @@ export class VerificationsRepository {
   ): Promise<
     Record<Exclude<VerificationListTab, 'all'>, number> & { all: number }
   > {
-    const reason = needsActionReasonSql();
+    const reason = needsActionReasonSql(Boolean(this.depositConfig));
     const [row] = await this.db
       .select({
         all: sql<number>`count(*)::int`,
@@ -683,7 +724,7 @@ export class VerificationsRepository {
     orgId: string,
     period: { startAt: string; endAt: string },
   ): Promise<OverviewCounts & { needsAction: number }> {
-    const reason = needsActionReasonSql();
+    const reason = needsActionReasonSql(Boolean(this.depositConfig));
     const wasSent = sql`${verifications.lastSentAt} IS NOT NULL`;
     const customerCanceled = sql`${verifications.canceledAt} IS NOT NULL AND (${verifications.cancellationSource} IS NULL OR ${verifications.cancellationSource} = 'customer')`;
     const [row] = await this.db
@@ -734,7 +775,12 @@ export class VerificationsRepository {
     orgId: string,
     period: { startAt: string; endAt: string },
   ): Promise<{ medianSeconds: number | null; replies: number }> {
-    const repliedAt = sql`COALESCE(${verifications.confirmedAt}, ${verifications.canceledAt})`;
+    const depositConfirmedAt = this.depositConfig
+      ? sql`(SELECT max(d.customer_confirmed_at)
+      FROM verification_deposits d WHERE d.verification_id = ${verifications.id}
+        AND d.org_id = ${verifications.orgId} AND d.confirmation_cycle = ${verifications.confirmationCycle})`
+      : sql`NULL`;
+    const repliedAt = sql`COALESCE(${depositConfirmedAt}, ${verifications.confirmedAt}, ${verifications.canceledAt})`;
     const seconds = sql`EXTRACT(EPOCH FROM (${repliedAt} - ${verifications.lastSentAt}))`;
     const [row] = await this.db
       .select({
@@ -752,7 +798,8 @@ export class VerificationsRepository {
           sql`${verifications.lastSentAt} IS NOT NULL`,
           sql`${repliedAt} >= ${verifications.lastSentAt}`,
           sql`(
-            (${verifications.confirmedAt} IS NOT NULL AND ${verifications.confirmationSource} IS DISTINCT FROM 'merchant_manual')
+            (${depositConfirmedAt} IS NOT NULL AND ${verifications.confirmationSource} = 'customer')
+            OR (${verifications.confirmedAt} IS NOT NULL AND ${verifications.confirmationSource} IS DISTINCT FROM 'merchant_manual')
             OR (${verifications.canceledAt} IS NOT NULL AND (${verifications.cancellationSource} IS NULL OR ${verifications.cancellationSource} = 'customer'))
           )`,
           this.excludesTestOrders(),
@@ -950,8 +997,9 @@ export class VerificationsRepository {
     orgId: string,
     period: { startAt: string; endAt: string },
     limit: number,
+    onlyReason?: NeedsActionReasonFilter,
   ): Promise<NeedsActionRow[]> {
-    const reason = needsActionReasonSql();
+    const reason = needsActionReasonSql(Boolean(this.depositConfig));
     return this.db
       .select({
         id: verifications.id,
@@ -992,7 +1040,9 @@ export class VerificationsRepository {
           eq(verifications.orgId, orgId),
           gte(verifications.createdAt, period.startAt),
           lt(verifications.createdAt, period.endAt),
-          sql`${reason} IS NOT NULL`,
+          onlyReason
+            ? sql`${reason} = ${onlyReason}`
+            : sql`${reason} IS NOT NULL`,
         ),
       )
       .orderBy(
@@ -1028,9 +1078,14 @@ export class VerificationsRepository {
       statuses && statuses.length > 0
         ? inArray(verifications.status, statuses)
         : undefined,
-      refinement?.tab ? tabCondition(refinement.tab) : undefined,
+      refinement?.tab
+        ? tabCondition(refinement.tab, Boolean(this.depositConfig))
+        : undefined,
       refinement?.searchDigits
         ? orderSearchCondition(orgId, refinement.searchDigits)
+        : undefined,
+      refinement?.reason
+        ? sql`${needsActionReasonSql(Boolean(this.depositConfig))} = ${refinement.reason}`
         : undefined,
     ].filter(Boolean);
   }
@@ -1054,12 +1109,27 @@ export class VerificationsRepository {
     extraUpdates?: Record<string, unknown>,
     failureInfo?: { code?: number | string; title?: string },
     expectedConfirmationCycle?: number,
+    /**
+     * A customer's Confirm on an order that asks for a deposit: the order
+     * moves to `awaiting_deposit` and the deposit record is opened in the
+     * same transaction. Used only when it was computed for the expected cycle.
+     */
+    deposit?: DepositPlan,
   ) {
     const now = new Date().toISOString();
     const eventTs = toIsoTimestamp(eventTimestamp);
+    const depositPlan =
+      deposit &&
+      status === 'confirmed' &&
+      extraUpdates?.confirmationSource === 'customer' &&
+      expectedConfirmationCycle !== undefined &&
+      deposit.confirmationCycle === expectedConfirmationCycle &&
+      deposit.verificationId === id
+        ? deposit
+        : undefined;
 
     const setPayload = buildVerificationLifecyclePayload(
-      status,
+      depositPlan ? 'awaiting_deposit' : status,
       eventTs,
       now,
       failureInfo,
@@ -1102,7 +1172,11 @@ export class VerificationsRepository {
           isCustomerReply,
           expectedConfirmationCycle,
         );
-        if (rows.length > 0)
+        // A deposit order is not confirmed yet: no outcome event until the
+        // deposit flow confirms it.
+        if (rows.length > 0 && depositPlan)
+          await openDepositForConfirmInTx(tx, depositPlan, eventTs);
+        else if (rows.length > 0)
           await insertOrderOutcomeWebhookEvent(tx, {
             verificationId: id,
             intent: status,
@@ -1259,7 +1333,7 @@ export class VerificationsRepository {
     orgId: string,
   ): Promise<NeedsActionReason | null> {
     const [row] = await this.db
-      .select({ reason: needsActionReasonSql() })
+      .select({ reason: needsActionReasonSql(Boolean(this.depositConfig)) })
       .from(verifications)
       .where(
         and(
@@ -1309,7 +1383,9 @@ export class VerificationsRepository {
           eq(verifications.id, verificationId),
           eq(verifications.orgId, orgId),
           inArray(verifications.status, [...NO_REPLY_CANCELLABLE_STATUSES]),
-          inArray(needsActionReasonSql(), [...NO_REPLY_CANCELLABLE_REASONS]),
+          inArray(needsActionReasonSql(Boolean(this.depositConfig)), [
+            ...NO_REPLY_CANCELLABLE_REASONS,
+          ]),
         ),
       )
       .returning();
@@ -1717,6 +1793,8 @@ export interface VerificationListRefinement {
   searchDigits?: string;
   /** Adds each row's `actionReason`. */
   withActionReason?: boolean;
+  /** Only rows waiting on the merchant for this reason. */
+  reason?: NeedsActionReasonFilter;
 }
 
 /** How one phone's real orders with an org ended. */
@@ -1791,10 +1869,10 @@ function openChangeRequestSql() {
   )`;
 }
 
-function tabCondition(tab: VerificationListTab) {
+function tabCondition(tab: VerificationListTab, includeDeposits: boolean) {
   switch (tab) {
     case 'needs_action':
-      return sql`${needsActionReasonSql()} IS NOT NULL`;
+      return sql`${needsActionReasonSql(includeDeposits)} IS NOT NULL`;
     case 'change_requested':
       return openChangeRequestSql();
     case 'confirmed':

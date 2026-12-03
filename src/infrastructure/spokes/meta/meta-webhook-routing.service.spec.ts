@@ -16,7 +16,7 @@ const conn = {
   displayPhoneNumber: '+20 100 000 0000',
   signupGeneration: 1,
 };
-function setup() {
+function setup(depositsEnabled = false) {
   const connections = {
     findLiveByPhoneNumberId: jest.fn().mockResolvedValue(conn),
     findLiveByWabaId: jest.fn().mockResolvedValue(conn),
@@ -41,10 +41,12 @@ function setup() {
   };
   const config = new ConfigService({
     WA_PHONE_NUMBER_ID: 'system-phone',
+    depositRequests: { enabled: depositsEnabled },
     [WHATSAPP_TEMPLATE_CONFIG]: parseWhatsappTemplateConfig({
       WA_BUSINESS_ACCOUNT_ID: '999',
     }),
   });
+  const receipts = { admit: jest.fn().mockResolvedValue('matched') };
   const router = new MetaWebhookRoutingService(
     config,
     connections as never,
@@ -52,8 +54,17 @@ function setup() {
     messages as never,
     templates as never,
     lifecycle as never,
+    receipts as never,
   );
-  return { connections, customers, messages, templates, lifecycle, router };
+  return {
+    connections,
+    customers,
+    messages,
+    templates,
+    lifecycle,
+    router,
+    receipts,
+  };
 }
 function payload(
   field: string | undefined = 'messages',
@@ -88,6 +99,59 @@ const message = {
 describe('signed Meta webhook routing', () => {
   beforeEach(() => jest.spyOn(Logger.prototype, 'warn').mockImplementation());
   afterEach(() => jest.restoreAllMocks());
+
+  it.each(['image', 'document'])(
+    'admits receipt %s through the signed envelope and keeps its media out of routing payloads',
+    async (type) => {
+      const s = setup(true);
+      const from = '201000000001';
+      const input = payload('messages', {
+        messages: [
+          {
+            id: 'test-receipt-1',
+            type,
+            from,
+            timestamp: String(Math.floor(Date.now() / 1000)),
+            context: { id: 'test-deposit-request' },
+            [type]: {
+              id: '4525123262345',
+              mime_type: 'image/png',
+              file_size: 321,
+              caption: 'synthetic-caption',
+            },
+          },
+        ],
+      });
+      const inline = await s.router.prepare(input);
+      const transaction = {} as never;
+      const durable = await s.router.prepare(
+        input,
+        s.customers as never,
+        transaction,
+      );
+      await s.router.process(durable, { isRetry: true });
+      expect(s.receipts.admit).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          orgId: 'org-a',
+          phoneNumberId: '200',
+          connectionId: 'connection-a',
+          signupGeneration: 1,
+        }),
+        expect.objectContaining({
+          mediaId: '4525123262345',
+          from,
+          size: 321,
+          quotedMessageId: 'test-deposit-request',
+        }),
+        transaction,
+      );
+      for (const prepared of [inline, durable]) {
+        expect(prepared.toString()).not.toContain(from);
+        expect(prepared.toString()).not.toContain('4525123262345');
+        expect(prepared.toString()).not.toContain('synthetic-caption');
+      }
+    },
+  );
 
   it('routes merchant messages with a trusted org and persisted association', async () => {
     const s = setup();

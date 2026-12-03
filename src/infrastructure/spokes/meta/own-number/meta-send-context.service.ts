@@ -6,6 +6,7 @@ import { WhatsappConnectionsRepository } from '../../../database/repositories/wh
 import { WhatsappConnectionTemplatesRepository } from '../../../database/repositories/whatsapp-connection-templates.repository';
 import { readWhatsappOwnNumberConfig } from '../../../../shared/config/whatsapp-own-number.config';
 import { readMetaGraphConfig } from '../../../../shared/config/meta-graph.config';
+import { readDepositRequestsConfig } from '../../../../shared/config/deposit-requests.config';
 import {
   LocalMessageRefusal,
   type MessagingPort,
@@ -79,7 +80,29 @@ export class MetaSendContextService {
           'acknowledgment',
           'change_acknowledgment',
           'shipping_acknowledgment',
+          'deposit_request',
+          'deposit_reply',
         ].includes(dispatch.kind)
+      )
+        return refuse();
+      if (
+        dispatch.kind === 'deposit_request' &&
+        (!readDepositRequestsConfig(this.config).enabled ||
+          !(await this.serviceMessages?.isClaimedDepositRequestDispatch({
+            orgId: params.dispatchContext.orgId,
+            dispatchId: params.dispatchContext.dispatchId,
+            verificationId: params.verificationId,
+          })))
+      )
+        return refuse();
+      if (
+        dispatch.kind === 'deposit_reply' &&
+        (!readDepositRequestsConfig(this.config).enabled ||
+          !(await this.serviceMessages?.isClaimedDepositReplyDispatch({
+            orgId: params.dispatchContext.orgId,
+            dispatchId: params.dispatchContext.dispatchId,
+            verificationId: params.verificationId,
+          })))
       )
         return refuse();
       if (

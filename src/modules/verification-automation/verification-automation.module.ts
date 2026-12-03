@@ -1,3 +1,4 @@
+import { DepositsModule } from '../deposits/deposits.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
@@ -19,6 +20,7 @@ import { AutoCancellationModule } from '../auto-cancellation/auto-cancellation.m
     VerificationAutomationQueueModule,
     VerificationRepliesModule,
     AutoCancellationModule,
+    DepositsModule,
   ],
   providers: [VerificationAutomationProcessor],
 })

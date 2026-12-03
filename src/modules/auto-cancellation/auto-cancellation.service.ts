@@ -432,6 +432,7 @@ export class AutoCancellationService {
         if (
           verification.status === 'no_reply' ||
           verification.status === 'confirmed' ||
+          verification.status === 'awaiting_deposit' ||
           verification.status === 'canceled'
         )
           return 'not_allowed' as const;

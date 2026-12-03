@@ -116,7 +116,7 @@ npm run db:push
 
 - Configure the following variables for Shopify OAuth:
   - `SHOPIFY_API_KEY` and `SHOPIFY_API_SECRET`
-  - `SHOPIFY_SCOPES` (e.g., `read_orders,write_orders`)
+  - `SHOPIFY_SCOPES` (e.g., `read_orders,write_orders`). The COD deposit order-edit path also needs `write_order_edits` and Shopify permission to apply discounts. The merchant handoff path uses the order metafield through `write_orders`.
   - `SHOPIFY_API_VERSION` (e.g., `2026-01`)
   - `API_URL` (base URL used for OAuth callback and webhook addresses)
   - `SHOPIFY_REDIRECT_URI` (usually `${API_URL}/api/auth/shopify/callback`)
@@ -528,6 +528,24 @@ A store's settings are `shipping_notifications_enabled` (off by default),
 `shipping_fulfillment_trigger_enabled` (on by default) and `shipping_tags`
 (empty by default, at most 10 tags of 1-40 characters, none starting with
 `Akeed:`). Tags that differ only in case or spacing are saved once.
+
+### COD deposit requests
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DEPOSIT_REQUESTS_ENABLED` | `false` | `true` lets eligible stores ask customers for a deposit after they confirm a cash-on-delivery order. Each store still switches it on. Only Shopify stores whose country is Egypt can use it; the country is resolved as for the Basic allowance (allowance country, then the merchant's WhatsApp number, then the shop country). Outside that, and while the switch is `false`, `GET /api/settings` omits `deposit`, `PATCH /api/settings` refuses it with `SETTINGS_DEPOSIT_UNAVAILABLE`, and no order is asked for a deposit. Any value other than `true`, `false` or empty stops the boot. |
+
+A store's deposit settings live in `integration_deposit_settings`: off by
+default, a fixed amount or a percentage of the order total (rounded up to a
+whole currency unit), an optional minimum order total, the account holder
+name and an InstaPay link (`https://ipn.eg/...`) and/or a wallet number.
+When a customer confirms a qualifying order, the order moves to
+`awaiting_deposit` and the deposit request replaces the thank-you message,
+billed as one message.
+
+Turning the switch back to `false` stops new requests, receipt intake, deposit replies, automatic cancellation of unpaid deposits and order-change tracking. Orders already waiting keep their records, stay in Needs action, and can still be accepted, waived, handed off or cancelled. A store's own switch stops only its new requests. Operations, the Shopify tags and the `akeed.cod_deposit` order field are in the [COD deposit support runbook](COD_DEPOSIT_SUPPORT_RUNBOOK.md).
+
+Before enabling receipts, provision the `deposit-receipts` Supabase Storage bucket as private in the target environment. It needs no anonymous or authenticated client policy. The backend uses the configured Supabase service-role key to upload and delete opaque receipt objects and issue 60-second download URLs after checking the merchant's organization. Use a 5 MB file size limit and allow `image/jpeg`, `image/png`, `image/webp`, and `application/pdf`. The app checks bucket privacy before accessing it.
 
 ### Merchant own WhatsApp number
 

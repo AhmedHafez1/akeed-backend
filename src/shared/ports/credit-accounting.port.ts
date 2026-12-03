@@ -44,6 +44,11 @@ export interface BillableIdentity {
   integrationId: string;
   verificationId: string;
   dispatchId: string;
-  kind: 'initial' | 'follow_up' | 'acknowledgment';
+  kind:
+    | 'initial'
+    | 'follow_up'
+    | 'acknowledgment'
+    | 'deposit_request'
+    | 'deposit_reply';
   generation: number;
 }

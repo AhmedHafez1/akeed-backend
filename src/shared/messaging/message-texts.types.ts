@@ -19,7 +19,15 @@ export type MessageTextPurpose =
   | 'fallback_customer_name'
   | 'fallback_store_name'
   /** The thank-you after a tap on the Shipped message. */
-  | 'ack_shipping';
+  | 'ack_shipping'
+  /** The deposit request sent in place of the thank-you. */
+  | 'deposit_request'
+  | DepositReplyPurpose;
+
+export type DepositReplyPurpose =
+  | 'deposit_receipt_ack'
+  | 'deposit_confirmed'
+  | 'deposit_receipt_rejected';
 
 export const MESSAGE_TEXT_PURPOSES = [
   'ack_confirmed',
@@ -28,6 +36,10 @@ export const MESSAGE_TEXT_PURPOSES = [
   'fallback_customer_name',
   'fallback_store_name',
   'ack_shipping',
+  'deposit_request',
+  'deposit_receipt_ack',
+  'deposit_confirmed',
+  'deposit_receipt_rejected',
 ] as const satisfies readonly MessageTextPurpose[];
 
 /** The style every language has; a dialect style overrides it. */
@@ -54,7 +66,9 @@ export interface MessageText {
 export type ServiceMessageKind =
   | 'acknowledgment'
   | 'nudge'
-  | 'shipping_acknowledgment';
+  | 'shipping_acknowledgment'
+  | 'deposit_request'
+  | 'deposit_reply';
 
 export type ServiceMessageState = 'claimed' | 'sent' | 'skipped' | 'failed';
 

@@ -32,9 +32,9 @@ export class VerificationServiceMessagesRepository {
   ) {}
 
   /**
-   * Claims the one message of this kind a verification may ever get. NULL
-   * when it was claimed before: a replayed webhook or a second job sends
-   * nothing.
+   * Claims the one message of this kind a verification may ever get (a
+   * deposit request: one per confirmation cycle). NULL when it was claimed
+   * before: a replayed webhook or a second job sends nothing.
    */
   async claim(params: {
     orgId: string;
@@ -42,6 +42,9 @@ export class VerificationServiceMessagesRepository {
     kind: ServiceMessageKind;
     repliedAt: string;
     sender?: MerchantReplySender;
+    /** Only a deposit request names its cycle; every other kind is cycle 1. */
+    confirmationCycle?: number;
+    eventKey?: string;
   }): Promise<{ id: string } | null> {
     const [claimed] = await this.db
       .insert(verificationServiceMessages)
@@ -49,10 +52,14 @@ export class VerificationServiceMessagesRepository {
         orgId: params.orgId,
         verificationId: params.verificationId,
         kind: params.kind,
+        confirmationCycle: params.confirmationCycle ?? 1,
+        eventKey: params.eventKey,
         repliedAt: params.repliedAt,
         senderKind: params.sender ? 'merchant_own' : 'akeed_system',
         senderReason: params.sender
-          ? 'own_number_thank_you'
+          ? params.kind === 'deposit_request' || params.kind === 'deposit_reply'
+            ? 'own_number_service_message'
+            : 'own_number_thank_you'
           : 'service_message',
         senderPhoneNumberId:
           params.sender?.phoneNumberId ??
@@ -63,10 +70,129 @@ export class VerificationServiceMessagesRepository {
         target: [
           verificationServiceMessages.verificationId,
           verificationServiceMessages.kind,
+          verificationServiceMessages.confirmationCycle,
+          verificationServiceMessages.eventKey,
         ],
       })
       .returning({ id: verificationServiceMessages.id });
     return claimed ?? null;
+  }
+
+  /** The row a claim of this kind and cycle wrote, for a replayed job. */
+  async findClaimed(params: {
+    orgId: string;
+    verificationId: string;
+    kind: ServiceMessageKind;
+    confirmationCycle: number;
+  }) {
+    const [row] = await this.db
+      .select({
+        id: verificationServiceMessages.id,
+        state: verificationServiceMessages.state,
+        skipReason: verificationServiceMessages.skipReason,
+        dispatchId: verificationServiceMessages.dispatchId,
+        sentAt: verificationServiceMessages.sentAt,
+        createdAt: verificationServiceMessages.createdAt,
+      })
+      .from(verificationServiceMessages)
+      .where(
+        and(
+          eq(verificationServiceMessages.orgId, params.orgId),
+          eq(verificationServiceMessages.verificationId, params.verificationId),
+          eq(verificationServiceMessages.kind, params.kind),
+          eq(
+            verificationServiceMessages.confirmationCycle,
+            params.confirmationCycle,
+          ),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * Recheck before provider I/O that a deposit request is still owed: its
+   * message is claimed and linked to this dispatch, and the order still waits
+   * for the deposit of that cycle.
+   */
+  async isClaimedDepositRequestDispatch(params: {
+    orgId: string;
+    dispatchId: string;
+    verificationId: string;
+  }): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: verificationServiceMessages.id })
+      .from(verificationServiceMessages)
+      .innerJoin(
+        verifications,
+        and(
+          eq(verifications.id, verificationServiceMessages.verificationId),
+          eq(verifications.orgId, params.orgId),
+          eq(
+            verifications.confirmationCycle,
+            verificationServiceMessages.confirmationCycle,
+          ),
+        ),
+      )
+      .where(
+        and(
+          eq(verificationServiceMessages.orgId, params.orgId),
+          eq(verificationServiceMessages.verificationId, params.verificationId),
+          eq(verificationServiceMessages.dispatchId, params.dispatchId),
+          eq(verificationServiceMessages.kind, 'deposit_request'),
+          eq(verificationServiceMessages.state, 'claimed'),
+          eq(verifications.status, 'awaiting_deposit'),
+          sql`EXISTS (SELECT 1 FROM verification_deposits d
+            WHERE d.verification_id = ${params.verificationId} AND d.org_id = ${params.orgId}
+              AND d.confirmation_cycle = ${verificationServiceMessages.confirmationCycle} AND d.state = 'pending')`,
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
+  }
+
+  async findDepositReply(
+    orgId: string,
+    verificationId: string,
+    eventKey: string,
+  ) {
+    const [row] = await this.db
+      .select({
+        state: verificationServiceMessages.state,
+        skipReason: verificationServiceMessages.skipReason,
+        createdAt: verificationServiceMessages.createdAt,
+      })
+      .from(verificationServiceMessages)
+      .where(
+        and(
+          eq(verificationServiceMessages.orgId, orgId),
+          eq(verificationServiceMessages.verificationId, verificationId),
+          eq(verificationServiceMessages.kind, 'deposit_reply'),
+          eq(verificationServiceMessages.eventKey, eventKey),
+        ),
+      );
+    return row;
+  }
+
+  async isClaimedDepositReplyDispatch(params: {
+    orgId: string;
+    verificationId: string;
+    dispatchId: string;
+  }) {
+    const [row] = await this.db
+      .select({ id: verificationServiceMessages.id })
+      .from(verificationServiceMessages)
+      .where(
+        and(
+          eq(verificationServiceMessages.orgId, params.orgId),
+          eq(verificationServiceMessages.verificationId, params.verificationId),
+          eq(verificationServiceMessages.dispatchId, params.dispatchId),
+          eq(verificationServiceMessages.kind, 'deposit_reply'),
+          eq(verificationServiceMessages.state, 'claimed'),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
   }
 
   async isClaimedMerchantAcknowledgment(params: {

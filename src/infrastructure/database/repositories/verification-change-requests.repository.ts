@@ -47,6 +47,8 @@ import { isTerminalStatus } from '../../../shared/verification/verification-life
 import { customerRecipientHash } from '../../../shared/messaging/change-request-messaging';
 import { buildVerificationLifecyclePayload } from './verifications.repository';
 import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
+import { openDepositForConfirmInTx } from './verification-deposits.repository';
+import type { DepositPlan } from '../../../shared/deposits/deposit-plan';
 
 export type Transaction = Parameters<
   Parameters<DrizzleDB['transaction']>[0]
@@ -643,6 +645,12 @@ export class VerificationChangeRequestsRepository {
   async applyCustomerAnswer(
     input: Omit<OpenChangeRequestInput, 'shipping'> & {
       intent: CustomerReplyIntent;
+      /**
+       * A Confirm on an order that asks for a deposit: the order moves to
+       * `awaiting_deposit` and the deposit is opened under the same lock.
+       * Used only when computed for the order's current cycle.
+       */
+      deposit?: DepositPlan;
     },
   ): Promise<{
     outcome: 'applied' | 'already_applied' | 'rejected';
@@ -714,7 +722,9 @@ export class VerificationChangeRequestsRepository {
         return { outcome: 'rejected', reason: 'recipient_mismatch' };
       if (
         verification.customerActionEventId === input.eventId &&
-        verification.status === input.intent
+        (verification.status === input.intent ||
+          (input.intent === 'confirmed' &&
+            verification.status === 'awaiting_deposit'))
       )
         return { outcome: 'already_applied', orgId: verification.orgId };
       if (this.olderChoice(verification, input))
@@ -760,28 +770,47 @@ export class VerificationChangeRequestsRepository {
           detail: { reason: 'customer_replied', intent: input.intent },
         });
       }
+      const deposit =
+        input.intent === 'confirmed' &&
+        input.deposit?.verificationId === verification.id &&
+        input.deposit.orgId === verification.orgId &&
+        input.deposit.confirmationCycle === verification.confirmationCycle
+          ? input.deposit
+          : undefined;
       await tx
         .update(verifications)
         .set({
-          status: input.intent,
           ...buildVerificationLifecyclePayload(
-            input.intent,
+            deposit ? 'awaiting_deposit' : input.intent,
             input.occurredAt,
             new Date().toISOString(),
           ),
-          ...(input.intent === 'confirmed'
-            ? { confirmedAt: input.occurredAt, confirmationSource: 'customer' }
-            : { canceledAt: input.occurredAt, cancellationSource: 'customer' }),
+          ...(deposit
+            ? { confirmationSource: 'customer' }
+            : input.intent === 'confirmed'
+              ? {
+                  confirmedAt: input.occurredAt,
+                  confirmationSource: 'customer',
+                }
+              : {
+                  canceledAt: input.occurredAt,
+                  cancellationSource: 'customer',
+                }),
           customerActionAt: input.occurredAt,
           customerActionEventId: input.eventId,
           updatedAt: new Date().toISOString(),
         })
         .where(eq(verifications.id, verification.id));
-      // Commits or rolls back with the answer; a no-op without an endpoint.
-      await insertOrderOutcomeWebhookEvent(tx, {
-        verificationId: verification.id,
-        intent: input.intent,
-      });
+      // A deposit order is not confirmed yet: its outcome event waits for the
+      // deposit flow. Otherwise the event commits or rolls back with the
+      // answer; a no-op without an endpoint.
+      if (deposit)
+        await openDepositForConfirmInTx(tx, deposit, input.occurredAt);
+      else
+        await insertOrderOutcomeWebhookEvent(tx, {
+          verificationId: verification.id,
+          intent: input.intent,
+        });
       const request = await lockOpenRequest(tx, verification.id);
       if (
         request &&

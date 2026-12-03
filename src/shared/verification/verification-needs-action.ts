@@ -8,6 +8,12 @@
  * same vocabulary.
  */
 export const NEEDS_ACTION_REASONS = [
+  'deposit_refund_check',
+  'deposit_discount_failed',
+  'deposit_cod_handoff_required',
+  'deposit_receipt_review',
+  'deposit_overdue',
+  'deposit_request_failed',
   'change_requested',
   // After the Shipped message: the customer asked to reschedule or to change
   // the address.
@@ -26,6 +32,15 @@ export const NEEDS_ACTION_REASONS = [
 ] as const;
 
 export type NeedsActionReason = (typeof NEEDS_ACTION_REASONS)[number];
+
+/**
+ * Reasons the merchant can filter Needs action by. Narrow on purpose: each one
+ * is a server-side filter applied before paging and the overview limit.
+ */
+export const NEEDS_ACTION_REASON_FILTERS = ['deposit_receipt_review'] as const;
+
+export type NeedsActionReasonFilter =
+  (typeof NEEDS_ACTION_REASON_FILTERS)[number];
 
 /**
  * Reasons the merchant may cancel for: the customer never answered, or their

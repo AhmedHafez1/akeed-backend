@@ -141,6 +141,10 @@ export interface ManualConfirmationResponse {
   alreadyConfirmed?: boolean;
 }
 
+function depositSummary(row: DepositListRecord | undefined) {
+  return row ? { deposit: depositView(row, true, row.receiptState) } : {};
+}
+
 const DEFAULT_FOLLOW_UP_DELAY_MINUTES = 120;
 const MS_PER_HOUR = 3_600_000;
 
@@ -157,6 +161,7 @@ function readConfirmationSource(
 }
 
 const ALLOWED_STATUSES: VerificationStatus[] = [
+  'awaiting_deposit',
   'pending',
   'sent',
   'delivered',
@@ -320,6 +325,12 @@ type DashboardReadTimings = Partial<
   Record<'sourcesMs' | 'pageMs' | 'enrichMs', number>
 >;
 
+import {
+  DepositWorkflowRepository,
+  type DepositListRecord,
+} from '../../infrastructure/database/repositories/deposit-workflow.repository';
+import { depositView } from '../deposits/deposit-workflow.service';
+
 @Injectable()
 export class VerificationsService {
   private readonly logger = new Logger(VerificationsService.name);
@@ -343,6 +354,7 @@ export class VerificationsService {
     private readonly shipping?: ShippingNotificationsService,
     @Optional()
     private readonly config?: ConfigService,
+    @Optional() private readonly deposits?: DepositWorkflowRepository,
   ) {}
 
   async listByOrg(
@@ -420,10 +432,14 @@ export class VerificationsService {
     // A held order has no verification, so it belongs to no outcome tab, and
     // it has not been messaged, so a search for "who did we message" skips it.
     const wantsHeld =
-      (!statuses || statuses.includes(HELD_STATUS)) && !tab && !searchDigits;
+      (!statuses || statuses.includes(HELD_STATUS)) &&
+      !tab &&
+      !searchDigits &&
+      !query.reason;
     const importBatchId = query.importBatchId;
-    const refinement = { tab, searchDigits, withActionReason: true };
-    const reuseTabCount = !statuses && !searchDigits;
+    const reason = query.reason;
+    const refinement = { tab, searchDigits, reason, withActionReason: true };
+    const reuseTabCount = !statuses && !searchDigits && !reason;
 
     const pageStartedAt = Date.now();
     const [
@@ -489,15 +505,22 @@ export class VerificationsService {
       .filter((item) => !isHeldRow(item))
       .map((item) => item.id);
     const enrichStartedAt = Date.now();
-    const [syncRows, historyOf, autoCancelRows, changeRequestOf, shippingOf] =
-      await Promise.all([
-        this.outcomeSyncs?.findByCorrelationIds(orgId, verificationIds) ?? [],
-        this.loadCustomerHistory(orgId, items),
-        this.autoCancellations?.findByVerificationIds(orgId, verificationIds) ??
-          [],
-        this.loadChangeRequests(orgId, verificationIds),
-        this.loadShipping(orgId, verificationIds),
-      ]);
+    const [
+      syncRows,
+      historyOf,
+      autoCancelRows,
+      changeRequestOf,
+      shippingOf,
+      deposits,
+    ] = await Promise.all([
+      this.outcomeSyncs?.findByCorrelationIds(orgId, verificationIds) ?? [],
+      this.loadCustomerHistory(orgId, items),
+      this.autoCancellations?.findByVerificationIds(orgId, verificationIds) ??
+        [],
+      this.loadChangeRequests(orgId, verificationIds),
+      this.loadShipping(orgId, verificationIds),
+      this.deposits?.forList(orgId, verificationIds),
+    ]);
     timings.enrichMs = Date.now() - enrichStartedAt;
     const autoCancelOf = (verificationId: string) =>
       autoCancelRows.find((row) => row.verificationId === verificationId);
@@ -528,6 +551,7 @@ export class VerificationsService {
             changeRequestOf(verification.id),
           ),
           id: verification.id,
+          ...depositSummary(deposits?.get(verification.id)),
           status: verification.status as VerificationStatus,
           reason: readVerificationReason(verification.metadata),
           order_id: verification.orderId,
@@ -685,7 +709,9 @@ export class VerificationsService {
       canceledValue,
       replyTiming,
       topRows,
+      receiptsToReview,
       budget,
+      depositCounts,
     ] = await Promise.all([
       this.verificationsRepo.getOverviewCounts(orgId, period),
       this.verificationsRepo.getConfirmedValueByCurrency(orgId, period),
@@ -695,27 +721,42 @@ export class VerificationsService {
         orgId,
         period,
         NEEDS_ACTION_TOP_LIMIT,
+        query.reason,
+      ),
+      this.verificationsRepo.countNeedsActionReason(
+        orgId,
+        period,
+        'deposit_receipt_review',
       ),
       source ? this.readCapacityBudget(orgId, source, new Date(now)) : null,
+      this.deposits?.counts(orgId, period.startAt, period.endAt),
     ]);
     const entitlement = budget?.entitlement;
     timings.pageMs = Date.now() - pageStartedAt;
     const enrichStartedAt = Date.now();
-    const [historyOf, changeRequestOf, shippingOf] = await Promise.all([
-      this.loadCustomerHistory(orgId, topRows),
-      this.loadChangeRequests(
-        orgId,
-        topRows.map((row) => row.id),
-      ),
-      this.loadShipping(
-        orgId,
-        topRows.map((row) => row.id),
-      ),
-    ]);
+    const [historyOf, changeRequestOf, shippingOf, deposits] =
+      await Promise.all([
+        this.loadCustomerHistory(orgId, topRows),
+        this.loadChangeRequests(
+          orgId,
+          topRows.map((row) => row.id),
+        ),
+        this.loadShipping(
+          orgId,
+          topRows.map((row) => row.id),
+        ),
+        this.deposits?.forList(
+          orgId,
+          topRows.map((row) => row.id),
+        ),
+      ]);
     timings.enrichMs = Date.now() - enrichStartedAt;
 
     return {
       date_range: dateRange,
+      ...(depositCounts && Object.values(depositCounts).some(Boolean)
+        ? { deposits: depositCounts }
+        : {}),
       reporting_timezone: reportingTimezone,
       source: this.resolveDashboardSourceState(integrations),
       settings: this.resolveSettingsSummary(source),
@@ -751,6 +792,10 @@ export class VerificationsService {
       },
       needs_action: {
         count: counts.needsAction,
+        ...(receiptsToReview === null
+          ? {}
+          : { receipts_to_review: receiptsToReview }),
+        ...(query.reason ? { reason: query.reason } : {}),
         items: topRows.map((row) => ({
           ...this.toNeedsActionItem(
             row,
@@ -761,6 +806,7 @@ export class VerificationsService {
             changeRequestOf(row.id),
           ),
           shipping: shippingOf(row.id),
+          ...depositSummary(deposits?.get(row.id)),
           customer_history: historyOf(row),
         })),
       },

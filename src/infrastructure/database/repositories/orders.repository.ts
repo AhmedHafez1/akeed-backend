@@ -638,6 +638,19 @@ export class OrdersRepository {
         };
       }
 
+      if (orderIds.length) {
+        await tx.execute(sql`UPDATE verification_deposit_receipts r
+          SET state = 'redacted', media_id = NULL, provider_message_id = NULL,
+              declared_mime = NULL, declared_size = NULL, ack_pending = false
+          FROM verification_deposits d
+          WHERE d.id = r.deposit_id AND d.org_id = r.org_id
+            AND d.org_id = ${orgId} AND d.integration_id = ${integrationId}
+            AND d.order_id IN (${sql.join(
+              orderIds.map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )})
+            AND r.state <> 'redacted'`);
+      }
       const now = new Date().toISOString();
       const phones = [
         ...new Set(

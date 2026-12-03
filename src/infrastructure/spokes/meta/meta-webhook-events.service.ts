@@ -117,6 +117,7 @@ export class MetaWebhookEventsService {
                 await this.routing!.prepare(
                   Buffer.from(payload),
                   new CustomerMessagesRepository(db),
+                  db,
                 )
               ).toString('utf8'),
           )

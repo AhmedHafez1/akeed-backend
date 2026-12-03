@@ -355,6 +355,50 @@ export class VerificationAutomationProducer implements OnApplicationBootstrap {
     );
   }
 
+  /**
+   * The deposit request after a customer's Confirm: due now, attempted once.
+   * The job id names the confirmation cycle, so a replayed webhook or the
+   * recovery sweep adds nothing while the job exists, and the claimed
+   * service message keeps it to one message even after the job is gone.
+   */
+  async enqueueDepositRequest(params: {
+    verificationId: string;
+    orgId: string;
+    confirmationCycle: number;
+    repliedAt: string;
+    receivingSender?: ReplyFollowUpParams['receivingSender'];
+  }): Promise<void> {
+    const jobId = `verification-${params.verificationId}-deposit-request-${params.confirmationCycle}`;
+    const payload: VerificationAutomationJobPayload = {
+      verificationId: params.verificationId,
+      orgId: params.orgId,
+      scheduledAt: new Date().toISOString(),
+      confirmationCycle: params.confirmationCycle,
+      reply: {
+        repliedAt: params.repliedAt,
+        intent: 'confirmed',
+        ...(params.receivingSender
+          ? { receivingSender: params.receivingSender }
+          : {}),
+      },
+    };
+    await this.queue.add(
+      VerificationAutomationJobType.DEPOSIT_REQUEST,
+      payload,
+      { ...DEFAULT_QUEUE_JOB_OPTIONS, jobId, attempts: 1 },
+    );
+    this.logger.log(
+      buildBackendLog('VerificationAutomationProducer', {
+        action: 'enqueue',
+        outcome: 'success',
+        jobType: VerificationAutomationJobType.DEPOSIT_REQUEST,
+        verificationId: params.verificationId,
+        delayMs: 0,
+        jobId,
+      }),
+    );
+  }
+
   async enqueueUnresolvedReplyNudge(
     params: ReplyFollowUpParams,
   ): Promise<void> {

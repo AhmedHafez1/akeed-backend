@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { buildBackendLog } from '../../../../shared/logging/backend-log.util';
 import { shopifyError } from '../shopify.errors';
 import { WebhookQueueProducer } from '../../../../modules/webhook-queue/webhook-queue.producer';
@@ -9,6 +9,8 @@ import {
 } from '../dto/shopify-webhooks.dto';
 import { ConfigService } from '@nestjs/config';
 import { readShippingNotificationsConfig } from '../../../../shared/config/shipping-notifications.config';
+import { DepositWorkflowRepository } from '../../../database/repositories/deposit-workflow.repository';
+import { readDepositRequestsConfig } from '../../../../shared/config/deposit-requests.config';
 import { projectShopifyOrderUpdate } from './shopify-shipping-event.mapper';
 
 interface WebhookAck {
@@ -33,6 +35,7 @@ export class ShopifyOrderWebhookService {
   constructor(
     private readonly queueProducer: WebhookQueueProducer,
     private readonly config: ConfigService,
+    @Optional() private readonly deposits?: DepositWorkflowRepository,
   ) {}
 
   async handleOrderCreate(
@@ -127,7 +130,12 @@ export class ShopifyOrderWebhookService {
       );
     }
 
-    if (!readShippingNotificationsConfig(this.config).enabled) {
+    const depositsEnabled =
+      readDepositRequestsConfig(this.config).enabled && this.deposits;
+    if (
+      !readShippingNotificationsConfig(this.config).enabled &&
+      !depositsEnabled
+    ) {
       return { received: true };
     }
     if (payload.test === true) return { received: true };
@@ -144,10 +152,17 @@ export class ShopifyOrderWebhookService {
       rawPayload: projectShopifyOrderUpdate(
         payload as unknown as Record<string, unknown>,
       ),
-      admit: (integration) =>
-        integration.shippingNotificationsEnabled === true
-          ? null
-          : 'shipping_feature_off',
+      admit: (integration) => {
+        const shippingEnabled =
+          integration.shippingNotificationsEnabled === true;
+        if (!depositsEnabled)
+          return shippingEnabled ? null : 'shipping_feature_off';
+        return depositsEnabled
+          .markOrderChanged(integration.orgId, integration.id, externalOrderId)
+          .then((tracked) =>
+            shippingEnabled || tracked ? null : 'shipping_feature_off',
+          );
+      },
     });
 
     return result.duplicate

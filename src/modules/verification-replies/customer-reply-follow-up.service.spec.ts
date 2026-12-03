@@ -32,6 +32,7 @@ function setup(
     texts?: Record<string, string>;
     connection?: Record<string, unknown> | null;
     ownNumberSending?: boolean;
+    depositSwitch?: boolean;
   } = {},
 ) {
   const verification = {
@@ -152,7 +153,9 @@ function setup(
       get: (name: string) =>
         name === 'whatsappOwnNumber'
           ? { sendingEnabled: options.ownNumberSending !== false }
-          : undefined,
+          : name === 'depositRequests'
+            ? { enabled: options.depositSwitch === true }
+            : undefined,
     } as never,
   );
   return { service, serviceMessages, messagingPort, messageTexts, dispatches };
@@ -770,6 +773,158 @@ describe('CustomerReplyFollowUpService', () => {
       await expect(service.handle(NUDGE)).resolves.toEqual({
         outcome: 'ineligible',
         reason: 'switch_off',
+      });
+    });
+  });
+  describe('deposit request', () => {
+    const DEPOSIT: CustomerReplyFollowUp = {
+      kind: 'deposit_request',
+      verificationId: 'ver-1',
+      orgId: 'org-1',
+      repliedAt: new Date(NOW - 60_000).toISOString(),
+      intent: 'confirmed',
+      confirmationCycle: 2,
+      deposit: {
+        amountMinor: 5000,
+        currency: 'EGP',
+        holder: 'Ahmed',
+        wallet: '01000000000',
+        note: null,
+        overdueHours: null,
+        instapayUrl: 'https://ipn.eg/S/x',
+      },
+    };
+    const DEPOSIT_TEXTS = {
+      ...TEXTS,
+      'deposit_request.en.default': [
+        'Order #{{order}} from {{store}}: deposit {{amount}}.',
+        'InstaPay below{{instapay}}',
+        'Wallet: {{wallet}}',
+        'Name: {{holder}}',
+        '{{note}}',
+        'Canceled after {{hours}} hours.',
+      ].join('\n'),
+    };
+    const waiting = {
+      status: 'awaiting_deposit',
+      confirmationSource: 'customer',
+      confirmationCycle: 2,
+    };
+    const english = {
+      resolvedLanguage: 'en' as const,
+      variantKey: 'en.default',
+    };
+
+    it('stays off without its own switch', async () => {
+      const { service } = setup({
+        verification: waiting,
+        texts: DEPOSIT_TEXTS,
+      });
+      await expect(service.handle(DEPOSIT)).resolves.toEqual({
+        outcome: 'ineligible',
+        reason: 'switch_off',
+      });
+    });
+
+    it('sends the filled request with the InstaPay button, billed once for its cycle', async () => {
+      const { service, serviceMessages, messagingPort, dispatches } = setup({
+        depositSwitch: true,
+        verification: waiting,
+        texts: DEPOSIT_TEXTS,
+        dispatch: english,
+      });
+      await expect(service.handle(DEPOSIT)).resolves.toEqual({
+        outcome: 'sent',
+        providerMessageId: 'wamid.text-1',
+      });
+      expect(serviceMessages.claim).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'deposit_request',
+          confirmationCycle: 2,
+        }),
+      );
+      expect(dispatches.claim).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'deposit_request',
+          confirmationCycle: 2,
+        }),
+      );
+      const sent = messagingPort.sendFreeFormText.mock.calls[0] as unknown as [
+        { body: string; urlButton?: unknown },
+      ];
+      expect(sent[0].body).toBe(
+        'Order #1117 from Nour: deposit EGP 50.00.\nInstaPay below\nWallet: 01000000000\nName: Ahmed',
+      );
+      expect(sent[0].urlButton).toEqual({
+        displayText: 'Pay with InstaPay',
+        url: 'https://ipn.eg/S/x',
+      });
+    });
+
+    it('sends plain text without an InstaPay link', async () => {
+      const { service, messagingPort } = setup({
+        depositSwitch: true,
+        verification: waiting,
+        texts: DEPOSIT_TEXTS,
+        dispatch: english,
+      });
+      await service.handle({
+        ...DEPOSIT,
+        deposit: { ...DEPOSIT.deposit!, instapayUrl: null, overdueHours: 24 },
+      });
+      const sent = messagingPort.sendFreeFormText.mock.calls[0] as unknown as [
+        { body: string; urlButton?: unknown },
+      ];
+      expect(sent[0].urlButton).toBeUndefined();
+      expect(sent[0].body).not.toContain('InstaPay');
+      expect(sent[0].body).toContain('Canceled after 24 hours.');
+    });
+
+    it.each([
+      ['the order no longer waits', { ...waiting, status: 'confirmed' }],
+      ['another cycle', { ...waiting, confirmationCycle: 3 }],
+      [
+        'the merchant confirmed',
+        { ...waiting, confirmationSource: 'merchant' },
+      ],
+    ])('sends nothing when %s', async (_case, verification) => {
+      const { service, messagingPort } = setup({
+        depositSwitch: true,
+        verification,
+        texts: DEPOSIT_TEXTS,
+      });
+      await expect(service.handle(DEPOSIT)).resolves.toEqual({
+        outcome: 'ineligible',
+        reason: 'not_customer_answer',
+      });
+      expect(messagingPort.sendFreeFormText).not.toHaveBeenCalled();
+    });
+
+    it('skips with text_unavailable when the text cannot be filled', async () => {
+      const { service, messagingPort } = setup({
+        depositSwitch: true,
+        verification: waiting,
+        dispatch: english,
+        texts: { ...TEXTS, 'deposit_request.en.default': '{{order}} {{iban}}' },
+      });
+      await expect(service.handle(DEPOSIT)).resolves.toEqual({
+        outcome: 'skipped',
+        reason: 'text_unavailable',
+      });
+      expect(messagingPort.sendFreeFormText).not.toHaveBeenCalled();
+    });
+
+    it('reports billing_unavailable without allowance', async () => {
+      const { service } = setup({
+        depositSwitch: true,
+        verification: waiting,
+        texts: DEPOSIT_TEXTS,
+        dispatch: english,
+        billingOutcome: 'plan_limit_reached',
+      });
+      await expect(service.handle(DEPOSIT)).resolves.toEqual({
+        outcome: 'skipped',
+        reason: 'billing_unavailable',
       });
     });
   });

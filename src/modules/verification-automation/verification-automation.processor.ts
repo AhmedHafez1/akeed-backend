@@ -25,6 +25,7 @@ import { BillingEntitlementService } from '../verification-core/billing-entitlem
 import { AUTOMATION_FINAL_STATUSES } from '../../shared/verification/verification-lifecycle';
 import { NO_WHATSAPP_SEND_REASON } from '../../shared/verification/delivery-failure.policy';
 import { CustomerReplyFollowUpService } from '../verification-replies/customer-reply-follow-up.service';
+import { DepositRequestService } from '../deposits/deposit-request.service';
 import { AutoCancellationService } from '../auto-cancellation/auto-cancellation.service';
 import { VerificationAutomationProducer } from './verification-automation.producer';
 import { VerificationChangeRequestsRepository } from '../../infrastructure/database/repositories/verification-change-requests.repository';
@@ -84,6 +85,7 @@ export class VerificationAutomationProcessor extends WorkerHost {
     @Optional()
     private readonly shippingNotifications?: ShippingNotificationsRepository,
     @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly depositRequests?: DepositRequestService,
   ) {
     super();
   }
@@ -196,6 +198,9 @@ export class VerificationAutomationProcessor extends WorkerHost {
         return;
       case VerificationAutomationJobType.SHIPPING_SEND:
         await this.handleShippingSend(job, token);
+        return;
+      case VerificationAutomationJobType.DEPOSIT_REQUEST:
+        await this.handleDepositRequest(job);
         return;
       default:
         this.logger.warn(
@@ -591,6 +596,50 @@ export class VerificationAutomationProcessor extends WorkerHost {
     }
   }
 
+  /** One attempt; the deposit record shows the merchant what became of it. */
+  private async handleDepositRequest(
+    job: Job<VerificationAutomationJobPayload>,
+  ): Promise<void> {
+    const { data } = job;
+    if (
+      !this.depositRequests ||
+      !data.reply ||
+      data.confirmationCycle === undefined
+    ) {
+      this.logger.warn(
+        buildBackendLog(VerificationAutomationProcessor.name, {
+          action: 'verification-automation-deposit-request',
+          outcome: 'skipped',
+          jobId: String(job.id),
+          verificationId: data.verificationId,
+          reason: this.depositRequests ? 'missing_reply' : 'not_configured',
+        }),
+      );
+      return;
+    }
+    try {
+      await this.depositRequests.send({
+        verificationId: data.verificationId,
+        orgId: data.orgId,
+        confirmationCycle: data.confirmationCycle,
+        repliedAt: data.reply.repliedAt,
+        ...(data.reply.receivingSender
+          ? { receivingSender: data.reply.receivingSender }
+          : {}),
+      });
+    } catch (error) {
+      this.logger.error(
+        buildBackendLog(VerificationAutomationProcessor.name, {
+          action: 'verification-automation-deposit-request',
+          outcome: 'failure',
+          jobId: String(job.id),
+          verificationId: data.verificationId,
+          ...normalizeError(error),
+        }),
+      );
+    }
+  }
+
   // ───────────────────────────────────────────────────────────────────────
   // Helpers
   // ───────────────────────────────────────────────────────────────────────
@@ -836,6 +885,10 @@ export class VerificationAutomationProcessor extends WorkerHost {
     const outcome = await this.verificationSendService.sendShipped(
       data.verificationId,
     );
+    if (outcome.reason === 'deposit_cod_handoff_required' && token) {
+      await job.moveToDelayed(Date.now() + 5 * 60_000, token);
+      throw new DelayedError();
+    }
     await this.recordShippingOutcome(data, outcome);
   }
 

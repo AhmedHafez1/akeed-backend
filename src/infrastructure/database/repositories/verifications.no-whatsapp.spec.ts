@@ -92,7 +92,9 @@ describe('VerificationsRepository: number not on WhatsApp', () => {
     );
 
     const [query, params] = execute.mock.calls[0];
-    expect(query).toMatch(/"status" not in \(\$\d+, \$\d+\)\) returning/);
+    expect(query).toMatch(
+      /"status" not in \(\$\d+, \$\d+, \$\d+\)\) returning/,
+    );
     expect(params).not.toContain('no_whatsapp');
   });
 

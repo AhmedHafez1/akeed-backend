@@ -30,7 +30,9 @@ interface WebhookIngestionParams {
    * storing. A returned reason drops it: nothing is stored or queued. Used
    * for high-volume topics a store may not need.
    */
-  admit?: (integration: IngestIntegration) => string | null;
+  admit?: (
+    integration: IngestIntegration,
+  ) => string | null | Promise<string | null>;
 }
 
 /**
@@ -85,7 +87,7 @@ export class WebhookQueueProducer {
       return { enqueued: false };
     }
 
-    const refusal = params.admit?.(integration) ?? null;
+    const refusal = (await params.admit?.(integration)) ?? null;
     if (refusal) {
       this.logger.debug(
         buildBackendLog(WebhookQueueProducer.name, {

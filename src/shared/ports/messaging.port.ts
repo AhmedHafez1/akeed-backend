@@ -25,7 +25,25 @@ export interface MessagingSenderStatus {
   status: 'configured' | 'not_configured' | 'unknown';
 }
 
+export interface DepositMediaRequest {
+  mediaId: string;
+  orgId: string;
+  phoneNumberId: string;
+  connectionId: string | null;
+  signupGeneration: number | null;
+}
+
+export class DepositMediaError extends Error {
+  constructor(
+    readonly code: string,
+    readonly retryable: boolean,
+  ) {
+    super(code);
+  }
+}
+
 export interface MessagingPort {
+  downloadDepositMedia?(request: DepositMediaRequest): Promise<Buffer>;
   /** Optional: an adapter that cannot tell is reported as `unknown`. */
   getSenderStatus?(): MessagingSenderStatus;
   sendVerificationTemplate(params: {
@@ -87,6 +105,11 @@ export interface MessagingPort {
     sender?: MerchantFreeFormSender;
     /** A paid change-request reply is authorized by its immutable dispatch. */
     dispatchContext?: { orgId: string; dispatchId: string };
+    /**
+     * One link button under the text (a deposit request's payment link). The
+     * body then holds at most 1,024 characters and the label at most 20.
+     */
+    urlButton?: { displayText: string; url: string };
   }): Promise<FreeFormTextOutcome>;
 }
 

@@ -76,6 +76,14 @@ export class VerificationsController {
     return {
       overview: {
         ...overview,
+        needs_action: {
+          ...overview.needs_action,
+          items: overview.needs_action.items.map((item) =>
+            item.deposit && !canWriteOrganization(user.role)
+              ? { ...item, deposit: { ...item.deposit, allowedActions: [] } }
+              : item,
+          ),
+        },
         permissions: { can_confirm_orders: canWriteOrganization(user.role) },
       },
     };
@@ -100,6 +108,11 @@ export class VerificationsController {
     const canWrite = canWriteOrganization(user.role);
     return {
       ...result,
+      data: result.data.map((item) =>
+        item.deposit && !canWrite
+          ? { ...item, deposit: { ...item.deposit, allowedActions: [] } }
+          : item,
+      ),
       page_context: result.page_context
         ? {
             ...result.page_context,

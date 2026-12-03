@@ -8,8 +8,10 @@ import type { HeldOrdersState } from '../../../shared/verification/capacity-bloc
 import type { VerificationRowCapability } from '../../../shared/verification/verification-row-actions';
 import type { AutoCancelView } from '../../verifications/verification-schedule.policy';
 import {
+  NEEDS_ACTION_REASON_FILTERS,
   VERIFICATION_LIST_TABS,
   type NeedsActionReason,
+  type NeedsActionReasonFilter,
   type VerificationListTab,
 } from '../../../shared/verification/verification-needs-action';
 import type { CustomerHistory } from '../../../shared/verification/customer-history';
@@ -81,6 +83,11 @@ export class GetVerificationsQueryDto {
   @IsIn(VERIFICATION_LIST_TABS)
   tab?: VerificationListTab;
 
+  /** Only orders waiting on the merchant for this reason. */
+  @IsOptional()
+  @IsIn(NEEDS_ACTION_REASON_FILTERS)
+  reason?: NeedsActionReasonFilter;
+
   /** Order number or phone. Digits and phone punctuation only. */
   @IsOptional()
   @TrimOptionalString()
@@ -118,7 +125,12 @@ export class GetVerificationStatsQueryDto {
   date_range?: DashboardDateRange;
 }
 
+type DepositSummaryDto = ReturnType<
+  typeof import('../../deposits/deposit-workflow.service').depositView
+>;
+
 export interface VerificationListItemDto {
+  deposit?: DepositSummaryDto;
   capabilities: VerificationRowCapability[];
   cancellation_operation?: CommerceOutcomeOperationResult;
   /**
@@ -274,6 +286,7 @@ export const RETRY_GUARD_STATUSES = [
   'failed',
   'no_reply',
   'no_whatsapp',
+  'awaiting_deposit',
   'review_required',
 ] as const;
 
@@ -405,6 +418,11 @@ export class GetVerificationOverviewQueryDto {
   @IsOptional()
   @IsIn(DASHBOARD_DATE_RANGE_VALUES)
   date_range?: DashboardDateRange;
+
+  /** Needs action items for one reason only, before the overview limit. */
+  @IsOptional()
+  @IsIn(NEEDS_ACTION_REASON_FILTERS)
+  reason?: NeedsActionReasonFilter;
 }
 
 export interface NeedsActionItemDto {
@@ -433,6 +451,7 @@ export interface NeedsActionItemDto {
   customer_history?: CustomerHistory | null;
   /** Set for `change_requested`. */
   change_request?: ChangeRequestSummaryDto | null;
+  deposit?: DepositSummaryDto;
   /** Set for `delivery_request` and `shipping_not_reachable`. */
   shipping?: ShippingSummaryDto | null;
 }
@@ -453,6 +472,11 @@ export interface CapacitySummaryDto {
 
 /** Everything the embedded dashboard shows, from one request. */
 export interface VerificationOverviewDto {
+  deposits?: {
+    requested: number;
+    receipt_received: number;
+    marked_received: number;
+  };
   date_range: DashboardDateRange;
   reporting_timezone: string;
   source: DashboardSourceState;
@@ -498,6 +522,10 @@ export interface VerificationOverviewDto {
   reply_time: { median_seconds: number | null; replies: number };
   needs_action: {
     count: number;
+    /** Receipts to review in the period; absent while deposits are off. */
+    receipts_to_review?: number;
+    /** The reason filter applied to the items, if any. */
+    reason?: NeedsActionReasonFilter;
     items: NeedsActionItemDto[];
   };
   /** Added by the controller from the caller's role. */

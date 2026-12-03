@@ -32,18 +32,54 @@ import type { NeedsActionReason } from '../../../shared/verification/verificatio
  * Test sends never need action. Every other failed row does, whatever the
  * cause: the order was not confirmed and the merchant must retry or call.
  */
-export function needsActionReasonSql(): SQL<NeedsActionReason | null> {
+export function needsActionReasonSql(
+  includeDeposits = false,
+): SQL<NeedsActionReason | null> {
   // The subquery names its own alias and raw columns: inside a relational
   // query drizzle rewrites every typed column to the root table's alias. A
   // plain select leaves typed columns unqualified, so a typed column of the
   // outer row stays outside a subquery whose table has a column of that name
   // (`id IN (SELECT ...)`): inside it, "id" would be the subquery's own.
+  const depositReason = includeDeposits
+    ? sql`
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d
+      WHERE d.canceled_at IS NOT NULL AND d.refund_reviewed_at IS NULL
+        AND (d.state = 'received' OR d.last_receipt_at IS NOT NULL)
+    ) THEN 'deposit_refund_check'
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d
+      WHERE d.canceled_at IS NULL AND d.state <> 'voided'
+        AND (d.handoff_state = 'edit_failed' OR d.store_sync_state = 'failed' AND d.state IN ('received','waived'))
+    ) THEN 'deposit_discount_failed'
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d
+      WHERE d.canceled_at IS NULL AND d.handoff_state IN ('manual_required','review_required')
+    ) THEN 'deposit_cod_handoff_required'
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d
+      WHERE d.canceled_at IS NULL AND (d.state = 'receipt_received' OR
+        (d.state IN ('requested','receipt_rejected') AND EXISTS (
+          SELECT 1 FROM verification_deposit_receipts r
+          WHERE r.org_id = d.org_id AND r.deposit_id = d.id AND r.state = 'failed'
+            AND r.received_at = d.last_receipt_at)))
+    ) THEN 'deposit_receipt_review'
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d
+      WHERE d.state IN ('requested','receipt_rejected') AND d.overdue_at IS NOT NULL AND d.canceled_at IS NULL
+    ) THEN 'deposit_overdue'
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d WHERE d.state = 'request_failed'
+    ) THEN 'deposit_request_failed'
+  `
+    : sql.empty();
   return sql<NeedsActionReason | null>`CASE
     WHEN EXISTS (
       SELECT 1 FROM ${orders} test_order
       WHERE test_order.id = ${verifications.orderId}
         AND (test_order.is_test = true OR test_order.external_order_id LIKE 'akeed-test-%')
     ) THEN NULL
+    ${depositReason}
     WHEN ${verifications.id} IN (
       SELECT open_change_request.verification_id
       FROM verification_change_requests open_change_request

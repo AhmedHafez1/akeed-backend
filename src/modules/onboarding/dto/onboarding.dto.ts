@@ -5,6 +5,7 @@ import type { BillingManagement } from '../../../shared/billing/entitlement';
 import type { SourceSetupDto } from '../../../shared/commerce/source-setup';
 import {
   IsArray,
+  IsObject,
   IsBoolean,
   IsIn,
   IsNotEmpty,
@@ -18,6 +19,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import type { DepositSettingsView } from '../../deposits/deposit-settings.policy';
 import type {
   TemplateLanguage,
   TemplateParameterFormat,
@@ -132,6 +134,14 @@ export class UpdateOnboardingSettingsDto {
   @IsArray()
   @IsString({ each: true })
   shippingTags?: string[];
+
+  /**
+   * COD deposit settings; only while the store is offered deposits. Checked
+   * field by field by the service, which returns a coded error.
+   */
+  @IsOptional()
+  @IsObject()
+  deposit?: Record<string, unknown>;
 
   @IsOptional()
   @IsString()
@@ -507,6 +517,11 @@ export interface SettingsResponseDto {
     /** A sample `{{tracking}}` line per language, with a tracking number. */
     trackingSamples: Record<TemplateLanguage, string>;
   };
+  /**
+   * COD deposit settings. Present only while the store is offered deposits
+   * (the switch is on and its platform and country have a deposit flow).
+   */
+  deposit?: DepositSettingsView;
   /** The store's logo and banner, and whether the banner is sent. */
   branding: MerchantBrandingDto;
   billing: {

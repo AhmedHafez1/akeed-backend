@@ -54,6 +54,7 @@ function dispatchRow(overrides: DispatchOverrides = {}) {
     'integration-1', // integration_id
     'verification-1', // verification_id
     'verification-1:initial:1', // dispatch_key
+    null, // deposit_reply_service_message_id
     1,
     accountingMode,
     kind,
@@ -713,10 +714,10 @@ describe('VerificationMessageDispatchesRepository terminal-state protection', ()
     const [update] = verificationUpdates(statements);
     expect(update).toBeDefined();
     expect(update.query).toMatch(
-      /"verifications"\."status" not in \(\$\d+, \$\d+\)/,
+      /"verifications"\."status" not in \(\$\d+, \$\d+, \$\d+\)/,
     );
     expect(update.params).toEqual(
-      expect.arrayContaining(['confirmed', 'canceled']),
+      expect.arrayContaining(['confirmed', 'canceled', 'awaiting_deposit']),
     );
     // A follow-up carries a floor, not an assignment: an accepted reminder
     // proves a message went out, so the row must not keep claiming `pending`,

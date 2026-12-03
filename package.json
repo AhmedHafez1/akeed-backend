@@ -60,6 +60,7 @@
     "test:contract:auto-cancellation": "jest --config ./test/jest-auto-cancellation-contract.json --runInBand",
     "test:contract:change-request-messaging": "jest --config ./test/jest-change-request-messaging-contract.json --runInBand",
     "test:contract:change-requests": "jest --config ./test/jest-change-requests-contract.json --runInBand",
+    "test:contract:deposits": "jest --config ./test/jest-deposits-contract.json --runInBand",
     "test:contract:change-request-reconfirmation": "jest --config ./test/jest-change-request-reconfirmation-contract.json --runInBand",
     "test:contract:billing-operations": "jest --config ./test/jest-standalone-billing-operations-contract.json --runInBand",
     "test:contract:billing-observability": "jest --config ./test/jest-billing-observability-contract.json --runInBand",
@@ -76,7 +77,7 @@
     "test:contract:change-request-release": "jest --config ./test/jest-change-request-release-contract.json --runInBand",
     "test:contract:change-request-notifications": "jest --config ./test/jest-change-request-notifications-contract.json --runInBand",
     "test:contract:shipping-notifications": "jest --config ./test/jest-shipping-notifications-contract.json --runInBand",
-    "test:core:platform-neutral": "jest --runInBand src/modules/verification-core src/modules/commerce-outcomes src/modules/shipping-notifications",
+    "test:core:platform-neutral": "jest --runInBand src/modules/verification-core src/modules/commerce-outcomes src/modules/shipping-notifications src/modules/deposits",
     "test:gate:e02": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e02-release-gate.ps1",
     "test:gate:e03": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e03-release-gate.ps1",
     "test:gate:e04": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e04-release-gate.ps1",
@@ -110,6 +111,7 @@
     "test:gate:e09": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e09-release-gate.ps1",
     "test:gate:e09:specs": "node --test scripts/test-e09-release-gate.test.cjs",
     "test:gate:e11": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e11-release-gate.ps1",
+    "test:gate:e12": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e12-release-gate.ps1",
     "test:contract:own-number-pilot-reconcile": "jest --config ./test/jest-own-number-pilot-reconcile-contract.json --runInBand"
   },
   "dependencies": {

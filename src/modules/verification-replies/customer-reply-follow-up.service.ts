@@ -28,6 +28,7 @@ import {
   CUSTOMER_SERVICE_WINDOW_MS,
   fillMessageText,
   type MessageTextPurpose,
+  type DepositReplyPurpose,
   type ServiceMessageKind,
   type ServiceMessageSkipReason,
 } from '../../shared/messaging/message-texts.types';
@@ -40,6 +41,23 @@ import {
 import type { CustomerReplyIntent } from '../../shared/verification/customer-reply-intent';
 import { AUTOMATION_FINAL_STATUSES } from '../../shared/verification/verification-lifecycle';
 import { MessageTextsService } from '../message-texts/message-texts.service';
+import { readDepositRequestsConfig } from '../../shared/config/deposit-requests.config';
+import { formatOrderTotal } from '../../shared/messaging/message-values';
+import { fillDepositRequestText } from '../deposits/deposit-message.policy';
+import { fromMinorUnits } from '../deposits/deposit-amount.policy';
+import { depositPayButtonLabel } from '../deposits/deposit-button-labels';
+
+/** What a deposit request says, frozen when the customer confirmed. */
+export interface DepositRequestContent {
+  amountMinor: number;
+  currency: string;
+  holder: string;
+  wallet: string | null;
+  note: string | null;
+  /** Shown only when unpaid orders are canceled automatically. */
+  overdueHours: number | null;
+  instapayUrl: string | null;
+}
 
 /** What a webhook hands over: no reply text, ever. */
 export interface CustomerReplyFollowUp {
@@ -51,6 +69,10 @@ export interface CustomerReplyFollowUp {
   repliedAt: string;
   /** For an acknowledgment: what the customer answered. */
   intent?: CustomerReplyIntent;
+  /** A deposit request: the cycle it belongs to and what it says. */
+  confirmationCycle?: number;
+  deposit?: DepositRequestContent;
+  depositReply?: { eventKey: string; purpose: DepositReplyPurpose };
 }
 
 /** Why no message was attempted, for logs. No row is written for these. */
@@ -75,6 +97,21 @@ function isAcknowledgment(
   kind: ServiceMessageKind,
 ): kind is 'acknowledgment' | 'shipping_acknowledgment' {
   return kind === 'acknowledgment' || kind === 'shipping_acknowledgment';
+}
+
+/** Kinds billed as one message, from Akeed's number or the merchant's own. */
+function isBilled(
+  kind: ServiceMessageKind,
+): kind is
+  | 'acknowledgment'
+  | 'shipping_acknowledgment'
+  | 'deposit_request'
+  | 'deposit_reply' {
+  return (
+    isAcknowledgment(kind) ||
+    kind === 'deposit_request' ||
+    kind === 'deposit_reply'
+  );
 }
 
 const TEXT_PURPOSES: Record<'confirmed' | 'canceled', MessageTextPurpose> = {
@@ -114,6 +151,10 @@ export class CustomerReplyFollowUpService {
 
   /** Whether this kind of message is on at all. */
   isEnabled(kind: ServiceMessageKind): boolean {
+    if (kind === 'deposit_request' || kind === 'deposit_reply')
+      return this.config
+        ? readDepositRequestsConfig(this.config).enabled
+        : false;
     const switches =
       this.switches?.current() ?? MESSAGE_IMPROVEMENT_SWITCHES_OFF;
     return kind === 'acknowledgment' || kind === 'shipping_acknowledgment'
@@ -166,7 +207,7 @@ export class CustomerReplyFollowUpService {
     if (!this.isEnabled(request.kind)) return ineligible('switch_off');
     if (merchantSender) {
       if (
-        !isAcknowledgment(request.kind) ||
+        !isBilled(request.kind) ||
         !this.config ||
         !readWhatsappOwnNumberConfig(this.config).sendingEnabled
       )
@@ -224,6 +265,21 @@ export class CustomerReplyFollowUpService {
     } else if (request.kind === 'shipping_acknowledgment') {
       // The tap itself was checked against the Shipped message it answers.
       purpose = 'ack_shipping';
+    } else if (request.kind === 'deposit_request') {
+      // Owed only while the order still waits for this cycle's deposit.
+      if (
+        !request.deposit ||
+        request.confirmationCycle === undefined ||
+        verification.status !== 'awaiting_deposit' ||
+        verification.confirmationSource !== 'customer' ||
+        verification.confirmationCycle !== request.confirmationCycle
+      )
+        return ineligible('not_customer_answer');
+      purpose = 'deposit_request';
+    } else if (request.kind === 'deposit_reply') {
+      if (!request.depositReply || verification.status === 'canceled')
+        return ineligible('verification_closed');
+      purpose = request.depositReply.purpose;
     } else {
       if (AUTOMATION_FINAL_STATUSES.includes(verification.status as never)) {
         return ineligible('verification_closed');
@@ -237,6 +293,12 @@ export class CustomerReplyFollowUpService {
       kind: request.kind,
       repliedAt: request.repliedAt,
       ...(merchantSender ? { sender: merchantSender } : {}),
+      ...(request.kind === 'deposit_request'
+        ? { confirmationCycle: request.confirmationCycle }
+        : {}),
+      ...(request.depositReply
+        ? { eventKey: request.depositReply.eventKey }
+        : {}),
     });
     if (!claim) return ineligible('already_handled');
 
@@ -277,14 +339,40 @@ export class CustomerReplyFollowUpService {
         language,
       });
     }
-    const body = fillMessageText(text.body, {
-      order: order.orderNumber?.trim() || order.externalOrderId,
-      store: storeName,
-    });
+    const orderRef = order.orderNumber?.trim() || order.externalOrderId;
+    const deposit =
+      request.kind === 'deposit_request' ? request.deposit : undefined;
+    const body = deposit
+      ? fillDepositRequestText(text.body, {
+          order: orderRef,
+          store: storeName,
+          amount: formatOrderTotal(
+            fromMinorUnits(deposit.amountMinor, deposit.currency),
+            deposit.currency,
+            language,
+          ),
+          holder: deposit.holder,
+          wallet: deposit.wallet,
+          note: deposit.note,
+          hours:
+            deposit.overdueHours === null ? null : String(deposit.overdueHours),
+          // The InstaPay line points at the button; it is kept or dropped.
+          instapay: deposit.instapayUrl ? '' : null,
+        })
+      : fillMessageText(text.body, { order: orderRef, store: storeName });
     const identity = { purpose, language, style: text.style };
+    if (!body)
+      return this.notSent(claim.id, 'skipped', 'text_unavailable', identity);
+    const urlButton = deposit?.instapayUrl
+      ? {
+          displayText: depositPayButtonLabel(language),
+          url: deposit.instapayUrl,
+        }
+      : undefined;
 
     let dispatch: DispatchRecord | undefined;
-    if (isAcknowledgment(request.kind)) {
+    if (isBilled(request.kind)) {
+      const billedKind = request.kind;
       if (!integration || integration.orgId !== request.orgId)
         return this.notSent(
           claim.id,
@@ -297,10 +385,13 @@ export class CustomerReplyFollowUpService {
           orgId: request.orgId,
           integrationId: integration.id,
           verificationId: verification.id,
-          kind:
-            request.kind === 'shipping_acknowledgment'
-              ? 'shipping_acknowledgment'
-              : 'acknowledgment',
+          kind: billedKind,
+          ...(billedKind === 'deposit_reply'
+            ? { serviceMessageId: claim.id }
+            : {}),
+          ...(billedKind === 'deposit_request'
+            ? { confirmationCycle: request.confirmationCycle }
+            : {}),
           repliedAt: request.repliedAt,
           templateName: null,
           languageCode: language,
@@ -310,7 +401,11 @@ export class CustomerReplyFollowUpService {
                 sender: {
                   kind: 'merchant_own' as const,
                   connectionId: merchantSender.connectionId,
-                  reason: 'own_number_thank_you',
+                  reason:
+                    billedKind === 'deposit_request' ||
+                    billedKind === 'deposit_reply'
+                      ? 'own_number_service_message'
+                      : 'own_number_thank_you',
                   units: 1,
                 },
               }
@@ -379,6 +474,7 @@ export class CustomerReplyFollowUpService {
       result = await this.messagingPort.sendFreeFormText({
         to: order.customerPhone,
         body,
+        ...(urlButton ? { urlButton } : {}),
         verificationId: verification.id,
         ...(dispatch
           ? {
@@ -426,8 +522,10 @@ export class CustomerReplyFollowUpService {
               const accepted = await this.messageDispatches.markAccepted({
                 dispatchId: acceptedDispatch.id,
                 verificationId: verification.id,
-                kind: (request.kind === 'shipping_acknowledgment'
-                  ? 'shipping_acknowledgment'
+                kind: (request.kind === 'shipping_acknowledgment' ||
+                request.kind === 'deposit_request' ||
+                request.kind === 'deposit_reply'
+                  ? request.kind
                   : 'acknowledgment') satisfies DispatchKind,
                 generation: acceptedDispatch.generation,
                 providerMessageId: result.providerMessageId,

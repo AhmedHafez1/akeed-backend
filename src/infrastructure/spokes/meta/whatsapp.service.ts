@@ -14,11 +14,15 @@ import type { ResolvedSender } from '../../../shared/ports/sender-resolver.port'
 import {
   ConfirmedMessageRejection,
   LocalMessageRefusal,
+  DepositMediaError,
+  type DepositMediaRequest,
   type FreeFormTextOutcome,
   type MessagingSenderStatus,
   type MessagingPort,
 } from '../../../shared/ports/messaging.port';
 import { MESSAGE_TEXT_MAX_LENGTH } from '../../../shared/messaging/message-texts.types';
+import { buildFreeFormPayload } from './free-form-payload';
+import { MetaDepositMediaService } from './meta-deposit-media.service';
 
 /** Record 4.10.3: a free-form message outside the window. */
 const WINDOW_CLOSED_ERROR_CODE = 131047;
@@ -55,6 +59,12 @@ import { WhatsAppResponse } from './models/whatsapp-response.interface';
 
 @Injectable()
 export class WhatsAppService {
+  async downloadDepositMedia(request: DepositMediaRequest): Promise<Buffer> {
+    if (!this.depositMedia)
+      throw new DepositMediaError('media_unavailable', false);
+    return this.depositMedia.download(request);
+  }
+
   private readonly logger = new Logger(WhatsAppService.name);
   private readonly apiUrl: string;
   private readonly accessToken: string;
@@ -63,6 +73,7 @@ export class WhatsAppService {
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
     private readonly sendContext?: MetaSendContextService,
+    private readonly depositMedia?: MetaDepositMediaService,
   ) {
     this.accessToken = this.configService.get<string>('WA_ACCESS_TOKEN')!;
     this.phoneNumberId = this.configService.get<string>('WA_PHONE_NUMBER_ID')!;
@@ -457,12 +468,8 @@ export class WhatsAppService {
     if (!params.body || params.body.length > MESSAGE_TEXT_MAX_LENGTH) {
       return { outcome: 'rejected', code: 'body_length' };
     }
-    const payload = {
-      messaging_product: 'whatsapp',
-      to: params.to,
-      type: 'text',
-      text: { body: params.body },
-    };
+    const payload = buildFreeFormPayload(params);
+    if (!payload) return { outcome: 'rejected', code: 'button_invalid' };
     let context: MetaSendContext = {
       url: this.apiUrl,
       token: this.accessToken,

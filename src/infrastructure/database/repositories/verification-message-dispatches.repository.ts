@@ -125,13 +125,21 @@ export type DispatchKind =
   | 'acknowledgment'
   | 'change_acknowledgment'
   | 'shipping_shipped'
-  | 'shipping_acknowledgment';
+  | 'shipping_acknowledgment'
+  | 'deposit_request'
+  | 'deposit_reply';
+
+/** Free-form messages inside the customer service window: sent once, never retried. */
+export const SERVICE_DISPATCH_KINDS = [
+  'acknowledgment',
+  'change_acknowledgment',
+  'shipping_acknowledgment',
+  'deposit_request',
+  'deposit_reply',
+] as const satisfies readonly DispatchKind[];
+
 function isServiceDispatchKind(kind: string): boolean {
-  return (
-    kind === 'acknowledgment' ||
-    kind === 'change_acknowledgment' ||
-    kind === 'shipping_acknowledgment'
-  );
+  return (SERVICE_DISPATCH_KINDS as readonly string[]).includes(kind);
 }
 
 /**
@@ -233,6 +241,7 @@ function isCycleTargeted(params: {
 }): boolean {
   return (
     params.kind === 'change_acknowledgment' ||
+    params.kind === 'deposit_request' ||
     params.confirmationCycle !== undefined
   );
 }
@@ -536,6 +545,7 @@ export class VerificationMessageDispatchesRepository {
     recipientHash?: string | null;
     changeRequestButtons?: boolean;
     changeRequestEffect?: { id: string; attempts: number };
+    serviceMessageId?: string;
     repliedAt?: string;
     templateName: string | null;
     languageCode: string;
@@ -846,20 +856,27 @@ export class VerificationMessageDispatchesRepository {
         // confirmation) has its own row per cycle; anything else is the
         // verification's one message of its kind. Resolved after the source
         // lock, which every claim of this verification takes first.
-        const { dispatchKey, generation } = isCycleTargeted(params)
-          ? await this.cycleDispatchIdentity(tx, {
-              verificationId: params.verificationId,
-              kind: params.kind,
-              confirmationCycle: params.confirmationCycle ?? 1,
-            })
-          : {
-              dispatchKey: buildDispatchKey(
+        const { dispatchKey, generation } =
+          params.kind === 'deposit_reply'
+            ? await this.depositReplyDispatchIdentity(
+                tx,
                 params.verificationId,
-                params.kind,
-                1,
-              ),
-              generation: 1,
-            };
+                params.serviceMessageId,
+              )
+            : isCycleTargeted(params)
+              ? await this.cycleDispatchIdentity(tx, {
+                  verificationId: params.verificationId,
+                  kind: params.kind,
+                  confirmationCycle: params.confirmationCycle ?? 1,
+                })
+              : {
+                  dispatchKey: buildDispatchKey(
+                    params.verificationId,
+                    params.kind,
+                    1,
+                  ),
+                  generation: 1,
+                };
         await tx
           .insert(verificationMessageDispatches)
           .values({
@@ -869,6 +886,8 @@ export class VerificationMessageDispatchesRepository {
             dispatchKey,
             generation,
             kind: params.kind,
+            depositReplyServiceMessageId:
+              params.kind === 'deposit_reply' ? params.serviceMessageId : null,
             state: 'ready',
             ...claimTemplateColumns(params),
             ...claimCycleColumns(params),
@@ -1186,7 +1205,9 @@ export class VerificationMessageDispatchesRepository {
       dispatch.attemptCount > 0
         ? FEATURE_OFF_SENDER
         : (params.sender ??
-          (isAcknowledgmentKind(params.kind)
+          (isAcknowledgmentKind(params.kind) ||
+          params.kind === 'deposit_request' ||
+          params.kind === 'deposit_reply'
             ? { ...FEATURE_OFF_SENDER, reason: 'service_message' }
             : FEATURE_OFF_SENDER));
     let phoneNumberId = this.config?.get<string>('WA_PHONE_NUMBER_ID') ?? null;
@@ -1263,6 +1284,7 @@ export class VerificationMessageDispatchesRepository {
     if (kind && isShippingDispatchKind(kind)) return status === 'canceled';
     return [
       'confirmed',
+      'awaiting_deposit',
       'canceled',
       'expired',
       'no_reply',
@@ -2214,9 +2236,7 @@ export class VerificationMessageDispatchesRepository {
           eq(verificationMessageDispatches.senderKind, 'merchant_own'),
           sql`((${verificationMessageDispatches.state} = 'sending' AND ${verificationMessageDispatches.leaseUntil} < now()) OR (${verificationMessageDispatches.state} = 'outcome_unknown' AND ${verificationMessageDispatches.providerMessageId} IS NULL))`,
           notInArray(verificationMessageDispatches.kind, [
-            'acknowledgment',
-            'change_acknowledgment',
-            'shipping_acknowledgment',
+            ...SERVICE_DISPATCH_KINDS,
           ]),
         ),
       )
@@ -2269,7 +2289,7 @@ export class VerificationMessageDispatchesRepository {
     const rows = await this.db.execute(sql`
       WITH expired AS (
         SELECT id FROM verification_message_dispatches
-        WHERE kind::text IN ('acknowledgment', 'change_acknowledgment', 'shipping_acknowledgment') AND state = 'sending' AND lease_until < now()
+        WHERE kind::text IN ('acknowledgment', 'change_acknowledgment', 'shipping_acknowledgment', 'deposit_request', 'deposit_reply') AND state = 'sending' AND lease_until < now()
         ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED
       )
       UPDATE verification_message_dispatches dispatch
@@ -2724,9 +2744,7 @@ export class VerificationMessageDispatchesRepository {
           eq(verificationMessageDispatches.verificationId, verificationId),
           isNotNull(verificationMessageDispatches.acceptedAt),
           notInArray(verificationMessageDispatches.kind, [
-            'acknowledgment',
-            'change_acknowledgment',
-            'shipping_acknowledgment',
+            ...SERVICE_DISPATCH_KINDS,
           ]),
         ),
       )
@@ -3314,6 +3332,26 @@ export class VerificationMessageDispatchesRepository {
    * The identity of a message of a named cycle: the latest row of that cycle
    * when one exists (a retry claims it again), else the next generation.
    */
+  private async depositReplyDispatchIdentity(
+    tx: CreditTransaction,
+    verificationId: string,
+    serviceMessageId?: string,
+  ) {
+    if (!serviceMessageId)
+      throw new ConflictException('Deposit service message required');
+    const dispatchKey = verificationId + ':deposit_reply:' + serviceMessageId;
+    const [matched] = await tx
+      .select({ generation: verificationMessageDispatches.generation })
+      .from(verificationMessageDispatches)
+      .where(eq(verificationMessageDispatches.dispatchKey, dispatchKey));
+    return {
+      dispatchKey,
+      generation:
+        matched?.generation ??
+        (await this.nextGeneration(tx, verificationId, 'deposit_reply')),
+    };
+  }
+
   private async cycleDispatchIdentity(
     tx: CreditTransaction,
     params: {
