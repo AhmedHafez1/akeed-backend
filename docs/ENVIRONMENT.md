@@ -543,6 +543,8 @@ When a customer confirms a qualifying order, the order moves to
 `awaiting_deposit` and the deposit request replaces the thank-you message,
 billed as one message.
 
+Turning the switch back to `false` stops new requests, receipt intake, deposit replies, automatic cancellation of unpaid deposits and order-change tracking. Orders already waiting keep their records, stay in Needs action, and can still be accepted, waived, handed off or cancelled. A store's own switch stops only its new requests. Operations, the Shopify tags and the `akeed.cod_deposit` order field are in the [COD deposit support runbook](COD_DEPOSIT_SUPPORT_RUNBOOK.md).
+
 Before enabling receipts, provision the `deposit-receipts` Supabase Storage bucket as private in the target environment. It needs no anonymous or authenticated client policy. The backend uses the configured Supabase service-role key to upload and delete opaque receipt objects and issue 60-second download URLs after checking the merchant's organization. Use a 5 MB file size limit and allow `image/jpeg`, `image/png`, `image/webp`, and `application/pdf`. The app checks bucket privacy before accessing it.
 
 ### Merchant own WhatsApp number

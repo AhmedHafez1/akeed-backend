@@ -44,6 +44,7 @@ Out of scope:
 | `delivered` | Meta reported delivery for the current WhatsApp message id.                        | `WhatsAppWebhookService`                            |
 | `read`      | Meta reported the message was read.                                                | `WhatsAppWebhookService`                            |
 | `confirmed` | Customer pressed the confirm button.                                               | `WhatsAppWebhookService`                            |
+| `awaiting_deposit` | The customer confirmed a COD order that asks for a deposit. It stays here through receipt review and the COD handoff, then becomes `confirmed`. See [Cash-on-delivery deposits](#cash-on-delivery-deposits). | `WhatsAppWebhookService`, `DepositWorkflowService` |
 | `canceled`  | Customer canceled, merchant canceled after no reply, or Akeed canceled it automatically (`automatic_no_reply`). | `WhatsAppWebhookService`, `VerificationsService`, `AutoCancellationService` |
 | `no_reply`  | Customer did not respond before the escalation job fired.                          | `VerificationAutomationProcessor`                   |
 | `no_whatsapp` | The customer number cannot receive WhatsApp (Meta error 131026). The merchant calls the customer. | `WhatsAppWebhookService`, `VerificationSendService` |
@@ -472,6 +473,22 @@ The response under `GET /api/verifications/:id/deposit` contains the current dep
 
 Akeed publishes the amount and currency to the Shopify order metafield `akeed.cod_deposit`. The default Shopify order edit must yield exactly the same current total and outstanding amount. Stores that collect a separate COD balance confirm their handoff in Akeed. After either path, or a waiver with the full balance, the order can receive `Akeed: Verified`. Shipping messages use the published COD balance. An order change that invalidates the balance returns an unshipped order to merchant review.
 
+**Shopify status tags.** The order carries at most one deposit tag; Akeed removes the others when the state moves. Shipping workflows start from `Akeed: Verified`, which a deposit order never carries while it waits.
+
+| Tag | When |
+| --- | --- |
+| `Akeed: Waiting for deposit` | The request went out, or the merchant asked for a new receipt. |
+| `Akeed: Receipt to review` | A receipt waits for the merchant. |
+| `Akeed: Deposit Not Paid` | The unpaid deadline passed without a receipt. |
+| `Akeed: Deposit Received` | The merchant accepted the deposit. |
+| `Akeed: Verified` | The deposit is accepted or waived and the COD amount is ready. Removed again when an order change invalidates the amount. |
+
+**Order metafield.** `akeed.cod_deposit` is a JSON order metafield: `{ "orderTotalMinor": 100000, "depositReceivedMinor": 20000, "codToCollectMinor": 80000, "currency": "EGP" }`. Amounts are integer minor units, so `80000` is EGP 800. A waiver publishes the full total with `depositReceivedMinor: 0`. The field is deleted while the balance is under review and written again after it. Akeed records no payment or transaction in Shopify.
+
+**Release paths.** With the store's `discountOrder` on (the default), accepting the deposit edits the order with a line discount described `Akeed deposit (<deposit id>)`, reads it back, and releases it only when the total and outstanding amount equal `codToCollectMinor`. A refused edit leaves `handoffState` `edit_failed` until the merchant retries or confirms the handoff. With `discountOrder` off, nothing is edited: the merchant copies the COD amount into the shipping workflow, or maps the metafield, and confirms the handoff (`confirm_handoff`). The [support runbook](COD_DEPOSIT_SUPPORT_RUNBOOK.md#5-reusable-setup-check-for-a-merchant) has the setup check each store runs before live orders.
+
+**Switching it off.** A store's own switch stops new requests only: receipts still arrive and every decision works. With `DEPOSIT_REQUESTS_ENABLED=false`, new requests, receipt intake, deposit replies, automatic cancellation and order-change tracking stop, but waiting orders keep their records and the merchant can still accept (without a receipt), waive, confirm the handoff or cancel. `npm run test:contract:deposits` covers the release paths and this recovery; `npm run test:gate:e12` runs the deposit release gate.
+
 ## Merchant Controls
 
 Controls are edited from the Settings page and persisted on the `integrations` table through `PATCH /api/onboarding/settings`.
@@ -697,3 +714,7 @@ Manual end-to-end scenarios:
 | Late delivery/read after no-reply                             | Status stays `no_reply`.                                                                                                                 |
 | Late customer reply after no-reply but before merchant cancel | Status can become `confirmed` or customer `canceled`.                                                                                    |
 | Late customer reply after merchant cancel                     | Reply is ignored.                                                                                                                        |
+| Customer confirms, store asks a deposit (EGP 1,000 order, EGP 200 deposit) | Verification becomes `awaiting_deposit`, the deposit request replaces the thank-you, Shopify order is tagged `Akeed: Waiting for deposit`. |
+| Merchant accepts the deposit, discount on | Shopify order total and outstanding become EGP 800, `akeed.cod_deposit` shows `codToCollectMinor: 80000`, tags `Akeed: Deposit Received` and `Akeed: Verified`, verification `confirmed`. |
+| Merchant accepts the deposit, discount off | No edit; **Confirm COD amount** is required before `Akeed: Verified`. |
+| Merchant waives the deposit | No edit; the metafield carries the full total; `Akeed: Verified`. |

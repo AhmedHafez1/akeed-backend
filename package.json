@@ -60,6 +60,7 @@
     "test:contract:auto-cancellation": "jest --config ./test/jest-auto-cancellation-contract.json --runInBand",
     "test:contract:change-request-messaging": "jest --config ./test/jest-change-request-messaging-contract.json --runInBand",
     "test:contract:change-requests": "jest --config ./test/jest-change-requests-contract.json --runInBand",
+    "test:contract:deposits": "jest --config ./test/jest-deposits-contract.json --runInBand",
     "test:contract:change-request-reconfirmation": "jest --config ./test/jest-change-request-reconfirmation-contract.json --runInBand",
     "test:contract:billing-operations": "jest --config ./test/jest-standalone-billing-operations-contract.json --runInBand",
     "test:contract:billing-observability": "jest --config ./test/jest-billing-observability-contract.json --runInBand",
@@ -110,6 +111,7 @@
     "test:gate:e09": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e09-release-gate.ps1",
     "test:gate:e09:specs": "node --test scripts/test-e09-release-gate.test.cjs",
     "test:gate:e11": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e11-release-gate.ps1",
+    "test:gate:e12": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-e12-release-gate.ps1",
     "test:contract:own-number-pilot-reconcile": "jest --config ./test/jest-own-number-pilot-reconcile-contract.json --runInBand"
   },
   "dependencies": {

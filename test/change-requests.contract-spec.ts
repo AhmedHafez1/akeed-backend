@@ -212,6 +212,15 @@ async function statusOf(verificationId: string) {
   return row;
 }
 
+/**
+ * `markOrderChanged` stamps the database clock, while the sync compares the
+ * stamp with the host clock; backdate it so a container clock a few
+ * milliseconds ahead cannot defer the sync under test.
+ */
+async function dueNow(depositId: string) {
+  await client`UPDATE verification_deposits SET next_sync_at = now() - interval '1 second' WHERE id = ${depositId}`;
+}
+
 async function needsActionOf(verificationId: string, orgId = orgA) {
   return verificationsRepo.findNeedsActionReason(verificationId, orgId);
 }
@@ -1203,6 +1212,7 @@ describe('change requests against PostgreSQL', () => {
       expect(
         await deposits.markOrderChanged(orgA, integrationA, 'ext-' + orderId),
       ).toBe(true);
+      await dueNow(deposit.id);
       await workflow.sync(orgA, deposit.id);
       expect(await workflow.get(user, verificationId)).toMatchObject({
         handoffState: 'review_required',
@@ -1217,6 +1227,7 @@ describe('change requests against PostgreSQL', () => {
         .where(eq(tables.verifications.id, verificationId));
       const beforeReplay = actions.length;
       await deposits.markOrderChanged(orgA, integrationA, 'ext-' + orderId);
+      await dueNow(deposit.id);
       await workflow.sync(orgA, deposit.id);
       expect(actions.slice(beforeReplay)).toEqual([
         expect.objectContaining({ kind: 'inspect' }),
