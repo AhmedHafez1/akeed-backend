@@ -47,6 +47,35 @@ describe('canonical order rules', () => {
   });
 
   describe('parity between CreateManualOrderDto and CreateApiOrderDto', () => {
+    it.each([
+      ['0.001', ' lyd ', true],
+      ['9999999999.999', 'LYD', true],
+      ['0.000', 'LYD', false],
+      ['12.3456', 'LYD', false],
+      ['10000000000.001', 'LYD', false],
+      ['12.345', 'EGP', false],
+    ])(
+      'validates %s in %s through both input DTOs',
+      (totalPrice, currency, accepted) => {
+        const body = {
+          ...valid,
+          externalOrderId: '1001',
+          totalPrice,
+          currency,
+        };
+        for (const errors of [
+          validateSync(plainToInstance(CreateManualOrderDto, body)),
+          validateSync(plainToInstance(CreateApiOrderDto, body)),
+        ]) {
+          expect(
+            errors.every(
+              ({ property }) =>
+                property !== 'totalPrice' && property !== 'currency',
+            ),
+          ).toBe(accepted);
+        }
+      },
+    );
     it.each<[keyof typeof valid, string]>([
       ['totalPrice', '750'],
       ['totalPrice', '0.01'],

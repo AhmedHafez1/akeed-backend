@@ -64,6 +64,12 @@ describe('detectPhoneCountry', () => {
     expect(detect(['+971501234567', '00971521234567'])).toBe('AE');
   });
 
+  it('detects Libya from local and international mobile numbers', () => {
+    expect(detect(['0912345678', '+218912345678', '00218912345678'])).toBe(
+      'LY',
+    );
+  });
+
   it('goes with the majority of a mixed file', () => {
     expect(detect(['01012345678', '+966501234567', '0501234567'], 'SA')).toBe(
       'SA',

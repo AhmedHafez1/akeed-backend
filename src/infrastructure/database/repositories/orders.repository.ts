@@ -32,6 +32,16 @@ import { SYNTHETIC_TEST_ORDER_ID_PREFIX } from '../../../shared/commerce/synthet
 import { phoneRegion } from '../../../shared/services/phone.service';
 import type { CurrentOrderDetails } from '../../../shared/ports/current-order-source.port';
 
+function storedOrderTotal(
+  value: string | null | undefined,
+  currency: string | null | undefined,
+): string | null | undefined | SQL {
+  // Keep the original scale and PostgreSQL rounding for existing currencies.
+  return value == null || currency === 'LYD'
+    ? value
+    : sql`${value}::numeric(12, 2)`;
+}
+
 const dispatchCount = sql<number>`(
   SELECT count(*)::int
   FROM ${verificationMessageDispatches}
@@ -224,6 +234,7 @@ export class OrdersRepository {
   private insertOrder(data: typeof orders.$inferInsert) {
     return this.db.insert(orders).values({
       ...data,
+      totalPrice: storedOrderTotal(data.totalPrice, data.currency),
       customerCountry: data.customerCountry ?? phoneRegion(data.customerPhone),
     });
   }
@@ -279,7 +290,7 @@ export class OrdersRepository {
         customerPhone: details.customerPhone,
         customerCountry: phoneRegion(details.customerPhone),
         customerName: details.customerName ?? null,
-        totalPrice: details.totalPrice,
+        totalPrice: storedOrderTotal(details.totalPrice, details.currency),
         currency: details.currency,
         ...(details.paymentMethod
           ? { paymentMethod: details.paymentMethod }

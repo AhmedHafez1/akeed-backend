@@ -4,9 +4,9 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  Matches,
   MaxLength,
   MinLength,
+  Validate,
   ValidateBy,
   type ValidationOptions,
 } from 'class-validator';
@@ -18,12 +18,12 @@ import {
   CANONICAL_PAYMENT_METHOD_MAX_LENGTH,
   CANONICAL_PHONE_MAX_LENGTH,
   CANONICAL_PHONE_MIN_LENGTH,
-  CANONICAL_TOTAL_PRICE_PATTERN,
   isCanonicalOrderDate,
   normalizeCanonicalCurrency,
   normalizeCanonicalPaymentMethod,
   type CanonicalOrderCurrency,
 } from '../../../shared/commerce/canonical-order.rules';
+import { CanonicalOrderTotalValidator } from '../../../shared/commerce/canonical-order-total.validator';
 import {
   TrimOptionalString,
   TrimString,
@@ -77,9 +77,7 @@ export class CreateApiOrderDto {
 
   @TrimString()
   @IsString({ message: 'totalPrice must be a decimal string.' })
-  @Matches(CANONICAL_TOTAL_PRICE_PATTERN, {
-    message: 'totalPrice must be greater than zero with at most 2 decimals.',
-  })
+  @Validate(CanonicalOrderTotalValidator)
   totalPrice!: string;
 
   @Transform(({ value }) => normalizeCanonicalCurrency(value as unknown))

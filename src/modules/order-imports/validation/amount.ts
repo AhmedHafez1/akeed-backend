@@ -1,4 +1,5 @@
 import {
+  padOrderTotal,
   validateCanonicalTotalPrice,
   type CanonicalTotalPriceFailure,
 } from '../../../shared/commerce/canonical-order.rules';
@@ -31,7 +32,7 @@ function groupsOfThree(groups: readonly string[]): boolean {
  *   after a single one is a decimal (`750,5`), anything else is ambiguous.
  * - only `.`: one is a decimal; several must all group thousands.
  */
-function splitNumber(body: string): Split {
+function splitNumber(body: string, currency?: string): Split {
   const lastComma = body.lastIndexOf(',');
   const lastDot = body.lastIndexOf('.');
   if (lastComma >= 0 && lastDot >= 0) {
@@ -47,6 +48,8 @@ function splitNumber(body: string): Split {
     const groups = body.split(',');
     if (groups.length === 2 && /^\d{1,2}$/.test(groups[1]))
       return { integer: groups[0], fraction: groups[1] };
+    if (currency === 'LYD' && groups.length === 2 && /^\d{3}$/.test(groups[1]))
+      return 'AMOUNT_AMBIGUOUS';
     if (groupsOfThree(groups))
       return { integer: groups.join(''), fraction: '' };
     return 'AMOUNT_AMBIGUOUS';
@@ -62,7 +65,7 @@ function splitNumber(body: string): Split {
 }
 
 export interface ParsedAmount {
-  /** Two decimals, e.g. `750.50`. */
+  /** Padded to the order currency's precision. */
   totalPrice: string;
   /** A currency written in the amount cell, for rows without one. */
   currency: string | null;
@@ -72,29 +75,34 @@ export interface ParsedAmount {
  * The order amount (AC4): currency words stripped, separators resolved, then
  * checked by the manual form's own `totalPrice` rule.
  */
-export function validateAmount(cell: string): FieldResult<ParsedAmount> {
+export function validateAmount(
+  cell: string,
+  orderCurrency?: string,
+  stripped = stripCurrency(cell),
+): FieldResult<ParsedAmount> {
   const fail = (code: RowIssueCode): FieldResult<ParsedAmount> => ({
     ok: false,
     issue: { code, field: 'amount' },
   });
   if (!cell) return fail('AMOUNT_MISSING');
-  const { text, currency } = stripCurrency(cell);
+  const { text, currency } = stripped;
+  const effectiveCurrency = orderCurrency ?? currency ?? undefined;
   const match = NUMBER_TEXT.exec(text.replace(/\s+/g, ''));
   if (!match || !/\d/.test(match[2])) return fail('AMOUNT_INVALID');
 
-  const split = splitNumber(match[2]);
+  const split = splitNumber(match[2], effectiveCurrency);
   if (typeof split === 'string') return fail(split);
   const integer = split.integer.replace(/^0+(?=\d)/, '') || '0';
   const decimal = `${match[1] === '-' ? '-' : ''}${integer}${
     split.fraction ? `.${split.fraction}` : ''
   }`;
 
-  const verdict = validateCanonicalTotalPrice(decimal);
+  const verdict = validateCanonicalTotalPrice(decimal, effectiveCurrency);
   if (!verdict.ok) return fail(FAILURE_CODE[verdict.reason]);
   return {
     ok: true,
     value: {
-      totalPrice: `${integer}.${split.fraction.padEnd(2, '0')}`,
+      totalPrice: padOrderTotal(decimal, effectiveCurrency),
       currency,
     },
   };

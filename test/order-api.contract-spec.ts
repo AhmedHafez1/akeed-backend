@@ -479,4 +479,26 @@ describe('order API PostgreSQL contract', () => {
       );
     expect(crossed).toEqual([]);
   });
+
+  it('preserves LYD precision and replays equivalent decimal strings', async () => {
+    const merchant = await gate.merchant();
+    const body = order({
+      customerPhone: '+218912345678',
+      totalPrice: '12.3',
+      currency: 'LYD',
+    });
+    const key = `order-${randomUUID()}`;
+    await submit(merchant, body, key);
+    await expect(
+      submit(merchant, { ...body, totalPrice: '12.300' }, key),
+    ).resolves.toMatchObject({ duplicate: true });
+    await expect(
+      codeOf(submit(merchant, { ...body, totalPrice: '12.301' }, key)),
+    ).resolves.toBe('API_ORDER_IDEMPOTENCY_CONFLICT');
+
+    await gate.drain();
+    expect((await stateOf(merchant.orgId)).orders).toMatchObject([
+      { currency: 'LYD', totalPrice: '12.300' },
+    ]);
+  });
 });

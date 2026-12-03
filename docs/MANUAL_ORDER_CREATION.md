@@ -46,7 +46,7 @@ Successful durable acceptance returns HTTP `202`:
 
 The Standalone dashboard exposes a localized Arabic/English “New order” modal only when `page_context.permissions.can_create_manual_order` is explicitly `true` and the source is connected. The permission is true for owners/admins and false for viewers. Missing permission data fails closed. The embedded Shopify dashboard does not expose this action.
 
-The modal accepts COD orders only and supports `USD`, `EUR`, `EGP`, `SAR`, `AED`, `QAR`, `KWD`, `BHD`, `OMR`, `JOD`, and `MAD`. A supported configured shipping currency is selected initially; an unsupported or missing value does not invent a fallback.
+The modal accepts COD orders only and supports `USD`, `EUR`, `EGP`, `SAR`, `AED`, `QAR`, `KWD`, `BHD`, `OMR`, `JOD`, `MAD`, and `LYD`. Order totals allow up to three decimal places for `LYD` and up to two for other currencies. A supported configured shipping currency is selected initially; an unsupported or missing value does not invent a fallback.
 
 The browser creates the UUID only when the first valid request is sent and keeps it and the normalized submitted payload in component memory. It never stores the draft or token in local/session storage. Network failure, abort, the 30-second timeout, and `MANUAL_ORDER_ACCEPTANCE_FAILED` lock that exact snapshot and expose a same-token retry. Starting over requires a second localized confirmation because the earlier request may already have been accepted. Closing a failed modal preserves the retry state; closing an accepted modal or choosing “Create another order” resets fields and token.
 

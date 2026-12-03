@@ -164,6 +164,27 @@ describe('existing orders, L1 and L3 (AC10, AC11)', () => {
     expect(outcomeOf(rows[0].issues, true)).toBe('ready');
   });
 
+  it('compares the third LYD digit and ignores only trailing zeros', () => {
+    const rows = [
+      row(2, { ...order, currency: 'LYD', totalPrice: '12.300' }, null),
+      row(3, { ...order, currency: 'LYD', totalPrice: '12.301' }, null),
+      row(4, { ...order, currency: 'LYD', totalPrice: '12.302' }, null),
+    ];
+    applyExistingOrderMatches(rows, {
+      byExternalId: [],
+      recentByPhone: [
+        existing({ customerPhone: order.customerPhone, totalPrice: '12.30' }),
+        existing({ customerPhone: order.customerPhone, totalPrice: '12.301' }),
+      ],
+      recentByOrderNumber: [],
+    });
+    expect(rows.map(({ issues }) => issues.map(({ code }) => code))).toEqual([
+      ['POSSIBLE_DUPLICATE'],
+      ['POSSIBLE_DUPLICATE'],
+      [],
+    ]);
+  });
+
   it('matches an order number case-insensitively', () => {
     const rows = [row(2, { ...order, orderNumber: 'ord-7' }, 'ref:ord-7')];
     applyExistingOrderMatches(rows, {

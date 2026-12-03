@@ -120,6 +120,24 @@ describe('WooCommerceOrderNormalizer', () => {
     expect(findByIntegration).toHaveBeenCalledWith(INTEGRATION_ID, ORG_ID);
   });
 
+  it('normalizes a Libyan mobile and preserves a three-decimal LYD total', async () => {
+    const { normalizer } = createNormalizer();
+    const payload = stored(
+      placed(
+        { total: '0.001', currency: 'LYD' },
+        { country: 'LY', phone: '0912345678' },
+      ),
+    );
+
+    await expect(
+      normalizer.normalizeOrder(payload, INTEGRATION_ID, ORG_ID),
+    ).resolves.toMatchObject({
+      customerPhone: '+218912345678',
+      totalPrice: '0.001',
+      currency: 'LYD',
+    });
+  });
+
   it('takes the tenant from the queue, never from the payload', async () => {
     const { normalizer } = createNormalizer();
 

@@ -617,6 +617,7 @@ describe('WooCommerce webhook ingestion PostgreSQL contract', () => {
       tables.whatsappConnectionTemplates,
       // Read by the verification list in the order-details cases.
       tables.verificationAutoCancellations,
+      tables.verificationShippingNotifications,
       tables.orderImportBatches,
       tables.orderImportRows,
       tables.customerMessages,
@@ -653,8 +654,14 @@ describe('WooCommerce webhook ingestion PostgreSQL contract', () => {
       '0093_change_request_messaging.sql',
       '0094_change_request_reconfirmation.sql',
       '0095_change_request_notifications.sql',
+      '0111_outbound_webhooks.sql',
     ])
       await migrate(name);
+    await client.unsafe(`ALTER TABLE whatsapp_message_texts DROP CONSTRAINT whatsapp_message_texts_language_check;
+      ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'))`);
+    await migrate('0112_deposit_requests.sql');
+    await migrate('0113_deposit_receipts_and_handoff.sql');
+    await migrate('0114_lyd_order_totals.sql');
     // The WooCommerce tables as the migrations leave them. Applied twice,
     // as every suite that uses them does.
     for (let pass = 0; pass < 2; pass++) {

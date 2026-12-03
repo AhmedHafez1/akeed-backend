@@ -30,7 +30,7 @@
     {
       "name": "totalPrice",
       "required": true,
-      "rule": "A decimal **string** greater than zero with at most 2 decimals, for example `\"450.00\"`. A JSON number is rejected."
+      "rule": "A decimal **string** greater than zero with at most 2 decimals (3 for LYD), for example `\"450.00\"`. A JSON number is rejected."
     },
     {
       "name": "currency",
@@ -84,7 +84,8 @@
     "BHD",
     "OMR",
     "JOD",
-    "MAD"
+    "MAD",
+    "LYD"
   ],
   "orders": {
     "base": {
