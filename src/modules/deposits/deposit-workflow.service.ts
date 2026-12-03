@@ -61,6 +61,7 @@ export class DepositWorkflowService {
             contentType: receipt.content_type,
             expiresAt: receipt.expires_at,
             failureCode: receipt.failure_code,
+            receivedAt: new Date(receipt.received_at).toISOString(),
           }
         : null,
     };

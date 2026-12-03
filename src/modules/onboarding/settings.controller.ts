@@ -3,7 +3,9 @@ import {
   Controller,
   Get,
   Header,
+  HttpCode,
   Patch,
+  Post,
   UseGuards,
   UsePipes,
   ValidationPipe,
@@ -15,6 +17,7 @@ import type { SettingsResponseDto } from './dto/onboarding.dto';
 import { UpdateOnboardingSettingsDto } from './dto/onboarding.dto';
 import { OnboardingService } from './onboarding.service';
 import type { SourceHealthDto } from '../../shared/commerce/source-setup';
+import type { DepositPreview } from '../deposits/deposit-preview.service';
 
 @Controller('api/settings')
 @UseGuards(DualAuthGuard)
@@ -40,6 +43,20 @@ export class SettingsController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<SourceHealthDto> {
     return this.onboardingService.getSourceHealth(user);
+  }
+
+  /** Read only: previews the deposit request for unsaved settings. */
+  @Post('deposit/preview')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async previewDeposit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() payload: object,
+  ): Promise<DepositPreview> {
+    return this.onboardingService.previewDeposit(
+      user,
+      payload as { deposit?: unknown; language?: unknown },
+    );
   }
 
   @Patch()

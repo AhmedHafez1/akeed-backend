@@ -961,6 +961,41 @@ describe('change requests against PostgreSQL', () => {
       };
     }
 
+    it('filters Needs action to receipts to review before the limit, within one tenant', async () => {
+      // The deposit reasons need the deposit config; the shared repository has none.
+      const repo = new VerificationsRepository(db as never, {} as never);
+      const period = {
+        startAt: ago(24 * HOUR),
+        endAt: new Date(Date.now() + 24 * HOUR).toISOString(),
+      };
+      const reason = 'deposit_receipt_review' as const;
+      const before = await repo.countNeedsActionReason(orgA, period, reason);
+      const mine: Awaited<ReturnType<typeof waiting>>[] = [];
+      for (let i = 0; i < 4; i++)
+        mine.push(await waiting(orgA, integrationA, '889010'));
+      const foreign = await waiting(orgB, integrationB, '889010');
+      for (const entry of [...mine, foreign])
+        await client`UPDATE verification_deposits SET state = 'receipt_received', last_receipt_at = now() WHERE id = ${entry.deposit.id}`;
+
+      expect(await repo.countNeedsActionReason(orgA, period, reason)).toBe(
+        (before ?? 0) + 4,
+      );
+      const top = await repo.findNeedsActionTop(orgA, period, 3, reason);
+      expect(top).toHaveLength(3);
+      expect(top.every((row) => row.actionReason === reason)).toBe(true);
+      expect(top.map((row) => row.id)).not.toContain(foreign.verificationId);
+      expect(
+        await repo.countByOrg(orgA, undefined, period, undefined, { reason }),
+      ).toBe((before ?? 0) + 4);
+      expect(
+        await new VerificationsRepository(db as never).countNeedsActionReason(
+          orgA,
+          period,
+          reason,
+        ),
+      ).toBeNull();
+    });
+
     it('requires a direct quote with two stores and claims a duplicated receipt once', async () => {
       const first = await waiting(orgA, integrationA);
       const second = await waiting(orgB, integrationB);

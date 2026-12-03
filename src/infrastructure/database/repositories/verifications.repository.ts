@@ -48,6 +48,7 @@ import {
   NO_REPLY_CANCELLABLE_REASONS,
   NO_REPLY_CANCELLABLE_STATUSES,
   type NeedsActionReason,
+  type NeedsActionReasonFilter,
   type VerificationListTab,
 } from '../../../shared/verification/verification-needs-action';
 import type { OverviewCounts } from '../../../shared/verification/verification-metrics';
@@ -618,6 +619,31 @@ export class VerificationsRepository {
   }
 
   /**
+   * How many of the period's verifications wait on the merchant for one
+   * reason. Null when the reason cannot occur (deposits switched off).
+   */
+  async countNeedsActionReason(
+    orgId: string,
+    period: { startAt: string; endAt: string },
+    onlyReason: NeedsActionReasonFilter,
+  ): Promise<number | null> {
+    if (!this.depositConfig) return null;
+    const reason = needsActionReasonSql(true);
+    const [row] = await this.db
+      .select({ value: sql<number>`count(*)::int` })
+      .from(verifications)
+      .where(
+        and(
+          eq(verifications.orgId, orgId),
+          gte(verifications.createdAt, period.startAt),
+          lt(verifications.createdAt, period.endAt),
+          sql`${reason} = ${onlyReason}`,
+        ),
+      );
+    return row?.value ?? 0;
+  }
+
+  /**
    * Row counts for every confirmations tab in one scan.
    *
    * Built from the same conditions as the list (search excluded), so each
@@ -971,6 +997,7 @@ export class VerificationsRepository {
     orgId: string,
     period: { startAt: string; endAt: string },
     limit: number,
+    onlyReason?: NeedsActionReasonFilter,
   ): Promise<NeedsActionRow[]> {
     const reason = needsActionReasonSql(Boolean(this.depositConfig));
     return this.db
@@ -1013,7 +1040,9 @@ export class VerificationsRepository {
           eq(verifications.orgId, orgId),
           gte(verifications.createdAt, period.startAt),
           lt(verifications.createdAt, period.endAt),
-          sql`${reason} IS NOT NULL`,
+          onlyReason
+            ? sql`${reason} = ${onlyReason}`
+            : sql`${reason} IS NOT NULL`,
         ),
       )
       .orderBy(
@@ -1054,6 +1083,9 @@ export class VerificationsRepository {
         : undefined,
       refinement?.searchDigits
         ? orderSearchCondition(orgId, refinement.searchDigits)
+        : undefined,
+      refinement?.reason
+        ? sql`${needsActionReasonSql(Boolean(this.depositConfig))} = ${refinement.reason}`
         : undefined,
     ].filter(Boolean);
   }
@@ -1761,6 +1793,8 @@ export interface VerificationListRefinement {
   searchDigits?: string;
   /** Adds each row's `actionReason`. */
   withActionReason?: boolean;
+  /** Only rows waiting on the merchant for this reason. */
+  reason?: NeedsActionReasonFilter;
 }
 
 /** How one phone's real orders with an org ended. */

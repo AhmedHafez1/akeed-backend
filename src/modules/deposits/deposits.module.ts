@@ -1,4 +1,5 @@
 import { DepositReplyService } from './deposit-reply.service';
+import { DepositPreviewService } from './deposit-preview.service';
 import { AuthModule } from '../auth/auth.module';
 import { DepositWorkflowController } from './deposit-workflow.controller';
 import { DepositWorkflowService } from './deposit-workflow.service';
@@ -38,6 +39,7 @@ import { DepositSettingsService } from './deposit-settings.service';
   controllers: [DepositWorkflowController],
   providers: [
     DepositWorkflowService,
+    DepositPreviewService,
     {
       provide: DEPOSIT_RECEIPT_STORAGE,
       useClass: SupabaseDepositReceiptStorage,
@@ -53,6 +55,7 @@ import { DepositSettingsService } from './deposit-settings.service';
   ],
   exports: [
     DepositConfirmPlanner,
+    DepositPreviewService,
     DepositRequestService,
     DepositSettingsService,
   ],

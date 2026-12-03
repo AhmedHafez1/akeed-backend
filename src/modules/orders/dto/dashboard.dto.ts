@@ -8,8 +8,10 @@ import type { HeldOrdersState } from '../../../shared/verification/capacity-bloc
 import type { VerificationRowCapability } from '../../../shared/verification/verification-row-actions';
 import type { AutoCancelView } from '../../verifications/verification-schedule.policy';
 import {
+  NEEDS_ACTION_REASON_FILTERS,
   VERIFICATION_LIST_TABS,
   type NeedsActionReason,
+  type NeedsActionReasonFilter,
   type VerificationListTab,
 } from '../../../shared/verification/verification-needs-action';
 import type { CustomerHistory } from '../../../shared/verification/customer-history';
@@ -80,6 +82,11 @@ export class GetVerificationsQueryDto {
   @IsOptional()
   @IsIn(VERIFICATION_LIST_TABS)
   tab?: VerificationListTab;
+
+  /** Only orders waiting on the merchant for this reason. */
+  @IsOptional()
+  @IsIn(NEEDS_ACTION_REASON_FILTERS)
+  reason?: NeedsActionReasonFilter;
 
   /** Order number or phone. Digits and phone punctuation only. */
   @IsOptional()
@@ -411,6 +418,11 @@ export class GetVerificationOverviewQueryDto {
   @IsOptional()
   @IsIn(DASHBOARD_DATE_RANGE_VALUES)
   date_range?: DashboardDateRange;
+
+  /** Needs action items for one reason only, before the overview limit. */
+  @IsOptional()
+  @IsIn(NEEDS_ACTION_REASON_FILTERS)
+  reason?: NeedsActionReasonFilter;
 }
 
 export interface NeedsActionItemDto {
@@ -510,6 +522,10 @@ export interface VerificationOverviewDto {
   reply_time: { median_seconds: number | null; replies: number };
   needs_action: {
     count: number;
+    /** Receipts to review in the period; absent while deposits are off. */
+    receipts_to_review?: number;
+    /** The reason filter applied to the items, if any. */
+    reason?: NeedsActionReasonFilter;
     items: NeedsActionItemDto[];
   };
   /** Added by the controller from the caller's role. */

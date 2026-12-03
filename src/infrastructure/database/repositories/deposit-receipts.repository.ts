@@ -259,8 +259,9 @@ export class DepositReceiptsRepository {
       content_type: string | null;
       expires_at: string | Date;
       failure_code: string | null;
+      received_at: string | Date;
     }>(sql`
-      SELECT id, state, content_type, expires_at, failure_code
+      SELECT id, state, content_type, expires_at, failure_code, received_at
       FROM verification_deposit_receipts WHERE org_id = ${orgId} AND deposit_id = ${depositId}
       ORDER BY received_at DESC, id DESC LIMIT 1
     `);

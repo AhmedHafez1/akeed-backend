@@ -13,6 +13,10 @@ import { DepositSettingsService } from '../deposits/deposit-settings.service';
 import { DEPOSIT_SETTINGS_ERROR_CODES } from '../deposits/deposit-settings.policy';
 import type { DepositStore } from '../deposits/deposit-settings.service';
 import {
+  DepositPreviewService,
+  type DepositPreview,
+} from '../deposits/deposit-preview.service';
+import {
   CREDITS_PER_AKEED_MESSAGE,
   CREDITS_PER_OWN_NUMBER_MESSAGE,
 } from '../../shared/billing/merchant-credits';
@@ -165,6 +169,7 @@ export class OnboardingService {
     private readonly sendingAvailability?: SendingAvailabilityService,
     @Optional() private readonly planNotices?: PlanRequiredNoticesRepository,
     @Optional() private readonly depositSettings?: DepositSettingsService,
+    @Optional() private readonly depositPreview?: DepositPreviewService,
   ) {}
 
   async getState(user: AuthenticatedUser): Promise<OnboardingStateDto> {
@@ -367,6 +372,32 @@ export class OnboardingService {
   ): Promise<Pick<SettingsResponseDto, 'deposit'>> {
     const view = await this.depositSettings?.view(integration);
     return view ? { deposit: view } : {};
+  }
+
+  /**
+   * The deposit request for the merchant's unsaved settings and a sample
+   * order. Read only: nothing is saved, queued or charged.
+   */
+  async previewDeposit(
+    user: AuthenticatedUser,
+    payload: { deposit?: unknown; language?: unknown },
+  ): Promise<DepositPreview> {
+    const integration = await this.onboardingState.resolveCurrentIntegration(
+      user,
+      { allowDisconnected: true },
+    );
+    if (!this.depositPreview)
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Deposit requests are not available for this store',
+        code: DEPOSIT_SETTINGS_ERROR_CODES.unavailable,
+      });
+    return this.depositPreview.preview(
+      integration,
+      payload.deposit,
+      payload.language,
+    );
   }
 
   private async prepareDepositSettings(

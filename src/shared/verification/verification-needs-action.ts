@@ -34,6 +34,15 @@ export const NEEDS_ACTION_REASONS = [
 export type NeedsActionReason = (typeof NEEDS_ACTION_REASONS)[number];
 
 /**
+ * Reasons the merchant can filter Needs action by. Narrow on purpose: each one
+ * is a server-side filter applied before paging and the overview limit.
+ */
+export const NEEDS_ACTION_REASON_FILTERS = ['deposit_receipt_review'] as const;
+
+export type NeedsActionReasonFilter =
+  (typeof NEEDS_ACTION_REASON_FILTERS)[number];
+
+/**
  * Reasons the merchant may cancel for: the customer never answered, or their
  * number cannot receive WhatsApp and the merchant settled it by phone. A
  * `no_reply` order whose automatic cancellation failed at the store is still

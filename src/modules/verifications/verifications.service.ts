@@ -432,10 +432,14 @@ export class VerificationsService {
     // A held order has no verification, so it belongs to no outcome tab, and
     // it has not been messaged, so a search for "who did we message" skips it.
     const wantsHeld =
-      (!statuses || statuses.includes(HELD_STATUS)) && !tab && !searchDigits;
+      (!statuses || statuses.includes(HELD_STATUS)) &&
+      !tab &&
+      !searchDigits &&
+      !query.reason;
     const importBatchId = query.importBatchId;
-    const refinement = { tab, searchDigits, withActionReason: true };
-    const reuseTabCount = !statuses && !searchDigits;
+    const reason = query.reason;
+    const refinement = { tab, searchDigits, reason, withActionReason: true };
+    const reuseTabCount = !statuses && !searchDigits && !reason;
 
     const pageStartedAt = Date.now();
     const [
@@ -705,6 +709,7 @@ export class VerificationsService {
       canceledValue,
       replyTiming,
       topRows,
+      receiptsToReview,
       budget,
       depositCounts,
     ] = await Promise.all([
@@ -716,6 +721,12 @@ export class VerificationsService {
         orgId,
         period,
         NEEDS_ACTION_TOP_LIMIT,
+        query.reason,
+      ),
+      this.verificationsRepo.countNeedsActionReason(
+        orgId,
+        period,
+        'deposit_receipt_review',
       ),
       source ? this.readCapacityBudget(orgId, source, new Date(now)) : null,
       this.deposits?.counts(orgId, period.startAt, period.endAt),
@@ -781,6 +792,10 @@ export class VerificationsService {
       },
       needs_action: {
         count: counts.needsAction,
+        ...(receiptsToReview === null
+          ? {}
+          : { receipts_to_review: receiptsToReview }),
+        ...(query.reason ? { reason: query.reason } : {}),
         items: topRows.map((row) => ({
           ...this.toNeedsActionItem(
             row,
