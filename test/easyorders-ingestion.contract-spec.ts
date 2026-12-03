@@ -663,8 +663,15 @@ describe('EasyOrders webhook ingestion PostgreSQL contract', () => {
       '0093_change_request_messaging.sql',
       '0094_change_request_reconfirmation.sql',
       '0095_change_request_notifications.sql',
+      '0111_outbound_webhooks.sql',
+      '0114_lyd_order_totals.sql',
     ])
       await migrate(name);
+    // Dispatch reads include the deposit identity added after this fixture's original base.
+    await client.unsafe(`ALTER TABLE whatsapp_message_texts DROP CONSTRAINT whatsapp_message_texts_language_check;
+      ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'))`);
+    await migrate('0112_deposit_requests.sql');
+    await migrate('0113_deposit_receipts_and_handoff.sql');
     // The story's own migrations, twice: both must be re-runnable.
     for (let pass = 0; pass < 2; pass++) {
       await migrate('0047_easyorders_connection.sql');
@@ -694,6 +701,33 @@ describe('EasyOrders webhook ingestion PostgreSQL contract', () => {
   });
 
   describe('a cash-on-delivery order', () => {
+    it.each([123.456, '123.456'])(
+      'stores and sends the full LYD total %j',
+      async (total_cost) => {
+        const merchant = await connectMerchant({
+          orderSettings: { currency: 'LYD', phoneCountry: 'LY' },
+        });
+        const payload = orderFor(merchant, { phone: '0912345678', total_cost });
+
+        if (typeof total_cost === 'string') {
+          orderAnswers.set(payload.id, () => Response.json(payload));
+          await deliverOrder(merchant, { ...payload, total_cost: undefined });
+        } else {
+          await deliverOrder(merchant, payload);
+        }
+        expect(await drain()).toEqual([{ kind: 'done' }]);
+
+        expect(await ordersOf(merchant)).toMatchObject([
+          {
+            customer_phone: '+218912345678',
+            total_price: '123.456',
+            currency: 'LYD',
+          },
+        ]);
+        expect(sends).toHaveLength(1);
+        expect(sends[0].totalPrice).toContain('123.456');
+      },
+    );
     it('becomes one order and one verification, sent once from the Akeed sender', async () => {
       const merchant = await connectMerchant();
       const payload = orderFor(merchant);

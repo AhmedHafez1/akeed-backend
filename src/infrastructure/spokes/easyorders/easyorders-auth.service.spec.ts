@@ -423,7 +423,10 @@ describe('EasyOrdersAuthService', () => {
   });
 
   describe('saveOrderSettings', () => {
-    it('stores the currency and phone country in canonical form', async () => {
+    it.each([
+      ['EGP', 'EG'],
+      ['LYD', 'LY'],
+    ])('stores %s and %s in canonical form', async (currency, phoneCountry) => {
       const { service, connections } = createService();
       connections.saveOrderSettings.mockResolvedValue(true);
       connections.getOverview.mockResolvedValue({
@@ -434,13 +437,13 @@ describe('EasyOrdersAuthService', () => {
       });
 
       await service.saveOrderSettings(owner, {
-        currency: 'egp',
-        phoneCountry: 'eg',
+        currency: currency.toLowerCase(),
+        phoneCountry: phoneCountry.toLowerCase(),
       });
 
       expect(connections.saveOrderSettings).toHaveBeenCalledWith(ORG_ID, {
-        currency: 'EGP',
-        phoneCountry: 'EG',
+        currency,
+        phoneCountry,
       });
     });
 

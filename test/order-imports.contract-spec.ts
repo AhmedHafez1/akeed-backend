@@ -436,6 +436,7 @@ describe('order imports PostgreSQL contract', () => {
         '0111_outbound_webhooks.sql',
         '0112_deposit_requests.sql',
         '0113_deposit_receipts_and_handoff.sql',
+        '0114_lyd_order_totals.sql',
       ]) {
         for (const statement of readFileSync(
           resolve(__dirname, '../drizzle', migration),
@@ -443,9 +444,13 @@ describe('order imports PostgreSQL contract', () => {
         ).split('--> statement-breakpoint')) {
           if (statement.trim() && appliesToBase(migration, statement)) {
             // Recent migrations qualify public tables; keep them in this fixture's schema.
-            const isolatedStatement = /^009[89]_/.test(migration)
-              ? statement.replace(/\bpublic\./g, '')
-              : statement;
+            const isolatedStatement = migration.startsWith('0114_')
+              ? statement
+                  .replaceAll('"public"', `"${namespace}"`)
+                  .replaceAll("'public.", `'${namespace}.`)
+              : /^009[89]_/.test(migration)
+                ? statement.replace(/\bpublic\./g, '')
+                : statement;
             await client.unsafe(isolatedStatement);
           }
         }

@@ -209,6 +209,20 @@ describe('name (AC3)', () => {
 });
 
 describe('amount (AC4, epic Data catalogue)', () => {
+  it('accepts a dotted LYD amount and refuses an ambiguous comma', () => {
+    expect(validateAmount('LYD 1,234.567')).toEqual({
+      ok: true,
+      value: { totalPrice: '1234.567', currency: 'LYD' },
+    });
+    expect(validateAmount('1,234', 'LYD')).toMatchObject({
+      ok: false,
+      issue: { code: 'AMOUNT_AMBIGUOUS' },
+    });
+    expect(validateAmount('1,234', 'EGP')).toMatchObject({
+      ok: true,
+      value: { totalPrice: '1234.00' },
+    });
+  });
   it.each([
     ['750', '750.00', null],
     ['750.5', '750.50', null],
@@ -529,6 +543,43 @@ describe('validateRow', () => {
       'SAR',
     );
     expect(run({ ...goodRow, currency: '' }).normalized.currency).toBe('EGP');
+  });
+
+  it('resolves the import currency before checking LYD precision', () => {
+    const libyanOrder = { ...goodRow, phone: '0912345678', total: '0.001' };
+    const defaults = {
+      ...options,
+      country: 'LY',
+      defaultCurrency: 'LYD',
+    } as const;
+    expect(
+      run({ ...libyanOrder, currency: '' }, { options: defaults }),
+    ).toMatchObject({
+      outcome: 'ready',
+      normalized: {
+        customerPhone: '+218912345678',
+        currency: 'LYD',
+        totalPrice: '0.001',
+      },
+    });
+    expect(
+      run(
+        { ...libyanOrder, currency: '', total: 'LYD 0.001' },
+        { options: { ...defaults, defaultCurrency: 'EGP' } },
+      ),
+    ).toMatchObject({
+      outcome: 'ready',
+      normalized: { currency: 'LYD', totalPrice: '0.001' },
+    });
+    expect(
+      run(
+        { ...libyanOrder, currency: 'EGP', total: 'LYD 0.001' },
+        { options: defaults },
+      ).issues,
+    ).toContainEqual({
+      field: 'amount',
+      code: 'AMOUNT_TOO_PRECISE',
+    });
   });
 
   it('keeps parser issues: a truncated mapped cell is invalid, an unmapped one is not', () => {

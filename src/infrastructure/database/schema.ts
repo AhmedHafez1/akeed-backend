@@ -1097,7 +1097,7 @@ export const orders = pgTable(
     customerPhone: text('customer_phone').notNull(),
     customerName: text('customer_name'),
     customerEmail: text('customer_email'),
-    totalPrice: numeric('total_price', { precision: 12, scale: 2 }),
+    totalPrice: numeric('total_price'),
     currency: text().default('SAR'),
     paymentMethod: text('payment_method'),
     rawPayload: jsonb('raw_payload'),
@@ -1126,6 +1126,10 @@ export const orders = pgTable(
     }).defaultNow(),
   },
   (table) => [
+    check(
+      'orders_total_price_precision_check',
+      sql`abs(${table.totalPrice}) < 10000000000 AND scale(${table.totalPrice}) <= CASE WHEN ${table.currency} = 'LYD' THEN 3 ELSE 2 END`,
+    ),
     index('idx_orders_org_created_id').using(
       'btree',
       table.orgId.asc().nullsLast().op('uuid_ops'),

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CodStatus } from '../interfaces/commerce-source.interface';
 import { appendPaymentSignal, classifyCodStatus } from './payment-signals';
+import { padOrderTotal } from './canonical-order.rules';
 
 /**
  * Every channel a Standalone order can enter through. All of them share one
@@ -135,7 +136,7 @@ export function buildStandaloneOrderEnvelope(params: {
     orderNumber: order.orderNumber,
     customerPhone: order.customerPhone,
     customerName: order.customerName,
-    totalPrice: Number(order.totalPrice).toFixed(2),
+    totalPrice: padOrderTotal(order.totalPrice, order.currency),
     currency: order.currency,
     paymentMethod: order.paymentMethod,
     paymentSignals,

@@ -59,7 +59,7 @@ const client = postgres(isolatedDatabaseUrl(), {
 const database = drizzle(client, { schema });
 const repository = new EasyOrdersConnectionsRepository(
   database,
-  standaloneCreditBillingConfigService(),
+  standaloneCreditBillingConfigService({ STANDALONE_FREE_GRANT: '100' }),
 );
 let created = false;
 
@@ -442,6 +442,7 @@ describe('EasyOrders connection PostgreSQL contract', () => {
         '0048_easyorders_ingestion.sql',
         '0050_easyorders_disconnect.sql',
         '0062_easyorders_webhook_cleanup.sql',
+        '0110_basic_allowance_country.sql',
       ]) {
         for (const statement of readFileSync(
           resolve(__dirname, '../drizzle', migration),

@@ -82,8 +82,8 @@ The merchant can override any column, set the import country, default currency a
 ## Row normalization
 
 - **Phone.** One phone column per import. Normalized to E.164 through `PhoneService`. `+` or `00` keeps its own country; otherwise the import country applies (store country, else `EG`). Egyptian numbers that lost the leading zero are repaired. A mobile or fixed-line-or-mobile number is required. Issues: `PHONE_MISSING`, `PHONE_INVALID`, `PHONE_NOT_MOBILE`, `PHONE_MULTIPLE`, `PHONE_SCIENTIFIC_NOTATION`.
-- **Currency.** Row currency column, else a code or symbol in the amount cell, else the import default (store `shippingCurrency`, or the import country's currency). Supported: `USD EUR EGP SAR AED QAR KWD BHD OMR JOD MAD`.
-- **Amount.** Greater than 0, at most 2 decimals and 10 integer digits. Arabic digits and separators are understood. A lone comma that could be thousands or decimals is `AMOUNT_AMBIGUOUS`.
+- **Currency.** Row currency column, else a code or symbol in the amount cell, else the import default (store `shippingCurrency`, or the import country's currency). Supported: `USD EUR EGP SAR AED QAR KWD BHD OMR JOD MAD LYD`.
+- **Amount.** Greater than 0, at most 10 integer digits and 2 decimals (3 for LYD). Arabic digits and separators are understood. A single comma followed by 3 digits in an LYD amount is `AMOUNT_AMBIGUOUS`. Write `1234.567` for a three-decimal total.
 - **Date.** ISO, `d/m/y` or an Excel serial. More than 1 day in the future is invalid. Older than `BULK_IMPORT_MAX_ORDER_AGE_DAYS` (default 7) is excluded.
 - **Payment.** Each distinct value is classified COD, not COD or unknown, and the merchant overrides it. A blank cell uses the merchant's blank-payment choice, else the store's `assumeCodWhenPaymentMissing`.
 

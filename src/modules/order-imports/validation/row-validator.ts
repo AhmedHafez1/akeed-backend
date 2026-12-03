@@ -9,7 +9,7 @@ import type {
   ImportOptions,
 } from '../mapping/mapping-rules';
 import { validateAmount } from './amount';
-import { resolveCurrency } from './currency';
+import { resolveCurrency, stripCurrency } from './currency';
 import { validateOrderDate } from './date';
 import {
   isRowIssueCode,
@@ -137,15 +137,21 @@ export function validateRow(
   if (name.ok) normalized.customerName = name.value;
   else issues.push(name.issue);
 
-  const amount = validateAmount(cell(mapping.amount));
+  const amountCell = cell(mapping.amount);
+  const stripped = stripCurrency(amountCell);
+  const currency = resolveCurrency(
+    cell(mapping.currency),
+    stripped.currency,
+    options.defaultCurrency,
+  );
+  const amount = validateAmount(
+    amountCell,
+    currency.ok ? currency.value : options.defaultCurrency,
+    stripped,
+  );
   if (amount.ok) normalized.totalPrice = amount.value.totalPrice;
   else issues.push(amount.issue);
 
-  const currency = resolveCurrency(
-    cell(mapping.currency),
-    amount.ok ? amount.value.currency : null,
-    options.defaultCurrency,
-  );
   if (currency.ok) normalized.currency = currency.value;
   else issues.push(currency.issue);
 

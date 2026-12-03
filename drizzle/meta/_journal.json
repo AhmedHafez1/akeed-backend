@@ -806,6 +806,13 @@
       "when": 1796688000000,
       "tag": "0113_deposit_receipts_and_handoff",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1796774400000,
+      "tag": "0114_lyd_order_totals",
+      "breakpoints": true
     }
   ]
 }

@@ -501,6 +501,7 @@ export function releaseGateHarness(
       ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'))`);
     await migrate('0112_deposit_requests.sql');
     await migrate('0113_deposit_receipts_and_handoff.sql');
+    await migrate('0114_lyd_order_totals.sql');
     for (const name of [
       '0037_order_import_batches.sql',
       '0038_order_import_validation_version.sql',

@@ -6,7 +6,7 @@ import type {
 } from '../../../modules/webhook-queue/interfaces/webhook-normalizer.interface';
 import {
   CANONICAL_NAME_MAX_LENGTH,
-  CANONICAL_TOTAL_PRICE_PATTERN,
+  validateCanonicalTotalPrice,
   fitsCanonicalOrderNumber,
   isCanonicalCurrency,
 } from '../../../shared/commerce/canonical-order.rules';
@@ -170,7 +170,7 @@ export class WooCommerceOrderNormalizer implements WebhookOrderNormalizer {
     if (!phone.ok) return this.skip(orgId, integrationId, 'invalid_phone');
 
     const totalPrice = text(order.total);
-    if (!CANONICAL_TOTAL_PRICE_PATTERN.test(totalPrice))
+    if (!validateCanonicalTotalPrice(totalPrice, currency).ok)
       return this.skip(orgId, integrationId, 'invalid_amount');
 
     const orderNumber = text(order.number);

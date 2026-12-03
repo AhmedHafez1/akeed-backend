@@ -148,6 +148,9 @@ describe('EasyOrdersOrderNormalizer', () => {
     ['an international number', '+966512345678', 'EG', '+966512345678'],
     ['a 00-prefixed number', '00966512345678', 'EG', '+966512345678'],
     ['a local Saudi number', '0512345678', 'SA', '+966512345678'],
+    ['a local Libyan number', '0912345678', 'LY', '+218912345678'],
+    ['a Libyan number with +218', '+218912345678', 'LY', '+218912345678'],
+    ['a Libyan number with 00218', '00218912345678', 'LY', '+218912345678'],
   ])(
     'reads %s in the integration’s phone country',
     async (_label, phone, phoneCountry, e164) => {
@@ -204,6 +207,21 @@ describe('EasyOrdersOrderNormalizer', () => {
     await expect(
       normalize({ ...fixture, total_cost: 99.5 }),
     ).resolves.toMatchObject({ totalPrice: '99.50' });
+  });
+
+  it('refuses a Libyan landline and an LYD total with excess precision', async () => {
+    const { normalize } = createNormalizer({
+      connection: connection({ currency: 'LYD', phoneCountry: 'LY' }),
+    });
+
+    await expect(
+      normalize({ ...fixture, phone: '0212345678' }),
+    ).resolves.toMatchObject({ skipped: true, reason: 'invalid_phone' });
+    for (const total_cost of [1.2345, '1.2345']) {
+      await expect(
+        normalize({ ...fixture, phone: '0912345678', total_cost }),
+      ).resolves.toMatchObject({ skipped: true, reason: 'invalid_amount' });
+    }
   });
 
   it('passes a non-COD method through for the eligibility strategy to judge', async () => {

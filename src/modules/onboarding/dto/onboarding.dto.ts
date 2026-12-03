@@ -68,6 +68,7 @@ export const AUTOMATION_TIMEZONES = [
   'Asia/Amman',
   'Africa/Cairo',
   'Africa/Casablanca',
+  'Africa/Tripoli',
   'UTC',
 ] as const;
 export type AutomationTimezone = (typeof AUTOMATION_TIMEZONES)[number];

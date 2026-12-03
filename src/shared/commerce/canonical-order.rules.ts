@@ -21,6 +21,13 @@ export const CANONICAL_EXTRA_TEXT_MAX_LENGTH = 1_000;
 export const CANONICAL_TOTAL_PRICE_PATTERN =
   /^(?=.{1,13}$)(?!0+(?:\.0{1,2})?$)(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/;
 
+const LYD_TOTAL_PRICE_PATTERN =
+  /^(?!0+(?:\.0{1,3})?$)(?:0|[1-9]\d{0,9})(?:\.\d{1,3})?$/;
+
+export function orderTotalDecimalPlaces(currency: string | undefined): number {
+  return currency === 'LYD' ? 3 : 2;
+}
+
 export const CANONICAL_ORDER_CURRENCIES = [
   'USD',
   'EUR',
@@ -33,6 +40,7 @@ export const CANONICAL_ORDER_CURRENCIES = [
   'OMR',
   'JOD',
   'MAD',
+  'LYD',
 ] as const;
 export type CanonicalOrderCurrency =
   (typeof CANONICAL_ORDER_CURRENCIES)[number];
@@ -50,6 +58,7 @@ export const COUNTRY_CURRENCIES: Readonly<
   OM: 'OMR',
   JO: 'JOD',
   MA: 'MAD',
+  LY: 'LYD',
 };
 
 /** The payment method the manual form submits for cash on delivery. */
@@ -120,15 +129,27 @@ const SIGNED_DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
  */
 export function validateCanonicalTotalPrice(
   value: string,
+  currency?: string,
 ): CanonicalTotalPriceResult {
-  if (CANONICAL_TOTAL_PRICE_PATTERN.test(value)) return { ok: true };
+  const pattern =
+    currency === 'LYD'
+      ? LYD_TOTAL_PRICE_PATTERN
+      : CANONICAL_TOTAL_PRICE_PATTERN;
+  if (pattern.test(value)) return { ok: true };
   const match = SIGNED_DECIMAL.exec(value);
   if (!match) return { ok: false, reason: 'malformed' };
   const [, sign, integer, fraction = ''] = match;
   if (sign || /^0*$/.test(integer + fraction))
     return { ok: false, reason: 'not_positive' };
-  if (fraction.length > 2) return { ok: false, reason: 'too_precise' };
+  if (fraction.length > orderTotalDecimalPlaces(currency))
+    return { ok: false, reason: 'too_precise' };
   if (integer.replace(/^0+(?=\d)/, '').length > 10)
     return { ok: false, reason: 'too_large' };
   return { ok: false, reason: 'malformed' };
+}
+
+/** Validated decimal text, padded without passing through a floating point number. */
+export function padOrderTotal(value: string, currency?: string): string {
+  const [whole, fraction = ''] = value.split('.');
+  return `${whole}.${fraction.padEnd(orderTotalDecimalPlaces(currency), '0')}`;
 }

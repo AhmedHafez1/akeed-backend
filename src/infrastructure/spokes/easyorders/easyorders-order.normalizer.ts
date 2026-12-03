@@ -8,7 +8,10 @@ import type {
   WebhookNormalizationResult,
   WebhookOrderNormalizer,
 } from '../../../modules/webhook-queue/interfaces/webhook-normalizer.interface';
-import { CANONICAL_TOTAL_PRICE_PATTERN } from '../../../shared/commerce/canonical-order.rules';
+import {
+  padOrderTotal,
+  validateCanonicalTotalPrice,
+} from '../../../shared/commerce/canonical-order.rules';
 import {
   toOrderLineItems,
   type OrderLineItemInput,
@@ -56,12 +59,15 @@ function text(value: unknown): string {
 }
 
 /** `total_cost` is a bare number; it is stored as decimal text. */
-function toDecimalText(value: unknown): string | null {
+function toDecimalText(value: unknown, currency: string): string | null {
   const amount =
     typeof value === 'number' && Number.isFinite(value)
-      ? value.toFixed(2)
+      ? currency === 'LYD'
+        ? String(value)
+        : value.toFixed(2)
       : text(value);
-  return CANONICAL_TOTAL_PRICE_PATTERN.test(amount) ? amount : null;
+  if (!validateCanonicalTotalPrice(amount, currency).ok) return null;
+  return currency === 'LYD' ? padOrderTotal(amount, currency) : amount;
 }
 
 function hasAmount(value: unknown): boolean {
@@ -152,7 +158,7 @@ export class EasyOrdersOrderNormalizer implements WebhookOrderNormalizer {
       connection.phoneCountry,
     );
     if (!phone.ok) return this.skip(orgId, integrationId, 'invalid_phone');
-    const totalPrice = toDecimalText(order.total_cost);
+    const totalPrice = toDecimalText(order.total_cost, connection.currency);
     if (!totalPrice) return this.skip(orgId, integrationId, 'invalid_amount');
 
     const paymentMethod = text(order.payment_method);

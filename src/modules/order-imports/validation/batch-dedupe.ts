@@ -118,9 +118,11 @@ export interface ExistingOrders {
 }
 
 function sameAmount(order: ExistingOrderMatch, totalPrice: string): boolean {
+  const stripPadding = (amount: string) =>
+    amount.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
   return (
     order.totalPrice !== null &&
-    Number(order.totalPrice).toFixed(2) === totalPrice
+    stripPadding(order.totalPrice) === stripPadding(totalPrice)
   );
 }
 

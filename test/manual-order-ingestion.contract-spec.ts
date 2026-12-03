@@ -147,6 +147,7 @@ describe('manual order ingestion PostgreSQL contract', () => {
         shipping_region text,
         shipping_address text,
         customer_country varchar(2),
+        source_reference text,
         customer_language varchar(35),
         is_test boolean DEFAULT false NOT NULL,
         created_at timestamptz DEFAULT now(),
@@ -252,6 +253,14 @@ describe('manual order ingestion PostgreSQL contract', () => {
     ).split('--> statement-breakpoint')) {
       if (statement.trim()) await client.unsafe(statement);
     }
+    await client.unsafe(
+      readFileSync(
+        resolve(__dirname, '../drizzle/0114_lyd_order_totals.sql'),
+        'utf8',
+      )
+        .replaceAll('"public"', `"${namespace}"`)
+        .replaceAll("'public.", `'${namespace}.`),
+    );
   });
 
   afterAll(async () => {
