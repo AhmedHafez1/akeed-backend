@@ -6,6 +6,7 @@ import { runMigrations } from './infrastructure/database/migrate';
 import { applyOrderApiEdge } from './modules/order-api/edge/order-api.edge';
 import { applyWooCommerceWebhookEdge } from './infrastructure/spokes/woocommerce/woocommerce-webhook.edge';
 import { applyMetaWebhookEdge } from './infrastructure/spokes/meta/meta-webhook.edge';
+import { applyShopifyWebhookEdge } from './infrastructure/spokes/shopify/shopify-webhook.edge';
 import {
   buildBackendLog,
   normalizeError,
@@ -26,6 +27,8 @@ async function bootstrap() {
   applyWooCommerceWebhookEdge(app);
   // Likewise: Meta sends bodies larger than the app-wide limit.
   applyMetaWebhookEdge(app);
+  // Likewise: a large Shopify order is over the app-wide limit.
+  applyShopifyWebhookEdge(app);
   const adapterHost = app.get(HttpAdapterHost);
   app.useGlobalFilters(new GlobalExceptionFilter(adapterHost));
   app.useGlobalPipes(
