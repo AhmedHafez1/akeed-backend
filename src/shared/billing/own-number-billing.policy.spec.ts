@@ -157,8 +157,8 @@ describe('own-number billing policy', () => {
       ['starter', 40, 100],
       // Basic's template is its highest country allowance.
       ['basic', 400, 2000],
-      ['pro', 1000, 5000],
-      ['business', 2500, 20000],
+      ['pro', 1000, 30000],
+      ['business', 2500, 30000],
     ] as const)(
       '%s gives %i Akeed and %i own-number messages',
       (planId, akeed, own) => {
@@ -167,13 +167,14 @@ describe('own-number billing policy', () => {
       },
     );
 
-    it('keeps plan ids and prices, and every own-number pool is finite', () => {
+    it('keeps plan ids and prices, and every own-number pool is finite (Lite has none)', () => {
       const plans = resolveBillingPlans({
         currencyCode: 'USD',
         testMode: true,
       });
       expect(plans.map((plan) => [plan.id, plan.amount])).toEqual([
         ['starter', 0],
+        ['lite', 3.99],
         ['basic', 9.99],
         ['pro', 22.99],
         ['business', 49.99],
@@ -182,9 +183,17 @@ describe('own-number billing policy', () => {
         expect(Number.isSafeInteger(plan.ownNumberIncludedVerifications)).toBe(
           true,
         );
-        expect(plan.ownNumberIncludedVerifications).toBeGreaterThan(0);
+        expect(plan.ownNumberIncludedVerifications).toBeGreaterThanOrEqual(
+          plan.id === 'lite' ? 0 : 1,
+        );
       }
-      expect(BILLING_PLAN_IDS).toEqual(['starter', 'basic', 'pro', 'business']);
+      expect(BILLING_PLAN_IDS).toEqual([
+        'starter',
+        'lite',
+        'basic',
+        'pro',
+        'business',
+      ]);
     });
 
     it('gives no own-number pool without a plan', () => {
@@ -194,8 +203,8 @@ describe('own-number billing policy', () => {
     it.each([
       ['starter', 60, 200],
       ['basic', 300, 2000],
-      ['pro', 1000, 5000],
-      ['business', 2500, 20000],
+      ['pro', 1000, 30000],
+      ['business', 2500, 30000],
     ] as const)(
       '%s: each pool pays for its own sender, an own number spills into the Akeed pool',
       (_, akeedLimit, ownLimit) => {

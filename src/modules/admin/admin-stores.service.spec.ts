@@ -333,6 +333,7 @@ describe('AdminStoresService', () => {
     expect(derivation.lowBalanceThreshold).toBe(10);
     expect(Object.keys(derivation.planLimits)).toEqual([
       'starter',
+      'lite',
       'basic',
       'pro',
       'business',
@@ -530,7 +531,9 @@ describe('AdminStoresService', () => {
     expect(findStorePage).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Object),
-      expect.objectContaining({ paidPlanIds: ['basic', 'pro', 'business'] }),
+      expect.objectContaining({
+        paidPlanIds: ['lite', 'basic', 'pro', 'business'],
+      }),
     );
   });
 

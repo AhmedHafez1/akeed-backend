@@ -233,9 +233,9 @@ beforeAll(async () => {
     { id: orgB, name: 'Store B', slug: `store-${orgB}` },
   ]);
   await client`
-    INSERT INTO integrations (id, org_id, platform_type, platform_store_url, is_active)
-    VALUES (${integrationA}, ${orgA}, 'shopify', 'ship-a.myshopify.com', true),
-           (${integrationB}, ${orgB}, 'shopify', 'ship-b.myshopify.com', true)`;
+    INSERT INTO integrations (id, org_id, platform_type, platform_store_url, is_active, billing_plan_id)
+    VALUES (${integrationA}, ${orgA}, 'shopify', 'ship-a.myshopify.com', true, 'pro'),
+           (${integrationB}, ${orgB}, 'shopify', 'ship-b.myshopify.com', true, 'pro')`;
 
   // Twice, to prove it re-runs.
   await migrate('0106_shipping_notifications.sql');

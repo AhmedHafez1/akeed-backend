@@ -53,6 +53,10 @@ import {
 } from '../../shared/messaging/template-registry.types';
 import { MessageImprovementSwitches } from '../../shared/config/message-improvement-switches';
 import { acknowledgmentPreferenceUpdates } from '../../shared/messaging/acknowledgment-preference';
+import {
+  assertPlanFeatureAvailable,
+  type PlanFeature,
+} from '../../shared/billing/plan-features.policy';
 import { MESSAGE_IMPROVEMENT_SWITCHES_OFF } from '../../shared/config/whatsapp-template.config';
 import {
   TEMPLATE_REGISTRY_PORT,
@@ -183,6 +187,19 @@ export class OnboardingStateService {
     if (payload.avgShippingCost !== undefined) {
       updates.avgShippingCost = payload.avgShippingCost.toFixed(2);
     }
+
+    this.assertPlanFeatureTurnOn(
+      integration,
+      'thank_you',
+      integration.acknowledgmentEnabled,
+      payload.acknowledgmentEnabled,
+    );
+    this.assertPlanFeatureTurnOn(
+      integration,
+      'reminder',
+      integration.followUpEnabled,
+      payload.followUpEnabled,
+    );
 
     if (payload.acknowledgmentEnabled !== undefined) {
       Object.assign(
@@ -416,6 +433,21 @@ export class OnboardingStateService {
     };
   }
 
+  /**
+   * Refuses switching on a feature the store's plan doesn't include. A value
+   * that is already on passes, so saving the whole form after a move to a
+   * smaller plan still works; sending checks the plan again.
+   */
+  private assertPlanFeatureTurnOn(
+    integration: IntegrationRecord,
+    feature: PlanFeature,
+    current: boolean | null | undefined,
+    next: boolean | undefined,
+  ): void {
+    if (next !== true || current === true) return;
+    assertPlanFeatureAvailable(integration, feature);
+  }
+
   /** Shipping notifications exist for this store: the switch and a source. */
   private shippingAvailable(integration: IntegrationRecord): boolean {
     return this.shipping?.isAvailableFor(integration.platformType) === true;
@@ -439,6 +471,12 @@ export class OnboardingStateService {
         code: 'SETTINGS_SHIPPING_NOTIFICATIONS_UNAVAILABLE',
       });
     }
+    this.assertPlanFeatureTurnOn(
+      integration,
+      'shipping',
+      integration.shippingNotificationsEnabled,
+      payload.shippingNotificationsEnabled,
+    );
     if (payload.shippingNotificationsEnabled !== undefined)
       updates.shippingNotificationsEnabled =
         payload.shippingNotificationsEnabled;

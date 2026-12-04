@@ -7,6 +7,7 @@ import { computeDepositMinor, toMinorUnits } from './deposit-amount.policy';
 /** Why a confirmed order is not asked for a deposit. Logged, never shown. */
 export type DepositSkipReason =
   | 'switch_off'
+  | 'plan_locked'
   | 'store_unavailable'
   | 'setting_off'
   | 'not_confirm'
@@ -20,6 +21,8 @@ export type DepositSkipReason =
 export interface DepositEligibilityFacts {
   /** `DEPOSIT_REQUESTS_ENABLED`. */
   switchOn: boolean;
+  /** The store's plan includes deposits. Omitted means it does. */
+  planAllows?: boolean;
   /** The store's deposit currency; null when its platform or country has none. */
   depositCurrency: string | null;
   settings: DepositSettings | null;
@@ -55,6 +58,7 @@ export function decideDepositEligibility(
     reason,
   });
   if (!facts.switchOn) return skip('switch_off');
+  if (facts.planAllows === false) return skip('plan_locked');
   if (!facts.depositCurrency) return skip('store_unavailable');
   const settings = facts.settings;
   if (

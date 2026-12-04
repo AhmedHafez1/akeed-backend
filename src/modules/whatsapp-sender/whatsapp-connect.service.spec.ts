@@ -182,7 +182,10 @@ describe('WhatsappConnectService', () => {
   ) {
     const f = fakes(state);
     const setupQueue = { enqueueSetup: jest.fn().mockResolvedValue(true) };
-    const sources = { findActiveByOrg: jest.fn().mockResolvedValue([]) };
+    const sources = {
+      findActiveByOrg: jest.fn().mockResolvedValue([]),
+      findByOrg: jest.fn().mockResolvedValue([]),
+    };
     jest
       .spyOn(global, 'fetch')
       .mockImplementation(f.meta.fetch as typeof fetch);
@@ -259,6 +262,8 @@ describe('WhatsappConnectService', () => {
         {
           platformType: 'shopify',
           platformStoreUrl: 'synthetic.myshopify.com',
+          billingPlanId: 'basic',
+          legacyPlanFeatures: [],
         },
       ]);
       const { signupTicket, returnUrl } = await claimed(s);
@@ -325,6 +330,51 @@ describe('WhatsappConnectService', () => {
   });
 
   describe('issueTicket', () => {
+    it.each([
+      ['lite', 'basic'],
+      ['starter', 'basic'],
+    ])(
+      'refuses a Shopify store on %s, offering %s',
+      async (billingPlanId, requiredPlanId) => {
+        const s = setup();
+        s.sources.findActiveByOrg.mockResolvedValue([
+          {
+            id: 'int-1',
+            orgId: ORG,
+            isActive: true,
+            platformType: 'shopify',
+            billingPlanId,
+            legacyPlanFeatures: [],
+          },
+        ]);
+        const error: unknown = await s.service.issueTicket(owner(), 'en').then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(error).toBeInstanceOf(HttpException);
+        expect((error as HttpException).getResponse()).toMatchObject({
+          code: 'WHATSAPP_CONNECT_PLAN_LOCKED',
+          requiredPlanId,
+        });
+        expect(s.ticketsRepo.issue).not.toHaveBeenCalled();
+      },
+    );
+
+    it('lets a Starter store keep connecting when it had its own number', async () => {
+      const s = setup();
+      s.sources.findActiveByOrg.mockResolvedValue([
+        {
+          id: 'int-1',
+          orgId: ORG,
+          isActive: true,
+          platformType: 'shopify',
+          billingPlanId: 'starter',
+          legacyPlanFeatures: ['own_number'],
+        },
+      ]);
+      await expect(s.service.issueTicket(owner(), 'en')).resolves.toBeDefined();
+    });
+
     it('gives an owner a 10-minute link on the configured origin, storing only a hash', async () => {
       const s = setup();
       const issued = await s.service.issueTicket(owner(), 'ur');

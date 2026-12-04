@@ -336,6 +336,10 @@ describe('/api/whatsapp-sender', () => {
       appId: null,
       configId: null,
       canConnect: false,
+
+      planLocked: false,
+
+      requiredPlanId: null,
       alerts: [],
       sendingEnabled: false,
       lastAcceptedSend: null,
@@ -358,6 +362,10 @@ describe('/api/whatsapp-sender', () => {
       appId: '9876543210',
       configId: '1234567890',
       canConnect: true,
+
+      planLocked: false,
+
+      requiredPlanId: null,
       alerts: [],
       sendingEnabled: false,
       lastAcceptedSend: null,
@@ -389,6 +397,10 @@ describe('/api/whatsapp-sender', () => {
         appId: '9876543210',
         configId: '1234567890',
         canConnect: true,
+
+        planLocked: false,
+
+        requiredPlanId: null,
         alerts: [],
         sendingEnabled: false,
         lastAcceptedSend: null,
@@ -421,6 +433,10 @@ describe('/api/whatsapp-sender', () => {
         appId: '9876543210',
         configId: '1234567890',
         canConnect: role === 'owner',
+
+        planLocked: false,
+
+        requiredPlanId: null,
         alerts: [],
         sendingEnabled: false,
         lastAcceptedSend: null,

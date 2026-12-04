@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import { NormalizedOrder } from '../../shared/interfaces/order.interface';
 import { OrdersRepository } from '../../infrastructure/database/repositories/orders.repository';
 import { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
@@ -249,6 +250,7 @@ export class VerificationHubService {
     let followUpDueAt: Date | null = null;
     if (
       integration.followUpEnabled &&
+      isPlanFeatureAvailable(integration, 'reminder') &&
       !params.reminderAlreadySent &&
       (integration.followUpDelayMinutes ?? 0) > 0
     ) {

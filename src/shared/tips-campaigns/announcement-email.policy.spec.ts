@@ -5,7 +5,10 @@ import {
   type AnnouncementEmail,
 } from './announcement-email.policy';
 import { INTERFACE_LOCALES } from '../i18n/interface-locales';
-import { resolveOwnNumberIncludedVerifications } from '../billing/billing-plan';
+import {
+  isOwnNumberUnlimited,
+  resolveOwnNumberIncludedVerifications,
+} from '../billing/billing-plan';
 
 const email: AnnouncementEmail = {
   translations: [
@@ -40,7 +43,13 @@ describe('announcement personalization', () => {
   it.each(INTERFACE_LOCALES)(
     'builds all five billing samples with Western digits in %s',
     (locale) => {
-      for (const plan of ['starter', 'basic', 'pro', 'business'] as const) {
+      for (const plan of [
+        'starter',
+        'lite',
+        'basic',
+        'pro',
+        'business',
+      ] as const) {
         const line = announcementPlanLine(
           locale,
           { platformType: 'shopify', billingPlanId: plan },
@@ -48,9 +57,10 @@ describe('announcement personalization', () => {
         );
         expect(line).not.toBeNull();
         const numbers = line!.replace(/[^0-9]/g, '');
-        expect(numbers).toContain(
-          String(resolveOwnNumberIncludedVerifications(plan)),
-        );
+        const own = resolveOwnNumberIncludedVerifications(plan);
+        if (isOwnNumberUnlimited(plan) || own === 0)
+          expect(numbers).not.toContain(String(own === 0 ? 30000 : own));
+        else expect(numbers).toContain(String(own));
         expect(line).not.toMatch(/[٠-٩۰-۹]/);
       }
       expect(
@@ -66,10 +76,17 @@ describe('announcement personalization', () => {
     expect(
       announcementPlanLine(
         'es',
+        { platformType: 'shopify', billingPlanId: 'starter' },
+        200,
+      ),
+    ).toContain('100');
+    expect(
+      announcementPlanLine(
+        'es',
         { platformType: 'shopify', billingPlanId: 'business' },
         200,
       ),
-    ).toContain('20,000');
+    ).toContain('2,500');
     expect(
       announcementPlanLine(
         'es',
@@ -77,6 +94,29 @@ describe('announcement personalization', () => {
         300,
       ),
     ).toContain('1.5 EGP');
+  });
+  it('shows own number on Pro and Scale as unlimited and leaves it out on Lite', () => {
+    for (const billingPlanId of ['pro', 'business']) {
+      const line = announcementPlanLine(
+        'en',
+        { platformType: 'shopify', billingPlanId },
+        200,
+      );
+      expect(line).toContain('unlimited messages from your own number');
+      expect(line).not.toContain('30,000');
+    }
+    const lite = announcementPlanLine(
+      'en',
+      {
+        platformType: 'shopify',
+        billingPlanId: 'lite',
+        allowanceCountryCode: 'EG',
+      },
+      200,
+    );
+    expect(lite).toBe(
+      "Your plan includes 150 messages from Akeed's number per 30-day billing period.",
+    );
   });
   it('uses configured prepaid pricing and rejects unsupported Shopify plans', () => {
     expect(

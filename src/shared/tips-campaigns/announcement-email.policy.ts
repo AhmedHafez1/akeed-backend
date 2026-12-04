@@ -5,6 +5,7 @@ import {
 import {
   isBillingPlanId,
   isOneTimeBillingPlan,
+  isOwnNumberUnlimited,
   resolvePeriodicPlanAllowances,
 } from '../billing/billing-plan';
 import { resolveAllowanceCountry } from '../billing/basic-allowance-countries';
@@ -115,6 +116,10 @@ const planCopy: Record<
   InterfaceLocale,
   {
     pool: (own: string, shared: string, period: string) => string;
+    /** Pro and Scale: own-number messages are shown as unlimited. */
+    unlimitedPool: (shared: string, period: string) => string;
+    /** A plan without own number (Lite). */
+    sharedOnly: (shared: string, period: string) => string;
     once: string;
     cycle: string;
     /** Both are prices of one message, already formatted. */
@@ -125,6 +130,10 @@ const planCopy: Record<
   en: {
     pool: (a, b, p) =>
       `Your plan includes ${a} messages from your own number ${p}, on top of ${b} from Akeed's number, at the same plan price.`,
+    unlimitedPool: (b, p) =>
+      `Your plan includes unlimited messages from your own number, on top of ${b} from Akeed's number ${p}, at the same plan price.`,
+    sharedOnly: (b, p) =>
+      `Your plan includes ${b} messages from Akeed's number ${p}.`,
     once: 'one-time',
     cycle: 'per 30-day billing period',
     prepaid: (a, b) =>
@@ -134,6 +143,9 @@ const planCopy: Record<
   ar: {
     pool: (a, b, p) =>
       `تشمل خطتك ${a} رسالة من رقمك ${p}، إضافةً إلى ${b} رسالة من رقم أكيد، وبسعر الخطة نفسه.`,
+    unlimitedPool: (b, p) =>
+      `تشمل خطتك رسائل غير محدودة من رقمك، إضافةً إلى ${b} رسالة من رقم أكيد ${p}، وبسعر الخطة نفسه.`,
+    sharedOnly: (b, p) => `تشمل خطتك ${b} رسالة من رقم أكيد ${p}.`,
     once: 'لمرة واحدة',
     cycle: 'لكل فترة فوترة مدتها 30 يومًا',
     prepaid: (a, b) =>
@@ -143,6 +155,10 @@ const planCopy: Record<
   ur: {
     pool: (a, b, p) =>
       `اسی پلان کی قیمت پر آپ کے نمبر سے ${a} پیغامات ${p} شامل ہیں، Akeed کے نمبر سے ${b} پیغامات کے علاوہ۔`,
+    unlimitedPool: (b, p) =>
+      `اسی پلان کی قیمت پر آپ کے نمبر سے لامحدود پیغامات شامل ہیں، Akeed کے نمبر سے ${b} پیغامات ${p} کے علاوہ۔`,
+    sharedOnly: (b, p) =>
+      `آپ کے پلان میں Akeed کے نمبر سے ${b} پیغامات ${p} شامل ہیں۔`,
     once: 'صرف ایک بار',
     cycle: 'ہر 30 دن کی بلنگ مدت میں',
     prepaid: (a, b) =>
@@ -152,6 +168,10 @@ const planCopy: Record<
   es: {
     pool: (a, b, p) =>
       `Tu plan incluye ${a} mensajes desde tu número ${p}, además de ${b} desde el número de Akeed, al mismo precio del plan.`,
+    unlimitedPool: (b, p) =>
+      `Tu plan incluye mensajes ilimitados desde tu número, además de ${b} desde el número de Akeed ${p}, al mismo precio del plan.`,
+    sharedOnly: (b, p) =>
+      `Tu plan incluye ${b} mensajes desde el número de Akeed ${p}.`,
     once: 'por única vez',
     cycle: 'por período de facturación de 30 días',
     prepaid: (a, b) =>
@@ -161,6 +181,10 @@ const planCopy: Record<
   fr: {
     pool: (a, b, p) =>
       `Votre forfait comprend ${a} messages depuis votre numéro ${p}, en plus des ${b} messages depuis le numéro d’Akeed, au même prix.`,
+    unlimitedPool: (b, p) =>
+      `Votre forfait comprend des messages illimités depuis votre numéro, en plus des ${b} messages depuis le numéro d’Akeed ${p}, au même prix.`,
+    sharedOnly: (b, p) =>
+      `Votre forfait comprend ${b} messages depuis le numéro d’Akeed ${p}.`,
     once: 'en une seule fois',
     cycle: 'par période de facturation de 30 jours',
     prepaid: (a, b) =>
@@ -170,6 +194,9 @@ const planCopy: Record<
   tr: {
     pool: (a, b, p) =>
       `Planınız aynı fiyatla kendi numaranızdan ${a} mesaj ${p} içerir; Akeed numarasından ${b} mesaja ek olarak.`,
+    unlimitedPool: (b, p) =>
+      `Planınız aynı fiyatla kendi numaranızdan sınırsız mesaj içerir; Akeed numarasından ${p} ${b} mesaja ek olarak.`,
+    sharedOnly: (b, p) => `Planınız Akeed numarasından ${p} ${b} mesaj içerir.`,
     once: 'tek seferlik',
     cycle: 'her 30 günlük fatura döneminde',
     prepaid: (a, b) =>
@@ -216,11 +243,16 @@ export function announcementPlanLine(
       billingActivatedAt: source.billingActivatedAt,
     },
   );
-  return copy.pool(
-    number(allowance.ownNumberIncludedLimit),
-    number(allowance.includedLimit),
-    isOneTimeBillingPlan(source.billingPlanId) ? copy.once : copy.cycle,
-  );
+  const period = isOneTimeBillingPlan(source.billingPlanId)
+    ? copy.once
+    : copy.cycle;
+  const shared = number(allowance.includedLimit);
+  // The own-number fair-use cap is never shown to merchants.
+  if (isOwnNumberUnlimited(source.billingPlanId))
+    return copy.unlimitedPool(shared, period);
+  if (allowance.ownNumberIncludedLimit <= 0)
+    return copy.sharedOnly(shared, period);
+  return copy.pool(number(allowance.ownNumberIncludedLimit), shared, period);
 }
 
 export const escapeAnnouncementHtml = (value: string) =>

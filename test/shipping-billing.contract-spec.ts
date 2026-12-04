@@ -233,7 +233,16 @@ async function migrateAgain(name: string) {
       'utf8',
     )
       .split('--> statement-breakpoint')
-      .filter((part) => part.trim());
+      .filter((part) => part.trim())
+      // The harness base already holds the deposit texts (0112, 0113), whose
+      // wider purpose check replaces 0107's; keep it.
+      .filter(
+        (part) =>
+          !(
+            name.startsWith('0107_') &&
+            part.includes('whatsapp_message_texts_purpose_check')
+          ),
+      );
     for (const statement of statements) await tx.unsafe(statement);
   });
 }

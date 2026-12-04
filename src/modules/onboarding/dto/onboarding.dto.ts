@@ -1,4 +1,8 @@
 import type { CreditAccountStatus } from '../../../shared/ports/credit-accounting.port';
+import type {
+  PlanFeature,
+  PlanFeatureAccess,
+} from '../../../shared/billing/plan-features.policy';
 import type { UsagePools } from '../../../shared/billing/usage-pools';
 import { BILLING_PLAN_IDS } from '../../../shared/billing/billing-plan';
 import type { BillingManagement } from '../../../shared/billing/entitlement';
@@ -477,6 +481,10 @@ export interface OnboardingBillingPlanDto {
    * country. `includedVerifications` is already this store's own number.
    */
   allowanceVariesByCountry?: boolean;
+  /** The features this plan includes, beyond confirmation. */
+  features: PlanFeature[];
+  /** Own-number messages are shown as unlimited (Pro and Scale). */
+  ownNumberUnlimited: boolean;
 }
 
 export interface OnboardingBillingPlansResponseDto {
@@ -525,6 +533,11 @@ export interface SettingsResponseDto {
   deposit?: DepositSettingsView;
   /** The store's logo and banner, and whether the banner is sent. */
   branding: MerchantBrandingDto;
+  /**
+   * Whether the store's plan includes each feature, and which plan to offer
+   * when it doesn't. Non-Shopify stores have every feature.
+   */
+  planFeatures: Record<PlanFeature, PlanFeatureAccess>;
   billing: {
     plans: OnboardingBillingPlanDto[];
     isFreePlanClaimed: boolean;

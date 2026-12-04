@@ -11,6 +11,7 @@ import { buildBackendLog } from '../../shared/logging/backend-log.util';
 import type { AuthenticatedUser } from '../auth/guards/dual-auth.guard';
 import { assertOrganizationWriteAllowed } from '../auth/organization-role';
 import type { WhatsappConnectionSettingsDto } from './dto/whatsapp-connection-settings.dto';
+import { assertPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 
 export function whatsappConnectionSettingsError(
   code:
@@ -69,6 +70,8 @@ export class WhatsappConnectionSettingsService {
         },
         HttpStatus.CONFLICT,
       );
+    if (settings.thankYouEnabled && !source.integration.acknowledgmentEnabled)
+      assertPlanFeatureAvailable(source.integration, 'thank_you');
     const saved = await this.integrations.updateAcknowledgmentPreference(
       user.orgId,
       source.integration.id,

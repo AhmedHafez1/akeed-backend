@@ -6,6 +6,7 @@ import {
 import { ChangeRequestTemplatesService } from '../change-requests/change-request-templates.service';
 import { customerRecipientHash } from '../../shared/messaging/change-request-messaging';
 import type { CreditDenialCode } from '../../shared/billing/credit-eligibility';
+import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   isCapacityBlockReason,
@@ -649,6 +650,7 @@ export class VerificationSendService {
         : await this.senderResolver.resolve({
             orgId: order.orgId,
             template,
+            ownNumberAllowed: isPlanFeatureAvailable(integration, 'own_number'),
           });
     // A shipping message is text only and has its own buttons.
     if (shipping) {

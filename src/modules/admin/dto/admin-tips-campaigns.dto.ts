@@ -276,6 +276,7 @@ export class AdminTipsOrganizationsQueryDto {
 export class AdminAnnouncementPreviewDto {
   @IsIn(['en', 'ar', 'ur', 'es', 'fr', 'tr'])
   locale: 'en' | 'ar' | 'ur' | 'es' | 'fr' | 'tr' = 'en';
-  @IsIn(['starter', 'basic', 'pro', 'business', 'prepaid'])
-  sample: 'starter' | 'basic' | 'pro' | 'business' | 'prepaid' = 'basic';
+  @IsIn(['starter', 'lite', 'basic', 'pro', 'business', 'prepaid'])
+  sample: 'starter' | 'lite' | 'basic' | 'pro' | 'business' | 'prepaid' =
+    'basic';
 }

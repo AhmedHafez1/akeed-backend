@@ -1,4 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
+import { resolveOwnNumberPlanAccess } from './own-number-plan-access';
 import { WhatsappSenderReadRepository } from '../../infrastructure/database/repositories/whatsapp-sender-read.repository';
 import { canWriteOrganization } from '../auth/organization-role';
 import { SenderAlertService } from './sender-alert.service';
@@ -20,6 +22,8 @@ const UNAVAILABLE: WhatsappSenderAvailabilityDto = {
   appId: null,
   configId: null,
   canConnect: false,
+  planLocked: false,
+  requiredPlanId: null,
   alerts: [],
 };
 
@@ -29,6 +33,7 @@ export class WhatsappSenderService {
     private readonly config: ConfigService,
     private readonly alerts: SenderAlertService,
     @Optional() private readonly reads?: WhatsappSenderReadRepository,
+    @Optional() private readonly integrations?: IntegrationsRepository,
   ) {}
 
   /**
@@ -58,12 +63,17 @@ export class WhatsappSenderService {
       !config.connectPageBaseUrl
     )
       return { ...UNAVAILABLE, ...facts };
+    const plan = this.integrations
+      ? await resolveOwnNumberPlanAccess(this.integrations, user)
+      : { available: true, requiredPlanId: null };
     return {
       ...facts,
       available: true,
       appId: config.metaAppId,
       configId: config.embeddedSignupConfigId,
-      canConnect: canChangeWhatsappConnection(user.role),
+      canConnect: plan.available && canChangeWhatsappConnection(user.role),
+      planLocked: !plan.available,
+      requiredPlanId: plan.requiredPlanId,
     };
   }
 

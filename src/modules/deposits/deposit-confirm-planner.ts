@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import { ConfigService } from '@nestjs/config';
 import { VerificationDepositsRepository } from '../../infrastructure/database/repositories/verification-deposits.repository';
 import { readDepositRequestsConfig } from '../../shared/config/deposit-requests.config';
@@ -47,6 +48,7 @@ export class DepositConfirmPlanner {
     const country = resolveDepositCountry(facts.store);
     const decision = decideDepositEligibility({
       switchOn,
+      planAllows: isPlanFeatureAvailable(facts.store, 'deposits'),
       depositCurrency: country?.country.currency ?? null,
       settings: facts.store.isActive ? facts.settings : null,
       intent: 'confirmed',

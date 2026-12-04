@@ -1,4 +1,5 @@
 import { ChangeRequestReconfirmationService } from '../verification-core/change-request-reconfirmation.service';
+import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { DelayedError, Job } from 'bullmq';
@@ -319,6 +320,21 @@ export class VerificationAutomationProcessor extends WorkerHost {
           verificationId: verification.id,
           orgId: verification.orgId,
           reason: 'follow_up_disabled',
+        }),
+      );
+      return;
+    }
+
+    // A store that moved to a plan without the reminder stops sending it,
+    // including reminders scheduled before the move.
+    if (!isPlanFeatureAvailable(integration, 'reminder')) {
+      this.logger.log(
+        buildBackendLog(VerificationAutomationProcessor.name, {
+          action: 'verification-automation-follow-up',
+          outcome: 'skipped',
+          verificationId: verification.id,
+          orgId: verification.orgId,
+          reason: 'plan_locked',
         }),
       );
       return;

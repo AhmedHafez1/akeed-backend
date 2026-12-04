@@ -140,6 +140,7 @@ export const integrationOnboardingStatus = pgEnum(
 
 export const integrationBillingPlanId = pgEnum('integration_billing_plan_id', [
   'starter',
+  'lite',
   'basic',
   'pro',
   'business',
@@ -708,6 +709,14 @@ export const integrations = pgTable(
       .notNull(),
     billingPlanId: integrationBillingPlanId('billing_plan_id'),
     pendingBillingPlanId: integrationBillingPlanId('pending_billing_plan_id'),
+    /**
+     * Plan features a Shopify Starter store had switched on when plan locks
+     * started; it keeps them while it stays on Starter.
+     */
+    legacyPlanFeatures: text('legacy_plan_features')
+      .array()
+      .default(sql`'{}'::text[]`)
+      .notNull(),
     shopifySubscriptionId: text('shopify_subscription_id'),
     billingStatus: text('billing_status'),
     billingInitiatedAt: timestamp('billing_initiated_at', {

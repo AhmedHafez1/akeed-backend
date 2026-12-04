@@ -295,6 +295,10 @@ describe('order imports PostgreSQL contract', () => {
       // and 0107, 0108 and 0109 (shipping messages) change no store column.
       // Outbound webhooks have their own contract; only 0111's orders column
       // applies here. Deposit requests (0112) change no import table.
+      // The base has no billing plan column: only 0115's store column applies,
+      // and 0116's plan backfill does not.
+      (migration.startsWith('0115_') && statement.includes('ALTER TYPE')) ||
+      migration.startsWith('0116_') ||
       (migration.startsWith('0111_') &&
         !statement.includes('ALTER TABLE "orders"')) ||
       migration.startsWith('0112_') ||
@@ -437,6 +441,8 @@ describe('order imports PostgreSQL contract', () => {
         '0112_deposit_requests.sql',
         '0113_deposit_receipts_and_handoff.sql',
         '0114_lyd_order_totals.sql',
+        '0115_lite_plan.sql',
+        '0116_legacy_plan_features_backfill.sql',
       ]) {
         for (const statement of readFileSync(
           resolve(__dirname, '../drizzle', migration),
@@ -444,7 +450,7 @@ describe('order imports PostgreSQL contract', () => {
         ).split('--> statement-breakpoint')) {
           if (statement.trim() && appliesToBase(migration, statement)) {
             // Recent migrations qualify public tables; keep them in this fixture's schema.
-            const isolatedStatement = migration.startsWith('0114_')
+            const isolatedStatement = /^011[45]_/.test(migration)
               ? statement
                   .replaceAll('"public"', `"${namespace}"`)
                   .replaceAll("'public.", `'${namespace}.`)

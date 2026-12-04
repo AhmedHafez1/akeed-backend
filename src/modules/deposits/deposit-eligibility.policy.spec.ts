@@ -45,6 +45,7 @@ describe('decideDepositEligibility', () => {
 
   it.each<[string, Partial<DepositEligibilityFacts>]>([
     ['switch_off', { switchOn: false }],
+    ['plan_locked', { planAllows: false }],
     ['store_unavailable', { depositCurrency: null }],
     ['setting_off', { settings: { ...settings, enabled: false } }],
     ['setting_off', { settings: null }],

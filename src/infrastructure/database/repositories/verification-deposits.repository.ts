@@ -45,6 +45,8 @@ export interface DepositConfirmFacts {
     allowanceCountryCode: string | null;
     merchantWhatsappPhone: string | null;
     countryCode: string | null;
+    billingPlanId: string | null;
+    legacyPlanFeatures: string[];
   };
   settings: DepositSettings;
 }
@@ -235,6 +237,8 @@ export class VerificationDepositsRepository {
         allowanceCountryCode: integrations.allowanceCountryCode,
         merchantWhatsappPhone: integrations.merchantWhatsappPhone,
         countryCode: integrations.countryCode,
+        billingPlanId: integrations.billingPlanId,
+        legacyPlanFeatures: integrations.legacyPlanFeatures,
         settings: integrationDepositSettings,
       })
       .from(verifications)
@@ -284,6 +288,8 @@ export class VerificationDepositsRepository {
         allowanceCountryCode: row.allowanceCountryCode,
         merchantWhatsappPhone: row.merchantWhatsappPhone,
         countryCode: row.countryCode,
+        billingPlanId: row.billingPlanId,
+        legacyPlanFeatures: row.legacyPlanFeatures,
       },
       settings: depositSettingsFromRow(row.settings),
     };

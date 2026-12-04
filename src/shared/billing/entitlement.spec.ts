@@ -18,8 +18,8 @@ const now = new Date('2026-05-15T00:00:00Z');
 describe('provider-neutral entitlement policy', () => {
   it.each([
     ['basic', 300, 1000],
-    ['pro', 1000, 5000],
-    ['business', 2500, 20000],
+    ['pro', 1000, 30000],
+    ['business', 2500, 30000],
   ])(
     'uses the existing %s quota',
     (billingPlanId, includedLimit, ownNumberIncludedLimit) => {
@@ -266,8 +266,8 @@ describe('provider-neutral entitlement policy', () => {
     });
 
     it.each([
-      ['pro', 1000, 5000],
-      ['business', 2500, 20000],
+      ['pro', 1000, 30000],
+      ['business', 2500, 30000],
     ])('leaves %s unchanged in every country', (plan, akeed, own) => {
       for (const country of ['EG', 'MA', 'PK', null])
         expect(

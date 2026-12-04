@@ -121,14 +121,15 @@ describe('onboarding.service.helpers', () => {
   });
 
   describe('resolveBillingPlans', () => {
-    it('returns all four plans in order', () => {
+    it('returns all five plans in order', () => {
       const plans = resolveBillingPlans({
         currencyCode: 'USD',
         testMode: false,
       });
-      expect(plans).toHaveLength(4);
+      expect(plans).toHaveLength(5);
       expect(plans.map((p) => p.id)).toEqual([
         'starter',
+        'lite',
         'basic',
         'pro',
         'business',

@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { resolveOwnNumberPlanAccess } from './own-number-plan-access';
 import { ConfigService } from '@nestjs/config';
 import { MembershipsRepository } from '../../infrastructure/database/repositories/memberships.repository';
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
@@ -103,6 +104,7 @@ export class WhatsappConnectService {
   ): Promise<WhatsappConnectTicketIssuedDto> {
     const { config } = this.requireConnect();
     assertWhatsappConnectionChangeAllowed(user.role);
+    await this.assertPlanAllowsOwnNumber(user);
     await this.assertNoBlockingConnection(user.orgId);
 
     const ticket = generateInstallToken();
@@ -126,6 +128,21 @@ export class WhatsappConnectService {
     );
     url.searchParams.set('ticket', ticket);
     return { connectUrl: url.toString(), expiresAt: toIso(issued.expiresAt) };
+  }
+
+  /** A new connection needs a plan that includes the merchant's own number. */
+  private async assertPlanAllowsOwnNumber(
+    user: AuthenticatedUser,
+  ): Promise<void> {
+    const access = await resolveOwnNumberPlanAccess(this.integrations, user);
+    if (access.available) return;
+    throw new ForbiddenException({
+      statusCode: 403,
+      error: 'Forbidden',
+      message: 'Connecting your own number needs a higher plan.',
+      code: 'WHATSAPP_CONNECT_PLAN_LOCKED',
+      requiredPlanId: access.requiredPlanId,
+    });
   }
 
   async claimTicket(

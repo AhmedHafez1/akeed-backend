@@ -16,7 +16,7 @@ import {
   type AdminHealthSignal,
 } from '../admin-health-rule.service';
 
-const PLANS = ['starter', 'basic', 'pro', 'business'] as const;
+const PLANS = ['starter', 'lite', 'basic', 'pro', 'business'] as const;
 const LIFECYCLES = [
   'installed',
   'onboarding',

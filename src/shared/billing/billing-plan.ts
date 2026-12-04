@@ -1,6 +1,8 @@
 import {
   BASIC_MAX_ALLOWANCE,
+  LITE_MAX_ALLOWANCE,
   resolveBasicAllowance,
+  resolveLiteAllowance,
 } from './basic-allowance-countries';
 import {
   BadRequestException,
@@ -9,6 +11,7 @@ import {
 
 export const BILLING_PLAN_IDS = [
   'starter',
+  'lite',
   'basic',
   'pro',
   'business',
@@ -33,12 +36,28 @@ export interface BillingPlanConfig {
   ownNumberIncludedVerifications: number;
 }
 
+/**
+ * Pro and Scale show messages from the merchant's own number as unlimited.
+ * Meta bills those messages to the merchant, so this cap only guards against
+ * abuse or a sending loop; it is never shown. Past it, sends draw from the
+ * Akeed pool like any own-number send whose pool is empty.
+ */
+export const OWN_NUMBER_FAIR_USE_CAP = 30000;
+
 const BILLING_PLAN_TEMPLATES: Record<BillingPlanId, BillingPlanTemplate> = {
   starter: {
     name: 'Akeed Starter',
     amount: 0,
     includedVerifications: 40,
     ownNumberIncludedVerifications: 100,
+  },
+  lite: {
+    name: 'Akeed Lite',
+    amount: 3.99,
+    // The highest country allowance; a store's own is resolved per country.
+    includedVerifications: LITE_MAX_ALLOWANCE,
+    // Lite has no own number.
+    ownNumberIncludedVerifications: 0,
   },
   basic: {
     name: 'Akeed Basic',
@@ -51,13 +70,13 @@ const BILLING_PLAN_TEMPLATES: Record<BillingPlanId, BillingPlanTemplate> = {
     name: 'Akeed Pro',
     amount: 22.99,
     includedVerifications: 1000,
-    ownNumberIncludedVerifications: 5000,
+    ownNumberIncludedVerifications: OWN_NUMBER_FAIR_USE_CAP,
   },
   business: {
     name: 'Akeed Scale',
     amount: 49.99,
     includedVerifications: 2500,
-    ownNumberIncludedVerifications: 20000,
+    ownNumberIncludedVerifications: OWN_NUMBER_FAIR_USE_CAP,
   },
 };
 
@@ -105,9 +124,18 @@ export const STANDALONE_DEFAULT_PLAN_ID: BillingPlanId = 'starter';
  */
 export const ONE_TIME_BILLING_PLAN_IDS: readonly BillingPlanId[] = ['starter'];
 
+/** Whether a plan shows own-number messages as unlimited (Pro and Scale). */
+export function isOwnNumberUnlimited(planId: BillingPlanId | null): boolean {
+  return (
+    planId !== null &&
+    BILLING_PLAN_TEMPLATES[planId].ownNumberIncludedVerifications >=
+      OWN_NUMBER_FAIR_USE_CAP
+  );
+}
+
 /**
  * A connected own number adds a separate pool of messages, set per plan
- * (Basic: 2,000 own number in every country). The pool shares the plan's
+ * (Basic: 2,000 own number in every country; Lite: none). The pool shares the plan's
  * period, so Starter's one-time 40 come with a one-time 100. No plan, no pool.
  */
 export function resolveOwnNumberIncludedVerifications(
@@ -187,6 +215,12 @@ export function resolvePeriodicPlanAllowances(
   if (billing === 'shopify' && planId === 'starter' && grandfathered)
     return GRANDFATHERED_STARTER_ALLOWANCE;
   const ownNumberIncludedLimit = resolveOwnNumberIncludedVerifications(planId);
+  if (billing === 'shopify' && planId === 'lite') {
+    return {
+      includedLimit: resolveLiteAllowance(terms.allowanceCountryCode),
+      ownNumberIncludedLimit,
+    };
+  }
   if (billing === 'shopify' && planId === 'basic') {
     const countryLimit = resolveBasicAllowance(terms.allowanceCountryCode);
     return {
@@ -252,7 +286,8 @@ function validateBillingPlan(plan: BillingPlanConfig): void {
     );
   }
 
-  if (plan.ownNumberIncludedVerifications <= 0) {
+  // Lite has no own number, so its pool may be 0.
+  if (plan.ownNumberIncludedVerifications < 0) {
     throw new InternalServerErrorException(
       `Invalid own-number limit for plan: ${plan.id}`,
     );
