@@ -1,4 +1,5 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { setTimeout as delay } from 'node:timers/promises';
+import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { isAxiosError } from 'axios';
 import {
   buildBackendLog,
@@ -7,7 +8,14 @@ import {
 import { IntegrationsRepository } from '../../../database/repositories/integrations.repository';
 import { ShopifyBillingAdapter } from '../services/shopify-billing.adapter';
 import { ShopifyBillingWebhookService } from '../services/shopify-billing-webhook.service';
-import type { ShopifySubscriptionSyncSummary } from './shopify-subscription-sync.constants';
+import { ShopifyHostedBillingService } from '../services/shopify-hosted-billing.service';
+import type {
+  ShopifyHostedStatusHint,
+  ShopifySubscriptionSyncSummary,
+} from './shopify-subscription-sync.constants';
+
+/** About 3 sweep reads a second, below the Partner API's 4. */
+const HOSTED_SWEEP_SPACING_MS = 300;
 
 const BLOCKED_STATUSES = new Set([
   'cancelled',
@@ -41,9 +49,55 @@ export class ShopifySubscriptionSyncService {
     private readonly integrationsRepo: IntegrationsRepository,
     private readonly billing: ShopifyBillingAdapter,
     private readonly billingWebhook: ShopifyBillingWebhookService,
+    @Optional()
+    private readonly hostedBilling?: ShopifyHostedBillingService,
   ) {}
 
   async reconcileAll(): Promise<ShopifySubscriptionSyncSummary> {
+    return this.reconcileStores(
+      await this.integrationsRepo.findActiveShopifySubscriptions(),
+    );
+  }
+
+  /**
+   * Reads the hosted stores that are due, one at a time and spaced out:
+   * the Partner API allows 4 reads a second, shared with in-app reads.
+   */
+  async reconcileHosted(): Promise<void> {
+    const hosted = this.hostedBilling;
+    if (!hosted) return;
+    const due = (
+      await this.integrationsRepo.findActiveShopifyHostedSubscriptions()
+    ).filter((store) => hosted.isSweepDue(store));
+    for (const [index, store] of due.entries()) {
+      if (index > 0) await delay(HOSTED_SWEEP_SPACING_MS);
+      await this.reconcileStores([store]);
+    }
+  }
+
+  async reconcileWebhook(
+    integrationId: string,
+    orgId: string,
+    statusHint?: ShopifyHostedStatusHint,
+  ): Promise<void> {
+    const store = await this.integrationsRepo.findById(integrationId);
+    if (
+      !store?.isActive ||
+      store.orgId !== orgId ||
+      store.platformType !== 'shopify'
+    )
+      return;
+    const summary = await this.reconcileStores([store], statusHint);
+    if (summary.failed)
+      throw new Error('Shopify billing reconciliation failed');
+  }
+
+  private async reconcileStores(
+    stores: Awaited<
+      ReturnType<IntegrationsRepository['findActiveShopifySubscriptions']>
+    >,
+    statusHint?: ShopifyHostedStatusHint,
+  ): Promise<ShopifySubscriptionSyncSummary> {
     const summary: ShopifySubscriptionSyncSummary = {
       checked: 0,
       unchanged: 0,
@@ -52,9 +106,15 @@ export class ShopifySubscriptionSyncService {
       held: 0,
       failed: 0,
     };
-    const stores = await this.integrationsRepo.findActiveShopifySubscriptions();
-
     for (const store of stores) {
+      if (this.hostedBilling?.shouldRefresh(store)) {
+        const result = await this.hostedBilling.refresh(store, statusHint);
+        if (result !== 'legacy') {
+          summary.checked += 1;
+          if (result === 'unavailable') summary.failed += 1;
+          continue;
+        }
+      }
       const subscriptionId = store.shopifySubscriptionId;
       if (!subscriptionId) continue;
       summary.checked += 1;

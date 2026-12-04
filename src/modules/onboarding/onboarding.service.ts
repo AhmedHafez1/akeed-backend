@@ -178,11 +178,18 @@ export class OnboardingService {
     const timings: StateReadTimings = {};
     let succeeded = false;
     try {
-      const integration = await this.timedStateRead(timings, 'sourceMs', () =>
-        this.onboardingState.resolveCurrentIntegration(user, {
-          allowDisconnected: true,
-        }),
+      const initialIntegration = await this.timedStateRead(
+        timings,
+        'sourceMs',
+        () =>
+          this.onboardingState.resolveCurrentIntegration(user, {
+            allowDisconnected: true,
+          }),
       );
+      const integration =
+        (await this.billingService.refreshHostedBilling?.(
+          initialIntegration,
+        )) ?? initialIntegration;
       const hydratedIntegration = await this.timedStateRead(
         timings,
         'storeNameMs',
@@ -310,10 +317,13 @@ export class OnboardingService {
    */
   async getSourceHealth(user: AuthenticatedUser): Promise<SourceHealthDto> {
     if (!this.sourceSetup) throw new NotFoundException();
-    const integration = await this.onboardingState.resolveCurrentIntegration(
-      user,
-      { allowDisconnected: true },
-    );
+    const initialIntegration =
+      await this.onboardingState.resolveCurrentIntegration(user, {
+        allowDisconnected: true,
+      });
+    const integration =
+      (await this.billingService.refreshHostedBilling?.(initialIntegration)) ??
+      initialIntegration;
     return this.sourceSetup.health(integration);
   }
 
@@ -523,7 +533,10 @@ export class OnboardingService {
   ): Promise<OnboardingBillingPlansResponseDto> {
     const integration =
       await this.onboardingState.resolveCurrentIntegration(user);
-    return this.billingService.getBillingPlans(integration);
+    return this.billingService.getBillingPlans(
+      (await this.billingService.refreshHostedBilling?.(integration)) ??
+        integration,
+    );
   }
 
   async initiateBilling(
@@ -793,6 +806,12 @@ export class OnboardingService {
 
     return {
       ...state,
+      ...(integration.platformType === 'shopify'
+        ? {
+            billingCheckoutMode:
+              this.billingService.checkoutMode?.(integration),
+          }
+        : {}),
       ...(integration.platformType === 'shopify' && this.sendingAvailability
         ? {
             sendingAvailability,

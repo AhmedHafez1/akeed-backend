@@ -9,7 +9,9 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { ShopifyHostedBillingService } from '../../infrastructure/spokes/shopify/services/shopify-hosted-billing.service';
 import { CapacityRecoveryProducer } from '../capacity-recovery/capacity-recovery.producer';
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import { BillingFreePlanClaimsRepository } from '../../infrastructure/database/repositories/billing-free-plan-claims.repository';
@@ -51,6 +53,7 @@ import {
 import { resolveAllowanceCountry } from '../../shared/billing/basic-allowance-countries';
 import {
   getBillingPeriodStart,
+  getBillingPeriodEnd,
   getOneTimePeriodStart,
 } from '../../shared/billing/billing-period';
 import { hashClaimPhone } from '../../shared/billing/free-plan-claim-phone';
@@ -100,7 +103,21 @@ export class BillingService {
     private readonly adminLifecycles?: AdminStoreLifecyclesRepository,
     @Optional()
     private readonly capacityRecovery?: CapacityRecoveryProducer,
+    @Optional()
+    private readonly hostedBilling?: ShopifyHostedBillingService,
   ) {}
+
+  checkoutMode(integration: IntegrationRecord) {
+    if (integration.platformType !== 'shopify') return undefined;
+    const mode = this.hostedBilling?.mode ?? 'legacy';
+    return mode === 'legacy' && integration.shopifyHostedBilling
+      ? 'paused'
+      : mode;
+  }
+
+  async refreshHostedBilling(integration: IntegrationRecord) {
+    return this.hostedBilling?.refreshForApp(integration) ?? integration;
+  }
 
   async getBillingPlans(
     integration: IntegrationRecord,
@@ -127,6 +144,15 @@ export class BillingService {
 
     return {
       billingManagement,
+      billingCheckoutMode: this.checkoutMode(integration),
+      periodEnd:
+        integration.billingActivatedAt &&
+        integration.billingPlanId &&
+        !isOneTimeBillingPlan(integration.billingPlanId)
+          ? getBillingPeriodEnd(
+              getBillingPeriodStart(integration.billingActivatedAt),
+            )
+          : null,
       plans: plans.map<OnboardingBillingPlanDto>((plan) => {
         const allowance = this.storeAllowance(integration, plan);
         return {
@@ -194,6 +220,40 @@ export class BillingService {
       );
     }
     const billingPlan = this.billingConfig.resolvePlan(planId);
+    const mode = this.checkoutMode(integration);
+    if (mode === 'hosted' && this.isInPaidThrough(integration)) {
+      throw new BadRequestException({
+        code: 'SHOPIFY_PAID_THROUGH_ACTIVE',
+        message: 'Your existing paid period must end before you select a plan.',
+      });
+    }
+    if (mode === 'hosted' && options.renew) {
+      throw new BadRequestException({
+        code: 'SHOPIFY_EARLY_RENEWAL_UNAVAILABLE',
+        message:
+          'Your allowance resets at the start of the next billing cycle.',
+      });
+    }
+    const needsShopifyCheckout =
+      billingPlan.amount > 0 ||
+      (integration.billingPlanId !== 'starter' &&
+        Boolean(integration.billingPlanId) &&
+        isBillingStatusActive(
+          integration.billingStatus,
+          integration.paidThroughAt,
+        ) &&
+        !this.isInPaidThrough(integration));
+    if (mode === 'paused' && needsShopifyCheckout) {
+      throw new ServiceUnavailableException({
+        code: 'SHOPIFY_CHECKOUT_UNAVAILABLE',
+        message: 'Shopify checkout is temporarily unavailable.',
+      });
+    }
+    if (mode === 'hosted' && needsShopifyCheckout && this.hostedBilling) {
+      const confirmationUrl =
+        await this.hostedBilling.startCheckout(integration);
+      return { confirmationUrl };
+    }
     await this.adminLifecycles?.markMilestone(
       integration.id,
       'planSelectedAt',
@@ -621,9 +681,16 @@ export class BillingService {
   async handleBillingCallback(
     callbackParams: BillingCallbackParams,
   ): Promise<string> {
-    const integration = await this.resolveIntegrationByShop(
+    const resolvedIntegration = await this.resolveIntegrationByShop(
       callbackParams.shop,
     );
+    const integration = await this.refreshHostedBilling(resolvedIntegration);
+    if (integration.shopifyHostedBilling) {
+      return this.createPostBillingRedirectUrl({
+        shop: callbackParams.shop,
+        host: callbackParams.host,
+      });
+    }
     const billingResolution = await this.resolveBillingStatusFromCharge({
       integration,
       shop: callbackParams.shop,
@@ -637,6 +704,7 @@ export class BillingService {
       billingResolution.subscriptionId === integration.shopifySubscriptionId
     ) {
       await this.persistBillingState({
+        legacyCheckout: this.protectLegacyCheckout(integration),
         integrationId: integration.id,
         pendingBillingPlanId: null,
         status: billingResolution.status,
@@ -649,6 +717,15 @@ export class BillingService {
     }
 
     if (billingResolution.status === 'active') {
+      if (
+        this.protectLegacyCheckout(integration) &&
+        !integration.pendingBillingPlanId
+      ) {
+        return this.createPostBillingRedirectUrl({
+          shop: callbackParams.shop,
+          host: callbackParams.host,
+        });
+      }
       return this.activateNewSubscription(
         integration,
         billingResolution,
@@ -667,6 +744,7 @@ export class BillingService {
       billingResolution.status,
     );
     await this.persistBillingState({
+      legacyCheckout: this.protectLegacyCheckout(integration),
       integrationId: integration.id,
       pendingBillingPlanId: null,
       // Only write the declined/canceled status if there is no active plan
@@ -693,7 +771,10 @@ export class BillingService {
   ): Promise<string> {
     // Cancel the previous subscription only after the new one is confirmed.
     // A store in a paid-through period has none (its id is null): no-op.
-    await this.cancelExistingSubscriptionIfAny(integration);
+    const legacyCheckout = this.protectLegacyCheckout(integration);
+    if (!legacyCheckout) {
+      await this.cancelExistingSubscriptionIfAny(integration);
+    }
 
     // Promote the pending plan to the active plan.
     const activatedPlanId =
@@ -721,7 +802,8 @@ export class BillingService {
         ? new Date(now.getTime() + trialDays * MS_PER_DAY).toISOString()
         : null;
 
-    await this.persistBillingState({
+    const saved = await this.persistBillingState({
+      legacyCheckout,
       integrationId: integration.id,
       planId: activatedPlanId ?? undefined,
       pendingBillingPlanId: null,
@@ -734,6 +816,12 @@ export class BillingService {
       clearPaidThroughAt: Boolean(integration.paidThroughAt),
       allowanceCountryCode: this.allowanceCountryStamp(integration),
     });
+    if (!saved) {
+      return this.createPostBillingRedirectUrl({
+        shop: callbackParams.shop,
+        host: callbackParams.host,
+      });
+    }
 
     if (activatedPlan && activatedPlan.amount > 0) {
       await this.adminLifecycles?.markMilestone(
@@ -1026,6 +1114,7 @@ export class BillingService {
   ): Promise<void> {
     const existingSubscriptionId = integration.shopifySubscriptionId;
     if (
+      integration.shopifyHostedBilling ||
       !existingSubscriptionId ||
       this.isCanceledBillingStatus(integration.billingStatus ?? '')
     ) {
@@ -1135,8 +1224,15 @@ export class BillingService {
     return missingFields;
   }
 
+  private protectLegacyCheckout(integration: IntegrationRecord) {
+    return this.hostedBilling && this.hostedBilling.mode !== 'legacy'
+      ? integration
+      : undefined;
+  }
+
   async persistBillingState(params: {
     integrationId: string;
+    legacyCheckout?: IntegrationRecord;
     planId?: OnboardingBillingPlanId;
     pendingBillingPlanId?: OnboardingBillingPlanId | null;
     status?: string;
@@ -1150,7 +1246,7 @@ export class BillingService {
     clearPaidThroughAt?: boolean;
     /** Set only while the store has none; see `allowanceCountryStamp`. */
     allowanceCountryCode?: string;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const now = new Date().toISOString();
     const updates: Partial<typeof integrations.$inferInsert> = {};
 
@@ -1200,9 +1296,18 @@ export class BillingService {
     }
 
     if (Object.keys(updates).length === 0) {
-      return;
+      return true;
     }
 
+    if (params.legacyCheckout) {
+      return Boolean(
+        await this.integrationsRepo.updateLegacyShopifyBilling(
+          params.legacyCheckout,
+          updates,
+        ),
+      );
+    }
     await this.integrationsRepo.updateById(params.integrationId, updates);
+    return true;
   }
 }
