@@ -32,18 +32,54 @@ import {
 } from '../../../shared/billing/subscription-renewal.policy';
 import {
   effectiveBillingStatus,
+  isBillingStatusActive,
   isPaidThroughLive,
   PAID_THROUGH_BILLING_STATUS,
 } from '../../../shared/utils/billing.util';
 
 type Transaction = Parameters<Parameters<DrizzleDB['transaction']>[0]>[0];
+type IntegrationRecord = typeof integrations.$inferSelect;
+type ShopifyBillingIdentity = Pick<IntegrationRecord, 'id' | 'orgId'>;
 type SubscriptionStatusUpdate = {
   billingStatus: string;
   billingStatusUpdatedAt: string;
   billingCanceledAt: string | null;
 };
 
+export interface ShopifyHostedSubscriptionUpdate {
+  planHandle: string | null;
+  planId: BillingPlanId | null;
+  status: string;
+  cycleStartAt: string | null;
+  cycleEndAt: string | null;
+  observedAt: string;
+  transition: 'preserve' | 'plan_change';
+  allowanceCountryCode?: string;
+  trialEndsAt?: string | null;
+  pendingPlanHandle?: string | null;
+  pendingAt?: string | null;
+  cancelAt?: string | null;
+}
+
 const metadataWithoutRenewal = sql`COALESCE(${integrations.metadata}, '{}'::jsonb) - ${RENEWAL_CHECKOUT_METADATA_KEY}::text`;
+
+function installedShopifyStore(current: ShopifyBillingIdentity) {
+  return and(
+    eq(integrations.id, current.id),
+    eq(integrations.orgId, current.orgId),
+    eq(integrations.platformType, 'shopify'),
+    eq(integrations.isActive, true),
+  );
+}
+
+function sameShopifyBillingVersion(current: IntegrationRecord) {
+  return and(
+    sql`${integrations.billingStatusUpdatedAt} IS NOT DISTINCT FROM ${current.billingStatusUpdatedAt}::timestamptz`,
+    sql`${integrations.billingInitiatedAt} IS NOT DISTINCT FROM ${current.billingInitiatedAt}::timestamptz`,
+    sql`${integrations.billingPlanId} IS NOT DISTINCT FROM ${current.billingPlanId}::integration_billing_plan_id`,
+    sql`${integrations.shopifySubscriptionId} IS NOT DISTINCT FROM ${current.shopifySubscriptionId}::text`,
+  );
+}
 
 @Injectable()
 export class IntegrationsRepository {
@@ -194,8 +230,151 @@ export class IntegrationsRepository {
         eq(integrations.platformType, 'shopify'),
         eq(integrations.isActive, true),
         isNotNull(integrations.shopifySubscriptionId),
+        eq(integrations.shopifyHostedBilling, false),
       ),
     });
+  }
+
+  async findActiveShopifyHostedSubscriptions() {
+    return await this.db.query.integrations.findMany({
+      where: and(
+        eq(integrations.platformType, 'shopify'),
+        eq(integrations.isActive, true),
+        sql`(${integrations.shopifyHostedBilling} OR ${integrations.shopifyHostedCheckoutPending})`,
+      ),
+    });
+  }
+
+  async recordShopifyShopGid(
+    current: ShopifyBillingIdentity,
+    shopGid: string,
+  ): Promise<boolean> {
+    const [saved] = await this.db
+      .update(integrations)
+      .set({ shopifyShopGid: shopGid })
+      .where(
+        and(
+          installedShopifyStore(current),
+          sql`(${integrations.shopifyShopGid} IS NULL OR ${integrations.shopifyShopGid} = ${shopGid})`,
+        ),
+      )
+      .returning({ id: integrations.id });
+    return Boolean(saved);
+  }
+
+  async beginShopifyHostedCheckout(
+    current: IntegrationRecord,
+  ): Promise<boolean> {
+    const [saved] = await this.db
+      .update(integrations)
+      .set({ shopifyHostedCheckoutPending: true })
+      .where(
+        and(installedShopifyStore(current), sameShopifyBillingVersion(current)),
+      )
+      .returning({ id: integrations.id });
+    return Boolean(saved);
+  }
+
+  /** Apply a verified Partner observation without replacing a concurrent checkout or uninstall. */
+  async applyShopifyHostedSubscription(
+    current: IntegrationRecord,
+    update: ShopifyHostedSubscriptionUpdate,
+  ): Promise<boolean> {
+    const { observedAt, planHandle, planId, status } = update;
+    const hasPlan = planHandle !== null && planId !== null;
+    const active = isBillingStatusActive(status);
+    const startsNewPlan =
+      hasPlan &&
+      active &&
+      update.transition === 'plan_change' &&
+      planId !== current.billingPlanId;
+    if (!hasPlan && !current.shopifyHostedBilling) return false;
+    if (
+      !hasPlan &&
+      (current.billingStatus === PAID_THROUGH_BILLING_STATUS ||
+        (current.billingPlanId === 'starter' &&
+          !current.shopifyHostedPlanHandle))
+    ) {
+      return false;
+    }
+    const [saved] = await this.db
+      .update(integrations)
+      .set({
+        shopifyHostedBilling: true,
+        shopifyHostedCheckoutPending: false,
+        shopifyHostedObservedAt: observedAt,
+        shopifyHostedPlanHandle: planHandle ?? current.shopifyHostedPlanHandle,
+        shopifyHostedCycleStartAt:
+          update.cycleStartAt ?? current.shopifyHostedCycleStartAt,
+        shopifyHostedCycleEndAt:
+          update.cycleEndAt ?? current.shopifyHostedCycleEndAt,
+        shopifyHostedTrialEndsAt:
+          update.trialEndsAt === undefined
+            ? current.shopifyHostedTrialEndsAt
+            : update.trialEndsAt,
+        shopifyHostedPendingPlanHandle: update.pendingPlanHandle ?? null,
+        shopifyHostedPendingAt: update.pendingAt ?? null,
+        shopifyHostedCancelAt: update.cancelAt ?? null,
+        billingPlanId: hasPlan && active ? planId : current.billingPlanId,
+        billingStatus: status,
+        billingStatusUpdatedAt: observedAt,
+        billingCanceledAt: isSubscriptionCancellation(status)
+          ? (current.billingCanceledAt ?? observedAt)
+          : null,
+        ...(hasPlan && active
+          ? {
+              pendingBillingPlanId: null,
+              metadata: metadataWithoutRenewal,
+              paidThroughAt: null,
+            }
+          : {}),
+        ...(startsNewPlan
+          ? { billingActivatedAt: update.cycleStartAt ?? observedAt }
+          : {}),
+        ...(update.allowanceCountryCode
+          ? {
+              allowanceCountryCode: sql`COALESCE(${integrations.allowanceCountryCode}, ${update.allowanceCountryCode})`,
+            }
+          : {}),
+        updatedAt: observedAt,
+      })
+      .where(
+        and(
+          installedShopifyStore(current),
+          sameShopifyBillingVersion(current),
+          isNotNull(integrations.shopifyShopGid),
+          eq(integrations.shopifyHostedBilling, current.shopifyHostedBilling),
+          sql`${integrations.shopifyHostedObservedAt} IS NOT DISTINCT FROM ${current.shopifyHostedObservedAt}::timestamptz`,
+          sql`(${integrations.shopifyHostedObservedAt} IS NULL OR ${integrations.shopifyHostedObservedAt} < ${observedAt}::timestamptz)`,
+        ),
+      )
+      .returning({ id: integrations.id });
+    return Boolean(saved);
+  }
+
+  async updateLegacyShopifyBilling(
+    current: IntegrationRecord,
+    updates: Partial<typeof integrations.$inferInsert>,
+  ) {
+    const [saved] = await this.db
+      .update(integrations)
+      .set({
+        ...updates,
+        ...(updates.pendingBillingPlanId === null ||
+        updates.shopifySubscriptionId === null
+          ? { metadata: metadataWithoutRenewal }
+          : {}),
+        updatedAt: new Date().toISOString(),
+      })
+      .where(
+        and(
+          installedShopifyStore(current),
+          sameShopifyBillingVersion(current),
+          eq(integrations.shopifyHostedBilling, false),
+        ),
+      )
+      .returning();
+    return saved;
   }
 
   async beginShopifyBillingCheckout(params: {
@@ -235,6 +414,7 @@ export class IntegrationsRepository {
           eq(integrations.orgId, params.orgId),
           eq(integrations.platformType, 'shopify'),
           eq(integrations.isActive, true),
+          eq(integrations.shopifyHostedBilling, false),
         ),
       );
   }
@@ -286,6 +466,7 @@ export class IntegrationsRepository {
           eq(integrations.orgId, current.orgId),
           eq(integrations.platformType, 'shopify'),
           eq(integrations.isActive, true),
+          eq(integrations.shopifyHostedBilling, false),
           eq(integrations.shopifySubscriptionId, subscriptionId),
           expectedStatusAt !== undefined
             ? sql`${integrations.billingStatusUpdatedAt} IS NOT DISTINCT FROM ${expectedStatusAt}::timestamptz`

@@ -57,6 +57,10 @@ import {
   DATABASE_RESILIENCE_CONFIG,
   parseDatabaseResilienceConfig,
 } from './database-resilience.config';
+import {
+  SHOPIFY_APP_PRICING_CONFIG,
+  parseShopifyAppPricingConfig,
+} from './shopify-app-pricing.config';
 
 /**
  * Fail-fast validation of the environment the app cannot work without.
@@ -197,5 +201,6 @@ export function validateEnv(
     [DEPOSIT_REQUESTS_CONFIG]: parseDepositRequestsConfig(config),
     [WHATSAPP_OWN_NUMBER_CONFIG]: parseWhatsappOwnNumberConfig(config),
     [DATABASE_RESILIENCE_CONFIG]: parseDatabaseResilienceConfig(config),
+    [SHOPIFY_APP_PRICING_CONFIG]: parseShopifyAppPricingConfig(config),
   };
 }

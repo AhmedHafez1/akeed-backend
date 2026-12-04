@@ -360,3 +360,98 @@ describe('isShopifySubscriptionSyncEnabled', () => {
     expect(isShopifySubscriptionSyncEnabled(' FALSE ')).toBe(false);
   });
 });
+
+describe('ShopifySubscriptionSyncService — Shopify App Pricing stores', () => {
+  function hostedSetup(result: 'legacy' | 'hosted' | 'unavailable') {
+    const store = makeStore();
+    const integrationsRepo = {
+      findById: jest.fn().mockResolvedValue(store),
+      findActiveShopifyHostedSubscriptions: jest
+        .fn()
+        .mockResolvedValue([store]),
+      reconcileShopifySubscriptionStatus: jest.fn().mockResolvedValue(true),
+    };
+    const billing = {
+      getAppSubscriptionStatus: jest
+        .fn()
+        .mockResolvedValue({ id: SUB, status: 'ACTIVE' }),
+      listActiveAppSubscriptions: jest.fn().mockResolvedValue([]),
+    };
+    const hostedBilling = {
+      shouldRefresh: jest.fn().mockReturnValue(true),
+      isSweepDue: jest.fn().mockReturnValue(true),
+      refresh: jest.fn().mockResolvedValue(result),
+    };
+    const service = new ShopifySubscriptionSyncService(
+      integrationsRepo as any,
+      billing as any,
+      {
+        applySubscriptionStatus: jest.fn().mockResolvedValue('unchanged'),
+      } as any,
+      hostedBilling as any,
+    );
+    return { service, integrationsRepo, billing, hostedBilling };
+  }
+
+  it('passes the webhook status to the Partner read and skips the Billing API check', async () => {
+    const { service, billing, hostedBilling } = hostedSetup('hosted');
+    await service.reconcileWebhook('int-1', 'org-1', 'frozen');
+    expect(hostedBilling.refresh).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'int-1' }),
+      'frozen',
+    );
+    expect(billing.getAppSubscriptionStatus).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the Billing API check for a store still on the legacy path', async () => {
+    const { service, billing } = hostedSetup('legacy');
+    await service.reconcileWebhook('int-1', 'org-1');
+    expect(billing.getAppSubscriptionStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'int-1' }),
+      SUB,
+    );
+  });
+
+  it('fails the job so BullMQ retries when Shopify cannot be read', async () => {
+    const { service } = hostedSetup('unavailable');
+    await expect(service.reconcileWebhook('int-1', 'org-1')).rejects.toThrow(
+      'Shopify billing reconciliation failed',
+    );
+  });
+
+  it('ignores a job whose store belongs to another organization', async () => {
+    const { service, hostedBilling } = hostedSetup('hosted');
+    await service.reconcileWebhook('int-1', 'org-2');
+    expect(hostedBilling.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('ShopifySubscriptionSyncService — hosted sweep', () => {
+  it('reads only the hosted stores that are due', async () => {
+    const due = makeStore({ id: 'due' });
+    const fresh = makeStore({ id: 'fresh' });
+    const hostedBilling = {
+      shouldRefresh: jest.fn().mockReturnValue(true),
+      isSweepDue: jest.fn((store: { id: string }) => store.id === 'due'),
+      refresh: jest.fn().mockResolvedValue('hosted'),
+    };
+    const service = new ShopifySubscriptionSyncService(
+      {
+        findActiveShopifyHostedSubscriptions: jest
+          .fn()
+          .mockResolvedValue([due, fresh]),
+      } as any,
+      { getAppSubscriptionStatus: jest.fn() } as any,
+      {} as any,
+      hostedBilling as any,
+    );
+
+    await service.reconcileHosted();
+
+    expect(hostedBilling.refresh).toHaveBeenCalledTimes(1);
+    expect(hostedBilling.refresh).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'due' }),
+      undefined,
+    );
+  });
+});

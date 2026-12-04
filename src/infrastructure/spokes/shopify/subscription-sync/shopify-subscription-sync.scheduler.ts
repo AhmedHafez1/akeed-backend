@@ -2,12 +2,15 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { JobsOptions, Queue } from 'bullmq';
+import { getShopifyAppPricingConfig } from '../../../../shared/config/shopify-app-pricing.config';
 import {
   buildBackendLog,
   normalizeError,
 } from '../../../../shared/logging/backend-log.util';
 import {
   SHOPIFY_SUBSCRIPTION_SYNC_ENABLED_KEY,
+  SHOPIFY_HOSTED_SUBSCRIPTION_SWEEP_JOB,
+  SHOPIFY_HOSTED_SUBSCRIPTION_SWEEP_SCHEDULER,
   SHOPIFY_SUBSCRIPTION_SYNC_EVERY_MS,
   SHOPIFY_SUBSCRIPTION_SYNC_JOB,
   SHOPIFY_SUBSCRIPTION_SYNC_QUEUE,
@@ -42,6 +45,21 @@ export class ShopifySubscriptionSyncScheduler implements OnApplicationBootstrap 
       this.config.get<string>(SHOPIFY_SUBSCRIPTION_SYNC_ENABLED_KEY),
     );
     try {
+      if (getShopifyAppPricingConfig(this.config).partner) {
+        await this.queue.upsertJobScheduler(
+          SHOPIFY_HOSTED_SUBSCRIPTION_SWEEP_SCHEDULER,
+          { every: 60_000 },
+          {
+            name: SHOPIFY_HOSTED_SUBSCRIPTION_SWEEP_JOB,
+            data: {},
+            opts: SYNC_JOB_OPTIONS,
+          },
+        );
+      } else {
+        await this.queue.removeJobScheduler(
+          SHOPIFY_HOSTED_SUBSCRIPTION_SWEEP_SCHEDULER,
+        );
+      }
       if (enabled) {
         await this.queue.upsertJobScheduler(
           SHOPIFY_SUBSCRIPTION_SYNC_SCHEDULER,

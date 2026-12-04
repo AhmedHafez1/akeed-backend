@@ -382,6 +382,19 @@ export class ShopifyApiService {
     return shopName;
   }
 
+  async getShopGid(integration: CommerceOutcomeConnection): Promise<string> {
+    const response = await this.executeGraphql<{
+      data?: { shop?: { id?: string } };
+      errors?: { message: string }[];
+    }>(integration, 'query AkeedBillingShop { shop { id } }');
+    throwIfGraphQLErrors(response.data.errors, 'Shopify GraphQL errors');
+    const id = response.data.data?.shop?.id;
+    if (!id || !/^gid:\/\/shopify\/Shop\/[1-9]\d*$/.test(id)) {
+      throw new Error('Shopify did not return a shop GID');
+    }
+    return id;
+  }
+
   async createRecurringApplicationCharge(
     integration: CommerceOutcomeConnection,
     payload: CreateRecurringApplicationChargeInput,

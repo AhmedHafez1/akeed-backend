@@ -482,3 +482,94 @@ describe('ShopifyBillingWebhookService capacity recovery', () => {
     },
   );
 });
+
+/* eslint-disable @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
+describe('ShopifyBillingWebhookService — Shopify App Pricing stores', () => {
+  function hostedMocks(shouldRefresh: boolean) {
+    const integrationsRepo = {
+      findByPlatformDomain: jest.fn().mockResolvedValue(makeIntegration()),
+      updateCurrentShopifySubscriptionStatus: jest.fn().mockResolvedValue(true),
+    };
+    const webhookEventsRepo = {
+      insertIfNew: jest.fn().mockResolvedValue({ id: 'wh-1' }),
+    };
+    const hostedBilling = { shouldRefresh: jest.fn(() => shouldRefresh) };
+    const queue = { add: jest.fn().mockResolvedValue(undefined) };
+    const service = new ShopifyBillingWebhookService(
+      integrationsRepo as any,
+      webhookEventsRepo as any,
+      {} as any,
+      {} as any,
+      { request: jest.fn() } as any,
+      hostedBilling as any,
+      queue as any,
+    );
+    return { service, integrationsRepo, webhookEventsRepo, queue };
+  }
+
+  const payload = (status: string) =>
+    ({
+      app_subscription: {
+        admin_graphql_api_id: 'gid://shopify/AppSubscription/CURRENT',
+        status,
+      },
+    }) as any;
+
+  it.each([
+    ['FROZEN', { statusHint: 'frozen' }],
+    ['ACTIVE', { statusHint: 'active' }],
+  ])(
+    'queues a Partner read with the %s status instead of applying it',
+    async (status, hint) => {
+      const { service, integrationsRepo, queue, webhookEventsRepo } =
+        hostedMocks(true);
+
+      await service.handleAppSubscriptionUpdate(
+        payload(status),
+        'test.myshopify.com',
+        'wh-1',
+        'app_subscriptions/update',
+      );
+
+      expect(queue.add).toHaveBeenCalledWith(
+        'shopify-hosted-subscription.webhook',
+        { integrationId: 'int-1', orgId: 'org-1', ...hint },
+        expect.objectContaining({ attempts: 5 }),
+      );
+      expect(queue.add.mock.invocationCallOrder[0]).toBeLessThan(
+        webhookEventsRepo.insertIfNew.mock.invocationCallOrder[0],
+      );
+      expect(
+        integrationsRepo.updateCurrentShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends no status hint for a cancelled subscription', async () => {
+    const { service, queue } = hostedMocks(true);
+    await service.handleAppSubscriptionUpdate(
+      payload('CANCELLED'),
+      'test.myshopify.com',
+      'wh-1',
+      'app_subscriptions/update',
+    );
+    expect(queue.add.mock.calls[0][1]).toEqual({
+      integrationId: 'int-1',
+      orgId: 'org-1',
+    });
+  });
+
+  it('keeps applying the status directly while the store is on the legacy path', async () => {
+    const { service, integrationsRepo, queue } = hostedMocks(false);
+    await service.handleAppSubscriptionUpdate(
+      payload('FROZEN'),
+      'test.myshopify.com',
+      'wh-1',
+      'app_subscriptions/update',
+    );
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(
+      integrationsRepo.updateCurrentShopifySubscriptionStatus,
+    ).toHaveBeenCalled();
+  });
+});

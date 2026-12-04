@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CapacityRecoveryQueueModule } from '../../../modules/capacity-recovery/capacity-recovery-queue.module';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule } from '@nestjs/config';
 import { ShopifyController } from './shopify.controller';
@@ -17,6 +18,8 @@ import { SHOPIFY_SUBSCRIPTION_SYNC_QUEUE } from './subscription-sync/shopify-sub
 import { ShopifySubscriptionSyncProcessor } from './subscription-sync/shopify-subscription-sync.processor';
 import { ShopifySubscriptionSyncScheduler } from './subscription-sync/shopify-subscription-sync.scheduler';
 import { ShopifySubscriptionSyncService } from './subscription-sync/shopify-subscription-sync.service';
+import { ShopifyHostedBillingService } from './services/shopify-hosted-billing.service';
+import { ShopifyPartnerSubscriptionClient } from './services/shopify-partner-subscription.client';
 import { SHOPIFY_UNINSTALL_RETENTION_QUEUE } from './uninstall-retention/shopify-uninstall-retention.constants';
 import { ShopifyUninstallRetentionProcessor } from './uninstall-retention/shopify-uninstall-retention.processor';
 import { ShopifyUninstallRetentionScheduler } from './uninstall-retention/shopify-uninstall-retention.scheduler';
@@ -29,6 +32,7 @@ import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-
 @Module({
   imports: [
     WebhookQueueModule,
+    CapacityRecoveryQueueModule,
     DatabaseModule,
     HttpModule,
     ShopifyCommerceModule,
@@ -46,6 +50,8 @@ import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-
     ShopifyHmacGuard,
     PhoneService,
     ShopifySubscriptionSyncService,
+    ShopifyHostedBillingService,
+    ShopifyPartnerSubscriptionClient,
     ShopifySubscriptionSyncProcessor,
     ShopifySubscriptionSyncScheduler,
     ShopifyUninstallRetentionService,
@@ -55,6 +61,10 @@ import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-
     ShopifyOfflineCredentialsProcessor,
     ShopifyOfflineCredentialsScheduler,
   ],
-  exports: [ShopifyCommerceModule, ShopifyAuthService],
+  exports: [
+    ShopifyCommerceModule,
+    ShopifyAuthService,
+    ShopifyHostedBillingService,
+  ],
 })
 export class ShopifyModule {}

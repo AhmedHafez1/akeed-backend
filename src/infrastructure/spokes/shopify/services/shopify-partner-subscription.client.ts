@@ -1,0 +1,277 @@
+import { HttpService } from '@nestjs/axios';
+import { Inject, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { isAxiosError } from 'axios';
+import { firstValueFrom, timeout } from 'rxjs';
+import { getShopifyAppPricingConfig } from '../../../../shared/config/shopify-app-pricing.config';
+
+const API_VERSION = '2026-10';
+const REQUEST_TIMEOUT_MS = 5_000;
+const REQUESTS_PER_SECOND = 4;
+const RATE_LIMIT_WINDOW_MS = 1_000;
+const SHOP_GID = /^gid:\/\/shopify\/Shop\/[1-9]\d*$/;
+const LEGACY_GID = /^gid:\/\/shopify\/AppSubscription\/[1-9]\d*$/;
+const ISO_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+const ACTIVE_SUBSCRIPTION_QUERY = `
+  fragment ShopifyPartnerSubscriptionItem on SubscriptionItem {
+    handle
+    price { __typename }
+  }
+  query AkeedActiveSubscription($appId: ID!, $shopId: ID!) {
+    activeSubscription(appId: $appId, shopId: $shopId) {
+      app { id }
+      shop { id }
+      billingPeriod
+      cancelAtEndOfCycle
+      currentBillingCycle { startTime endTime }
+      trialEndsAt
+      items { ...ShopifyPartnerSubscriptionItem }
+      legacySubscriptionId
+      pendingUpdate {
+        billingPeriod
+        items { ...ShopifyPartnerSubscriptionItem }
+        legacySubscriptionId
+      }
+    }
+  }
+`;
+
+export type ShopifyPartnerBillingPeriod = 'EVERY_30_DAYS' | 'ANNUAL';
+
+export interface ShopifyPartnerPendingUpdate {
+  planHandle: string | null;
+  billingPeriod: ShopifyPartnerBillingPeriod;
+  legacySubscriptionId: string | null;
+}
+
+export interface ShopifyPartnerSubscription extends ShopifyPartnerPendingUpdate {
+  currentBillingCycle: { startTime: Date; endTime: Date } | null;
+  trialEndsAt: Date | null;
+  cancelAtEndOfCycle: boolean;
+  pendingUpdate: ShopifyPartnerPendingUpdate | null;
+}
+
+export class ShopifyPartnerSubscriptionError extends Error {
+  constructor(
+    readonly reason:
+      | 'not_configured'
+      | 'invalid_shop'
+      | 'rate_limited'
+      | 'request_failed'
+      | 'graphql_error'
+      | 'invalid_response',
+  ) {
+    super(`Shopify Partner subscription lookup failed (${reason}).`);
+    this.name = 'ShopifyPartnerSubscriptionError';
+  }
+}
+
+function invalidResponse(): never {
+  throw new ShopifyPartnerSubscriptionError('invalid_response');
+}
+
+function readObject(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    invalidResponse();
+  }
+  return value as Record<string, unknown>;
+}
+
+function readDate(value: unknown): Date {
+  if (typeof value !== 'string' || !ISO_TIMESTAMP.test(value))
+    invalidResponse();
+  const date = new Date(value);
+  const calendar = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  if (
+    !Number.isFinite(date.getTime()) ||
+    !Number.isFinite(calendar.getTime()) ||
+    calendar.toISOString().slice(0, 10) !== value.slice(0, 10)
+  ) {
+    invalidResponse();
+  }
+  return date;
+}
+
+function readRecurringHandle(value: unknown): string | null {
+  if (!Array.isArray(value)) invalidResponse();
+
+  const recurringHandles: Array<string | null> = [];
+  for (const raw of value as unknown[]) {
+    const { handle, price } = readObject(raw);
+    if (
+      handle !== null &&
+      (typeof handle !== 'string' || !handle || /\s/.test(handle))
+    ) {
+      invalidResponse();
+    }
+    const { __typename: priceType } = readObject(price);
+    if (priceType === 'FlatRatePrice') {
+      recurringHandles.push(handle);
+    } else if (priceType !== 'TieredPrice') {
+      invalidResponse();
+    }
+  }
+
+  if (recurringHandles.length > 1) invalidResponse();
+  return recurringHandles[0] ?? null;
+}
+
+function readTerms(
+  value: Record<string, unknown>,
+): ShopifyPartnerPendingUpdate {
+  const { billingPeriod, legacySubscriptionId } = value;
+  if (billingPeriod !== 'EVERY_30_DAYS' && billingPeriod !== 'ANNUAL') {
+    invalidResponse();
+  }
+  if (
+    legacySubscriptionId !== null &&
+    (typeof legacySubscriptionId !== 'string' ||
+      !LEGACY_GID.test(legacySubscriptionId))
+  ) {
+    invalidResponse();
+  }
+  return {
+    billingPeriod,
+    legacySubscriptionId,
+    planHandle: readRecurringHandle(value.items),
+  };
+}
+
+function isRateLimitError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || Array.isArray(error)) return false;
+  const { extensions, message } = error as Record<string, unknown>;
+  if (message === 'Too many requests') return true;
+  if (!extensions || typeof extensions !== 'object') return false;
+  const { code } = extensions as Record<string, unknown>;
+  return code === '429' || code === 'THROTTLED';
+}
+
+function decodeSubscription(
+  response: unknown,
+  appGid: string,
+  shopGid: string,
+): ShopifyPartnerSubscription | null {
+  const envelope = readObject(response);
+  if ('errors' in envelope) {
+    if (!Array.isArray(envelope.errors) || envelope.errors.length === 0)
+      invalidResponse();
+    throw new ShopifyPartnerSubscriptionError(
+      envelope.errors.some(isRateLimitError) ? 'rate_limited' : 'graphql_error',
+    );
+  }
+  const { activeSubscription } = readObject(envelope.data);
+  if (activeSubscription === null) return null;
+
+  const subscription = readObject(activeSubscription);
+  if (
+    readObject(subscription.app).id !== appGid ||
+    readObject(subscription.shop).id !== shopGid ||
+    typeof subscription.cancelAtEndOfCycle !== 'boolean'
+  ) {
+    invalidResponse();
+  }
+
+  const cycle =
+    subscription.currentBillingCycle === null
+      ? null
+      : readObject(subscription.currentBillingCycle);
+  const currentBillingCycle = cycle && {
+    startTime: readDate(cycle.startTime),
+    endTime: readDate(cycle.endTime),
+  };
+  if (
+    currentBillingCycle &&
+    currentBillingCycle.startTime >= currentBillingCycle.endTime
+  ) {
+    invalidResponse();
+  }
+
+  return {
+    ...readTerms(subscription),
+    currentBillingCycle,
+    trialEndsAt:
+      subscription.trialEndsAt === null
+        ? null
+        : readDate(subscription.trialEndsAt),
+    cancelAtEndOfCycle: subscription.cancelAtEndOfCycle,
+    pendingUpdate:
+      subscription.pendingUpdate === null
+        ? null
+        : readTerms(readObject(subscription.pendingUpdate)),
+  };
+}
+
+@Injectable()
+export class ShopifyPartnerSubscriptionClient {
+  private requestTimes: number[] = [];
+  private throttledUntil = 0;
+
+  constructor(
+    @Inject(HttpService) private readonly http: HttpService,
+    @Inject(ConfigService) private readonly config: ConfigService,
+  ) {}
+
+  /** The shop GID must come from the authenticated tenant's Shopify link. */
+  async getActiveSubscription(
+    shopGid: string,
+  ): Promise<ShopifyPartnerSubscription | null> {
+    const { partner } = getShopifyAppPricingConfig(this.config);
+    if (!partner) throw new ShopifyPartnerSubscriptionError('not_configured');
+    if (!SHOP_GID.test(shopGid))
+      throw new ShopifyPartnerSubscriptionError('invalid_shop');
+    this.reserveRequest();
+
+    try {
+      const { data } = await firstValueFrom(
+        this.http
+          .post<unknown>(
+            `https://partners.shopify.com/${partner.partnerId}/api/${API_VERSION}/graphql.json`,
+            {
+              query: ACTIVE_SUBSCRIPTION_QUERY,
+              variables: { appId: partner.appGid, shopId: shopGid },
+            },
+            {
+              headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-Shopify-Access-Token': partner.accessToken,
+              },
+              timeout: REQUEST_TIMEOUT_MS,
+              maxRedirects: 0,
+              maxContentLength: 64 * 1_024,
+            },
+          )
+          .pipe(timeout(REQUEST_TIMEOUT_MS)),
+      );
+      return decodeSubscription(data, partner.appGid, shopGid);
+    } catch (error) {
+      if (
+        (isAxiosError(error) && error.response?.status === 429) ||
+        (error instanceof ShopifyPartnerSubscriptionError &&
+          error.reason === 'rate_limited')
+      ) {
+        this.throttledUntil = performance.now() + RATE_LIMIT_WINDOW_MS;
+        throw new ShopifyPartnerSubscriptionError('rate_limited');
+      }
+      if (error instanceof ShopifyPartnerSubscriptionError) throw error;
+      // Axios errors carry the request headers, including the Partner token.
+      throw new ShopifyPartnerSubscriptionError('request_failed');
+    }
+  }
+
+  private reserveRequest(): void {
+    const now = performance.now();
+    this.requestTimes = this.requestTimes.filter(
+      (time) => now - time < RATE_LIMIT_WINDOW_MS,
+    );
+    if (
+      now < this.throttledUntil ||
+      this.requestTimes.length >= REQUESTS_PER_SECOND
+    ) {
+      throw new ShopifyPartnerSubscriptionError('rate_limited');
+    }
+    this.requestTimes.push(now);
+  }
+}

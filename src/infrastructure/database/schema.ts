@@ -718,6 +718,39 @@ export const integrations = pgTable(
       .default(sql`'{}'::text[]`)
       .notNull(),
     shopifySubscriptionId: text('shopify_subscription_id'),
+    shopifyShopGid: text('shopify_shop_gid'),
+    shopifyHostedBilling: boolean('shopify_hosted_billing')
+      .default(false)
+      .notNull(),
+    shopifyHostedCheckoutPending: boolean('shopify_hosted_checkout_pending')
+      .default(false)
+      .notNull(),
+    shopifyHostedPlanHandle: text('shopify_hosted_plan_handle'),
+    shopifyHostedCycleStartAt: timestamp('shopify_hosted_cycle_start_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    shopifyHostedCycleEndAt: timestamp('shopify_hosted_cycle_end_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    shopifyHostedTrialEndsAt: timestamp('shopify_hosted_trial_ends_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    shopifyHostedPendingPlanHandle: text('shopify_hosted_pending_plan_handle'),
+    shopifyHostedPendingAt: timestamp('shopify_hosted_pending_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    shopifyHostedCancelAt: timestamp('shopify_hosted_cancel_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    shopifyHostedObservedAt: timestamp('shopify_hosted_observed_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
     billingStatus: text('billing_status'),
     billingInitiatedAt: timestamp('billing_initiated_at', {
       withTimezone: true,

@@ -154,6 +154,10 @@ A store whose refresh Shopify refuses is marked `reauth_required` and makes no m
   - `SHOPIFY_BILLING_TEST_MODE`:
     - `true`: creates test subscriptions (recommended outside production billing tests).
     - `false`: creates real charges (only for production billing validation).
+  - `SHOPIFY_APP_PRICING_MODE`: `legacy` (default) retains Billing API checkout, `paused` pauses new paid checkout during the switch, and `hosted` sends merchants to Shopify's plan selection page. Keep the Partner API credentials configured in `paused` after hosted subscriptions exist so subscription reads can continue.
+  - `SHOPIFY_PARTNER_ID`: numeric Partner Dashboard account ID from the Partner Dashboard URL. `SHOPIFY_PARTNER_APP_GID`: the app identifier in `gid://shopify/App/1234` format.
+  - `SHOPIFY_PARTNER_API_ACCESS_TOKEN`: backend-only Partner API client token with Manage apps permission. Configure it together with both Partner IDs for subscription reads. The Partner API client is pinned to `2026-10` independently of `SHOPIFY_API_VERSION`.
+  - `SHOPIFY_APP_HANDLE`: the app handle used in Shopify's hosted plan selection link (the part after `/apps/` in the Shopify Admin URL, not the App Store listing slug). All four values above are required in `hosted` mode.
   - `POST /api/onboarding/billing` requires `planId` and maps to built-in plans:
     - `starter`: free, 40 WhatsApp confirmations (60 for stores that claimed it before the allowance change) (no Shopify charge, onboarding auto-completes; one-time claim per store and per merchant WhatsApp number).
     - `basic`: `$9.99`/month, 400 or 300 WhatsApp confirmations/month depending on the store's country (`src/shared/billing/basic-allowance-countries.ts`; stores subscribed before the change never drop below 300).

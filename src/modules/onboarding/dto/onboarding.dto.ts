@@ -423,6 +423,7 @@ export interface OnboardingStateDto {
    */
   paidThroughAt: string | null;
   billingManagement: BillingManagement;
+  billingCheckoutMode?: 'legacy' | 'paused' | 'hosted';
   followUpEnabled: boolean;
   followUpDelayMinutes: number;
   escalationEnabled: boolean;
@@ -489,6 +490,8 @@ export interface OnboardingBillingPlanDto {
 
 export interface OnboardingBillingPlansResponseDto {
   billingManagement: BillingManagement;
+  billingCheckoutMode?: 'legacy' | 'paused' | 'hosted';
+  periodEnd?: string | null;
   plans: OnboardingBillingPlanDto[];
   isFreePlanClaimed: boolean;
   /** The plan the store pays for now; null while no plan is active. */

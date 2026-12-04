@@ -1,10 +1,17 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import type { Queue } from 'bullmq';
 import { CapacityRecoveryProducer } from '../../../../modules/capacity-recovery/capacity-recovery.producer';
 import { buildBackendLog } from '../../../../shared/logging/backend-log.util';
 import { IntegrationsRepository } from '../../../database/repositories/integrations.repository';
 import { VerificationAutoCancellationsRepository } from '../../../database/repositories/verification-auto-cancellations.repository';
 import { VerificationsRepository } from '../../../database/repositories/verifications.repository';
 import { WebhookEventsRepository } from '../../../database/repositories/webhook-events.repository';
+import {
+  SHOPIFY_HOSTED_SUBSCRIPTION_WEBHOOK_JOB,
+  SHOPIFY_SUBSCRIPTION_SYNC_QUEUE,
+} from '../subscription-sync/shopify-subscription-sync.constants';
+import { ShopifyHostedBillingService } from './shopify-hosted-billing.service';
 import {
   ShopifyAppSubscriptionWebhookDto,
   ShopifyAppUninstalledDto,
@@ -37,6 +44,11 @@ export class ShopifyBillingWebhookService {
     private readonly autoCancellations: VerificationAutoCancellationsRepository,
     @Optional()
     private readonly capacityRecovery?: CapacityRecoveryProducer,
+    @Optional()
+    private readonly hostedBilling?: ShopifyHostedBillingService,
+    @Optional()
+    @InjectQueue(SHOPIFY_SUBSCRIPTION_SYNC_QUEUE)
+    private readonly subscriptionSyncQueue?: Queue,
   ) {}
 
   async handleAppUninstalled(
@@ -158,6 +170,28 @@ export class ShopifyBillingWebhookService {
       'shopify',
     );
 
+    const routeToHostedSync =
+      integration && this.hostedBilling?.shouldRefresh(integration);
+    if (routeToHostedSync && this.subscriptionSyncQueue) {
+      // Queue before deduplication so Shopify can retry a failed enqueue.
+      await this.subscriptionSyncQueue.add(
+        SHOPIFY_HOSTED_SUBSCRIPTION_WEBHOOK_JOB,
+        {
+          integrationId: integration.id,
+          orgId: integration.orgId,
+          // The Partner API reports no frozen state, so the webhook carries it.
+          ...(normalizedStatus === 'frozen' || normalizedStatus === 'active'
+            ? { statusHint: normalizedStatus }
+            : {}),
+        },
+        {
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: true,
+          removeOnFail: { age: 7 * 24 * 60 * 60, count: 100 },
+        },
+      );
+    }
     if (webhookId) {
       const insertedWebhookRecord = await this.webhookEventsRepo.insertIfNew({
         platform: 'shopify',
@@ -202,6 +236,10 @@ export class ShopifyBillingWebhookService {
           billingStatus: normalizedStatus,
         }),
       );
+      return { received: true };
+    }
+
+    if (routeToHostedSync || integration.shopifyHostedBilling) {
       return { received: true };
     }
 
