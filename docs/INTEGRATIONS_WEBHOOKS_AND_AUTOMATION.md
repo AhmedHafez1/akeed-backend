@@ -64,7 +64,7 @@ Webhooks are registered automatically after app install (both OAuth and token ex
 | `customers/redact`         | `POST /webhooks/shopify/customers/redact`         | `ShopifyGdprWebhookService`    |
 | `shop/redact`              | `POST /webhooks/shopify/shop/redact`              | `ShopifyGdprWebhookService`    |
 
-All webhook routes are protected by `ShopifyHmacGuard` (HMAC-SHA256 body signature verification with `crypto.timingSafeEqual`).
+All webhook routes are protected by `ShopifyHmacGuard` (HMAC-SHA256 body signature verification with `crypto.timingSafeEqual`). `applyShopifyWebhookEdge` in `main.ts` reads these routes' JSON up to 5 MB and keeps the raw bytes for the guard, because a large order is over the app-wide 100 KB limit and would be answered 413.
 
 ### Order Webhook Ingestion
 
