@@ -24,6 +24,8 @@ function integration(overrides: Record<string, unknown> = {}) {
     id: 'int-1',
     orgId: 'org-1',
     platformType: 'shopify',
+    billingPlanId: 'pro',
+    legacyPlanFeatures: [],
     platformStoreUrl: 'test.myshopify.com',
     isActive: true,
     storeName: 'Test Store',
@@ -170,6 +172,74 @@ describe('OnboardingStateService shipping notification settings', () => {
     );
     expect(integrationsRepo.updateById).toHaveBeenCalledTimes(1);
     expect(integrationsRepo.updateById.mock.calls[0][0]).toBe('int-1');
+  });
+
+  it.each([
+    ['basic', [], 'shipping', { shippingNotificationsEnabled: true }, 'pro'],
+    ['lite', [], 'reminder', { followUpEnabled: true }, 'basic'],
+    ['starter', [], 'thank_you', { acknowledgmentEnabled: true }, 'basic'],
+  ])(
+    'refuses switching on a feature the %s plan lacks (%j, %s)',
+    async (
+      billingPlanId,
+      legacyPlanFeatures,
+      feature,
+      input,
+      requiredPlanId,
+    ) => {
+      const { service, integrationsRepo } = setup({
+        switchOn: true,
+        current: {
+          billingPlanId,
+          legacyPlanFeatures,
+          followUpEnabled: false,
+          acknowledgmentEnabled: false,
+        },
+      });
+      await expect(
+        service.updateSettings(owner, { ...base, ...input }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'SETTINGS_PLAN_FEATURE_LOCKED',
+          feature,
+          requiredPlanId,
+        },
+      });
+      expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+    },
+  );
+
+  it('lets a locked store switch a feature off or keep it as it is', async () => {
+    const { service, integrationsRepo } = setup({
+      switchOn: true,
+      current: {
+        billingPlanId: 'basic',
+        shippingNotificationsEnabled: true,
+      },
+    });
+    await service.updateSettings(owner, {
+      ...base,
+      shippingNotificationsEnabled: true,
+    });
+    await service.updateSettings(owner, {
+      ...base,
+      shippingNotificationsEnabled: false,
+    });
+    expect(integrationsRepo.updateById).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a Starter store switch on a feature it had before the locks', async () => {
+    const { service, integrationsRepo } = setup({
+      switchOn: true,
+      current: { billingPlanId: 'starter', legacyPlanFeatures: ['shipping'] },
+    });
+    await service.updateSettings(owner, {
+      ...base,
+      shippingNotificationsEnabled: true,
+    });
+    expect(integrationsRepo.updateById.mock.calls[0][1]).toMatchObject({
+      shippingNotificationsEnabled: true,
+    });
   });
 
   it("writes nothing when the shop is not the caller's", async () => {

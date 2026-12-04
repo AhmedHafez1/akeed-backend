@@ -665,6 +665,7 @@ describe('EasyOrders webhook ingestion PostgreSQL contract', () => {
       '0095_change_request_notifications.sql',
       '0111_outbound_webhooks.sql',
       '0114_lyd_order_totals.sql',
+      '0115_lite_plan.sql',
     ])
       await migrate(name);
     // Dispatch reads include the deposit identity added after this fixture's original base.

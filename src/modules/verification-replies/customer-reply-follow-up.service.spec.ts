@@ -412,6 +412,28 @@ describe('CustomerReplyFollowUpService', () => {
       expect(messagingPort.sendFreeFormText).not.toHaveBeenCalled();
       expect(dispatches.claim).not.toHaveBeenCalled();
     });
+    it.each([
+      ['starter', [], 'plan_locked'],
+      ['lite', ['thank_you'], 'plan_locked'],
+      ['starter', ['thank_you'], null],
+      ['basic', [], null],
+    ])(
+      'checks the Shopify plan includes thank-you messages (%s, %j)',
+      async (billingPlanId, legacyPlanFeatures, reason) => {
+        const { service, dispatches } = setup({
+          integration: {
+            platformType: 'shopify',
+            billingPlanId,
+            legacyPlanFeatures,
+          },
+        });
+        const result = await service.handle(ACK);
+        if (reason) {
+          expect(result).toEqual({ outcome: 'ineligible', reason });
+          expect(dispatches.claim).not.toHaveBeenCalled();
+        } else expect(result).not.toMatchObject({ reason: 'plan_locked' });
+      },
+    );
     it.each([false, undefined])(
       'requires explicit opt-in (%s)',
       async (acknowledgmentEnabled) => {

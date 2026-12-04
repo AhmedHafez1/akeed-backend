@@ -6,6 +6,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import {
   assertOrganizationWriteAllowed,
   type OrganizationRole,
@@ -112,6 +113,9 @@ export class ShippingNotificationsService {
     if (!context) return this.skip(event, 'order_not_owned');
     if (!context.shippingNotificationsEnabled) {
       return this.skip(event, 'shipping_feature_off');
+    }
+    if (!isPlanFeatureAvailable(context, 'shipping')) {
+      return this.skip(event, 'plan_locked');
     }
     if (ref.isTest || context.orderIsTest) {
       return this.skip(event, 'test_order');

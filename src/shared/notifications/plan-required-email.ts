@@ -94,11 +94,18 @@ export function buildPlanRequiredEmail(
     language === 'ar'
       ? {
           starter: 'البداية',
+          lite: 'الاقتصادية',
           basic: 'الأساسية',
           pro: 'الاحترافية',
           business: 'الأعمال',
         }
-      : { starter: 'Starter', basic: 'Basic', pro: 'Pro', business: 'Scale' };
+      : {
+          starter: 'Starter',
+          lite: 'Lite',
+          basic: 'Basic',
+          pro: 'Pro',
+          business: 'Scale',
+        };
   const previous =
     facts.cancelled && facts.previousPlan && facts.previousPlan !== 'starter'
       ? copy.previous(names[facts.previousPlan])

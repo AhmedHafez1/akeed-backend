@@ -14,6 +14,8 @@ export interface SenderTemplate {
 /** First failing check wins; credentials are interpreted only by the spoke. */
 export function resolveSender(params: {
   enabled: boolean;
+  /** False when the store's plan doesn't include its own number. */
+  ownNumberAllowed?: boolean;
   connection: SenderConnection | null;
   template: SenderTemplate | null;
 }): ResolvedSender {
@@ -24,6 +26,7 @@ export function resolveSender(params: {
     units: 1,
   });
   if (!params.enabled) return shared('feature_off');
+  if (params.ownNumberAllowed === false) return shared('plan_locked');
   const connection = params.connection;
   if (!connection) return shared('no_connection');
   if (connection.state !== 'active') {

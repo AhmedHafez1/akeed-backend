@@ -30,6 +30,9 @@ function context(
     shippingNotificationsEnabled: true,
     shippingFulfillmentTriggerEnabled: true,
     shippingTags: [],
+    platformType: 'shopify',
+    billingPlanId: 'pro',
+    legacyPlanFeatures: [],
     ...overrides,
   };
 }
@@ -244,6 +247,11 @@ describe('ShippingNotificationsService', () => {
       'the store has the feature off',
       { ctx: context({ shippingNotificationsEnabled: false }) },
       'shipping_feature_off',
+    ],
+    [
+      'the plan has no shipping notifications',
+      { ctx: context({ billingPlanId: 'basic' }) },
+      'plan_locked',
     ],
     [
       'the order is a test',

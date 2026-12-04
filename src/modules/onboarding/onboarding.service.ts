@@ -9,6 +9,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { resolveAllPlanFeatureAccess } from '../../shared/billing/plan-features.policy';
 import { DepositSettingsService } from '../deposits/deposit-settings.service';
 import { DEPOSIT_SETTINGS_ERROR_CODES } from '../deposits/deposit-settings.policy';
 import type { DepositStore } from '../deposits/deposit-settings.service';
@@ -357,6 +358,7 @@ export class OnboardingService {
       },
       template,
       branding: toMerchantBrandingDto(hydratedIntegration),
+      planFeatures: resolveAllPlanFeatureAccess(hydratedIntegration),
       acknowledgment: await this.acknowledgmentSettings(template),
       // Only while the state carries the shipping fields (switch on, source).
       ...(state.shippingNotificationsEnabled === undefined
@@ -415,7 +417,11 @@ export class OnboardingService {
         message: 'Deposit requests are not available for this store',
         code: DEPOSIT_SETTINGS_ERROR_CODES.unavailable,
       });
-    const settings = await this.depositSettings.prepare(integration, input);
+    const settings = await this.depositSettings.prepare(
+      integration,
+      input,
+      integration,
+    );
     return { service: this.depositSettings, store: integration, settings };
   }
 

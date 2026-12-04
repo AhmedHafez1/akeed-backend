@@ -15,6 +15,11 @@ export interface SenderResolverPort {
   resolve(params: {
     orgId: string;
     template: SelectedCodTemplate;
+    /**
+     * False when the store's plan doesn't include its own number: the send
+     * goes from Akeed's number. Omitted means allowed.
+     */
+    ownNumberAllowed?: boolean;
   }): Promise<ResolvedSender>;
   /**
    * Which sender the organization's next send would most likely use, for

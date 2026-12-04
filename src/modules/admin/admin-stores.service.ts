@@ -66,7 +66,7 @@ import type {
 import type { AdminHealthStatus, AdminLifecycleStatus } from './admin.types';
 import type { BalanceState } from './standalone-billing-operations.types';
 
-const PLAN_IDS = ['starter', 'basic', 'pro', 'business'] as const;
+const PLAN_IDS = ['starter', 'lite', 'basic', 'pro', 'business'] as const;
 /** Days of order intake the store details page shows. */
 const ORDER_INTAKE_DAYS = 7;
 

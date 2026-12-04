@@ -20,6 +20,11 @@ describe('sender resolution precedence', () => {
       template: null,
       reason: 'feature_off',
     },
+    {
+      name: 'plan without own number beats an active connection',
+      ownNumberAllowed: false,
+      reason: 'plan_locked',
+    },
     { name: 'missing connection', connection: null, reason: 'no_connection' },
     ...['connecting', 'verifying', 'unexpected'].map((state) => ({
       name: state,

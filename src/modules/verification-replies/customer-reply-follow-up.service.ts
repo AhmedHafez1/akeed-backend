@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import { ConfigService } from '@nestjs/config';
 import { WhatsappConnectionsRepository } from '../../infrastructure/database/repositories/whatsapp-connections.repository';
 import { readWhatsappOwnNumberConfig } from '../../shared/config/whatsapp-own-number.config';
@@ -85,6 +86,7 @@ type IneligibleReason =
   | 'verification_closed'
   | 'already_handled'
   | 'merchant_disabled'
+  | 'plan_locked'
   | 'integration_inactive';
 
 export type CustomerReplyFollowUpOutcome =
@@ -248,6 +250,12 @@ export class CustomerReplyFollowUpService {
       )
     )
       return ineligible('merchant_disabled');
+    if (
+      isAcknowledgment(request.kind) &&
+      order.integration &&
+      !isPlanFeatureAvailable(order.integration, 'thank_you')
+    )
+      return ineligible('plan_locked');
     if (verification.merchantCanceledAt) return ineligible('merchant_canceled');
 
     let purpose: MessageTextPurpose;

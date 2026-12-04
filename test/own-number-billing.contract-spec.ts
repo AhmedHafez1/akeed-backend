@@ -520,8 +520,8 @@ describe('own-number billing PostgreSQL contract', () => {
 
     it.each([
       ['basic', 300, 2000],
-      ['pro', 1000, 5000],
-      ['business', 2500, 20000],
+      ['pro', 1000, 30000],
+      ['business', 2500, 30000],
     ] as const)(
       '%s: own pool to its last unit, then the Akeed pool, then blocked',
       async (planId, akeedLimit, ownLimit) => {
@@ -561,7 +561,7 @@ describe('own-number billing PostgreSQL contract', () => {
           chargeRule: 'fallback',
         }),
       ).toMatchObject({ billingPool: 'akeed', billingCost: 1 });
-      for (const own of [10, 19998, 20000]) {
+      for (const own of [10, 29998, 30000]) {
         await setPools(source.integrationId, 2500, own);
         expect(
           await dispatches.claim({

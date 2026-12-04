@@ -21,6 +21,7 @@ import {
 import {
   BASIC_ALLOWANCE_BY_GROUP,
   BASIC_ALLOWANCE_COUNTRIES,
+  LITE_ALLOWANCE_BY_GROUP,
 } from '../../shared/billing/basic-allowance-countries';
 
 const PAYING_PLANS = BILLING_PLAN_IDS.filter((plan) => isPaidBillingPlan(plan));
@@ -1216,8 +1217,13 @@ function shopifyAllowanceSql(fixedPlanLimit: SQL): SQL {
     WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${BASIC_ALLOWANCE_BY_GROUP.low}::int
     WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${BASIC_ALLOWANCE_BY_GROUP.expensive}::int
     ELSE ${BASIC_ALLOWANCE_BY_GROUP.default}::int END)`;
+  const lite = sql`(CASE
+    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${LITE_ALLOWANCE_BY_GROUP.low}::int
+    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${LITE_ALLOWANCE_BY_GROUP.expensive}::int
+    ELSE ${LITE_ALLOWANCE_BY_GROUP.default}::int END)`;
   return sql`(CASE plan
     WHEN 'starter' THEN (CASE WHEN ${before} THEN ${GRANDFATHERED_STARTER_ALLOWANCE.includedLimit}::int ELSE ${fixedPlanLimit} END)
+    WHEN 'lite' THEN ${lite}
     WHEN 'basic' THEN (CASE WHEN ${before} THEN GREATEST(${basic}, ${GRANDFATHERED_BASIC_MIN_ALLOWANCE}::int) ELSE ${basic} END)
     ELSE ${fixedPlanLimit} END)`;
 }

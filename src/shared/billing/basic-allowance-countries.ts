@@ -28,12 +28,29 @@ export const BASIC_MAX_ALLOWANCE = Math.max(
   ...Object.values(BASIC_ALLOWANCE_BY_GROUP),
 );
 
+/**
+ * Lite uses the same country groups. It has no expensive tier: a country in
+ * that group gets the default.
+ */
+export const LITE_ALLOWANCE_BY_GROUP: Readonly<
+  Record<BasicAllowanceGroup, number>
+> = {
+  low: 150,
+  default: 100,
+  expensive: 100,
+};
+
+/** The highest Lite allowance, shown publicly. */
+export const LITE_MAX_ALLOWANCE = Math.max(
+  ...Object.values(LITE_ALLOWANCE_BY_GROUP),
+);
+
 /** ISO 3166-1 alpha-2 codes per group; every other country is `default`. */
 export const BASIC_ALLOWANCE_COUNTRIES: Readonly<
   Record<Exclude<BasicAllowanceGroup, 'default'>, readonly string[]>
 > = {
-  // Utility rate at or below about $0.005 a message.
-  low: ['EG', 'TR', 'IN'],
+  // Utility rate at or below about $0.009 a message (Mexico is the highest).
+  low: ['EG', 'TR', 'IN', 'CO', 'MX'],
   // Kept for markets that cost more than the default can carry; none yet.
   expensive: [],
 };
@@ -84,4 +101,10 @@ export function resolveBasicAllowance(
   country: string | null | undefined,
 ): number {
   return BASIC_ALLOWANCE_BY_GROUP[resolveBasicAllowanceGroup(country)];
+}
+
+export function resolveLiteAllowance(
+  country: string | null | undefined,
+): number {
+  return LITE_ALLOWANCE_BY_GROUP[resolveBasicAllowanceGroup(country)];
 }

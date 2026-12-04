@@ -241,6 +241,13 @@ export function paymobBillingHarness(
     await migrate('0093_change_request_messaging.sql');
     await migrate('0094_change_request_reconfirmation.sql');
     await migrate('0095_change_request_notifications.sql');
+    // Dispatch claims read the deposit columns, which need the outbox tables
+    // (0111) and the six text languages (0064, 0068) first.
+    await migrate('0111_outbound_webhooks.sql');
+    await client.unsafe(`ALTER TABLE whatsapp_message_texts DROP CONSTRAINT whatsapp_message_texts_language_check;
+      ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'))`);
+    await migrate('0112_deposit_requests.sql');
+    await migrate('0113_deposit_receipts_and_handoff.sql');
   }
 
   /** An active Standalone merchant holding `quantity` granted credits. */

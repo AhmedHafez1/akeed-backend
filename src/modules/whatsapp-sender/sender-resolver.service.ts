@@ -16,8 +16,13 @@ export class SenderResolverService implements SenderResolverPort {
 
   async resolve(params: Parameters<SenderResolverPort['resolve']>[0]) {
     const enabled = readWhatsappOwnNumberConfig(this.config).sendingEnabled;
-    if (!enabled)
-      return resolveSender({ enabled, connection: null, template: null });
+    if (!enabled || params.ownNumberAllowed === false)
+      return resolveSender({
+        enabled,
+        ownNumberAllowed: params.ownNumberAllowed,
+        connection: null,
+        template: null,
+      });
     const connection = await this.connections.findByOrg(params.orgId);
     const eligibility = resolveSender({ enabled, connection, template: null });
     if (!connection || eligibility.reason !== 'template_missing')

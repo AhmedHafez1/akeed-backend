@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { isPlanFeatureAvailable } from '../../../shared/billing/plan-features.policy';
 import { randomUUID } from 'node:crypto';
 import type { SelectedCodTemplate } from '../../../shared/messaging/cod-template-selector';
 import {
@@ -2308,6 +2309,9 @@ export class VerificationMessageDispatchesRepository {
       .select({
         enabled: integrations.acknowledgmentEnabled,
         enabledAt: integrations.acknowledgmentEnabledAt,
+        platformType: integrations.platformType,
+        billingPlanId: integrations.billingPlanId,
+        legacyPlanFeatures: integrations.legacyPlanFeatures,
       })
       .from(verifications)
       .innerJoin(
@@ -2329,7 +2333,8 @@ export class VerificationMessageDispatchesRepository {
         ),
       )
       .limit(1);
-    return acknowledgmentOptedIn(row?.enabled, row?.enabledAt, repliedAt);
+    if (!row || !isPlanFeatureAvailable(row, 'thank_you')) return false;
+    return acknowledgmentOptedIn(row.enabled, row.enabledAt, repliedAt);
   }
 
   async markAccepted(params: {

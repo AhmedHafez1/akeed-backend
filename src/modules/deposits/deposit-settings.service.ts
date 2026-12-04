@@ -15,6 +15,10 @@ import {
   type DepositSettingsInput,
   type DepositSettingsView,
 } from './deposit-settings.policy';
+import {
+  assertPlanFeatureAvailable,
+  type PlanFeatureSource,
+} from '../../shared/billing/plan-features.policy';
 
 export interface DepositStore extends DepositStoreFacts {
   id: string;
@@ -62,7 +66,15 @@ export class DepositSettingsService {
    * Checks the merchant's change against the saved settings, without saving.
    * Throws the coded refusal the frontend translates.
    */
-  async prepare(store: DepositStore, input: unknown): Promise<DepositSettings> {
+  /**
+   * Pass `plan` on a save: switching deposits on then needs a plan that
+   * includes them. A preview passes none.
+   */
+  async prepare(
+    store: DepositStore,
+    input: unknown,
+    plan?: PlanFeatureSource,
+  ): Promise<DepositSettings> {
     const country = this.availability(store);
     if (!country)
       throw new BadRequestException({
@@ -80,6 +92,9 @@ export class DepositSettingsService {
       { currency: country.currency, instapayHosts: country.instapayHosts },
     );
     if (!decision.ok) throw this.refusal(decision.code, decision.field);
+    // Switching deposits on needs a plan that includes them.
+    if (plan && decision.settings.enabled && !current.enabled)
+      assertPlanFeatureAvailable(plan, 'deposits');
     return decision.settings;
   }
 

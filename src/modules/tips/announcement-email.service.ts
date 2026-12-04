@@ -32,6 +32,7 @@ import { isBillingStatusActive } from '../../shared/utils/billing.util';
 
 export const ANNOUNCEMENT_SAMPLES = [
   'starter',
+  'lite',
   'basic',
   'pro',
   'business',

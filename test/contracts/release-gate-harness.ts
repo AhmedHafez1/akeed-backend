@@ -502,6 +502,8 @@ export function releaseGateHarness(
     await migrate('0112_deposit_requests.sql');
     await migrate('0113_deposit_receipts_and_handoff.sql');
     await migrate('0114_lyd_order_totals.sql');
+    await migrate('0115_lite_plan.sql');
+    await migrate('0116_legacy_plan_features_backfill.sql');
     for (const name of [
       '0037_order_import_batches.sql',
       '0038_order_import_validation_version.sql',

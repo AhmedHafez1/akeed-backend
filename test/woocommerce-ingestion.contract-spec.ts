@@ -662,6 +662,7 @@ describe('WooCommerce webhook ingestion PostgreSQL contract', () => {
     await migrate('0112_deposit_requests.sql');
     await migrate('0113_deposit_receipts_and_handoff.sql');
     await migrate('0114_lyd_order_totals.sql');
+    await migrate('0115_lite_plan.sql');
     // The WooCommerce tables as the migrations leave them. Applied twice,
     // as every suite that uses them does.
     for (let pass = 0; pass < 2; pass++) {

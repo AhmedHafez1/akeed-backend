@@ -85,7 +85,14 @@ describe('paid thank-you messages against PostgreSQL', () => {
       const params = await input(platform, 1);
       await db
         .update(integrations)
-        .set({ acknowledgmentEnabled: options.enabled !== false })
+        .set({
+          acknowledgmentEnabled: options.enabled !== false,
+          // A Starter store that had thank-you messages on before plan locks
+          // keeps them (grandfathered), with its own Starter pools.
+          ...(platform === 'shopify'
+            ? { legacyPlanFeatures: ['thank_you'] }
+            : {}),
+        })
         .where(eq(integrations.id, params.integrationId));
       if (options.exhausted && platform === 'standalone')
         await harness.adjust(params.orgId, -1);

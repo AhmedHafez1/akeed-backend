@@ -34,6 +34,9 @@ export interface ShippingOrderContext {
   shippingNotificationsEnabled: boolean;
   shippingFulfillmentTriggerEnabled: boolean;
   shippingTags: string[];
+  platformType: string;
+  billingPlanId: string | null;
+  legacyPlanFeatures: string[];
 }
 
 /**
@@ -93,6 +96,9 @@ export class ShippingNotificationsRepository {
         shippingFulfillmentTriggerEnabled:
           integrations.shippingFulfillmentTriggerEnabled,
         shippingTags: integrations.shippingTags,
+        platformType: integrations.platformType,
+        billingPlanId: integrations.billingPlanId,
+        legacyPlanFeatures: integrations.legacyPlanFeatures,
       })
       .from(orders)
       .innerJoin(

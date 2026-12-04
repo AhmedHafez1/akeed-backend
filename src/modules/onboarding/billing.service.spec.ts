@@ -613,10 +613,23 @@ describe('BillingService', () => {
       ).toEqual([
         // Starter is not this store's plan, so it would be a new claim.
         ['starter', 40, 100],
+        ['lite', 150, 0],
         ['basic', 400, 2000],
-        ['pro', 1000, 5000],
-        ['business', 2500, 20000],
+        ['pro', 1000, 30000],
+        ['business', 2500, 30000],
       ]);
+      const byId = new Map(result.plans.map((plan) => [plan.id, plan]));
+      expect(byId.get('lite')).toMatchObject({
+        allowanceVariesByCountry: true,
+        features: [],
+        ownNumberUnlimited: false,
+      });
+      expect(byId.get('basic')).toMatchObject({
+        features: ['reminder', 'thank_you', 'deposits', 'own_number'],
+        ownNumberUnlimited: false,
+      });
+      expect(byId.get('pro')).toMatchObject({ ownNumberUnlimited: true });
+      expect(byId.get('pro')?.features).toContain('shipping');
       expect(
         result.plans.find((plan) => plan.id === 'basic')
           ?.allowanceVariesByCountry,

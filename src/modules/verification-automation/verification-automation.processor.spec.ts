@@ -494,6 +494,52 @@ describe('VerificationAutomationProcessor', () => {
       expect(verificationSendService.sendFollowUp).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['lite', []],
+      ['basic', []],
+    ])(
+      'still sends on %s, or skips when the plan has no reminder',
+      async (billingPlanId, legacyPlanFeatures) => {
+        const {
+          processor,
+          verificationsRepo,
+          ordersRepo,
+          verificationSendService,
+        } = createMocks();
+        verificationsRepo.findById.mockResolvedValue({
+          id: 'ver-1',
+          orderId: 'order-1',
+          orgId: 'org-1',
+          status: 'sent',
+          followUpAttempts: 0,
+          merchantCanceledAt: null,
+        });
+        ordersRepo.findById.mockResolvedValue({
+          integrationId: 'int-1',
+          id: 'order-1',
+          orgId: 'org-1',
+          externalOrderId: 'ext-1',
+          integration: {
+            ...baseIntegration,
+            billingPlanId,
+            legacyPlanFeatures,
+          },
+        });
+        verificationSendService.sendFollowUp.mockResolvedValue({
+          status: 'sent',
+          waMessageId: 'wamid-2',
+        });
+
+        await processor.process(
+          buildJob(VerificationAutomationJobType.FOLLOW_UP),
+        );
+
+        if (billingPlanId === 'lite')
+          expect(verificationSendService.sendFollowUp).not.toHaveBeenCalled();
+        else expect(verificationSendService.sendFollowUp).toHaveBeenCalled();
+      },
+    );
+
     it('skips when verification status is terminal (confirmed)', async () => {
       const {
         processor,

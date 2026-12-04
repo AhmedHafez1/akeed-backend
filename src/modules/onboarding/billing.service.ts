@@ -1,4 +1,5 @@
 import { getBillingManagement } from '../../shared/billing/entitlement';
+import { planFeatures } from '../../shared/billing/plan-features.policy';
 import {
   BadRequestException,
   ForbiddenException,
@@ -44,6 +45,7 @@ import { renewableSubscriptionPlanId } from '../../shared/billing/usage-alert.po
 import { isCancelledSubscriptionReplacement } from '../../shared/billing/subscription-renewal.policy';
 import {
   isOneTimeBillingPlan,
+  isOwnNumberUnlimited,
   resolvePeriodicPlanAllowances,
 } from '../../shared/billing/billing-plan';
 import { resolveAllowanceCountry } from '../../shared/billing/basic-allowance-countries';
@@ -134,7 +136,11 @@ export class BillingService {
           currencyCode: plan.currencyCode,
           includedVerifications: allowance.includedLimit,
           ownNumberIncludedVerifications: allowance.ownNumberIncludedLimit,
-          ...(plan.id === 'basic' ? { allowanceVariesByCountry: true } : {}),
+          ...(plan.id === 'basic' || plan.id === 'lite'
+            ? { allowanceVariesByCountry: true }
+            : {}),
+          features: planFeatures(plan.id),
+          ownNumberUnlimited: isOwnNumberUnlimited(plan.id),
         };
       }),
       isFreePlanClaimed,

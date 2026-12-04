@@ -1,3 +1,4 @@
+import type { BillingPlanId } from '../../../shared/billing/billing-plan';
 import type { SenderAlert } from '../../../shared/notifications/sender-alert.policy';
 import type {
   LastAcceptedByMessage,
@@ -23,4 +24,8 @@ export interface WhatsappSenderAvailabilityDto {
   configId: string | null;
   /** `available` and the member is the owner, who alone may connect. */
   canConnect: boolean;
+  /** The store's plan doesn't include its own number; connect is refused. */
+  planLocked: boolean;
+  /** The plan to offer while `planLocked`; null otherwise. */
+  requiredPlanId: BillingPlanId | null;
 }

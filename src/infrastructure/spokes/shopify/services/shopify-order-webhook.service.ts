@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { isPlanFeatureAvailable } from '../../../../shared/billing/plan-features.policy';
 import { buildBackendLog } from '../../../../shared/logging/backend-log.util';
 import { shopifyError } from '../shopify.errors';
 import { WebhookQueueProducer } from '../../../../modules/webhook-queue/webhook-queue.producer';
@@ -154,7 +155,8 @@ export class ShopifyOrderWebhookService {
       ),
       admit: (integration) => {
         const shippingEnabled =
-          integration.shippingNotificationsEnabled === true;
+          integration.shippingNotificationsEnabled === true &&
+          isPlanFeatureAvailable(integration, 'shipping');
         if (!depositsEnabled)
           return shippingEnabled ? null : 'shipping_feature_off';
         return depositsEnabled
