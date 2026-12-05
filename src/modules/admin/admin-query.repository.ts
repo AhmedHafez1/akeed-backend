@@ -8,6 +8,7 @@ import { PREPAID_CREDIT_PLATFORMS } from '../../shared/billing/credit-eligibilit
 import { CREDIT_FUNDING_TYPES } from '../../shared/billing/merchant-credits';
 import type { ShippingSummary } from '../../shared/shipping/shipping-summary';
 import type { AdminHealthColumns } from './admin-health-rule.service';
+import { allowanceCountrySql } from './admin-allowance-country.sql';
 import { customerCountriesSql } from './admin-customer-countries.sql';
 import { templateHealthSql } from './admin-template-health.sql';
 import { storeDeletionFactsSql } from '../../infrastructure/database/repositories/admin-store-deletion.repository';
@@ -1012,6 +1013,7 @@ export class AdminQueryRepository {
         i.platform_store_url AS shop_domain,
         i.country_code,
         i.allowance_country_code,
+        ${allowanceCountrySql()} AS resolved_allowance_country,
         customer_countries.top_customer_country,
         customer_countries.top_customer_country_share,
         COALESCE(customer_countries.customer_country_count, 0) AS customer_country_count,
@@ -1197,15 +1199,12 @@ export class AdminQueryRepository {
 }
 
 /**
- * Starter and Basic allowances depend on the store: Starter stores activated
- * before the allowance change keep 60, and Basic follows the store's
- * allowance country with a 300 floor for subscriptions that predate the
- * change. Mirrors `resolvePeriodicPlanAllowances`; every other plan keeps its
- * fixed limit.
+ * Mirrors the Shopify limits in `resolvePeriodicPlanAllowances` for admin
+ * usage totals and filters.
  */
 function shopifyAllowanceSql(fixedPlanLimit: SQL): SQL {
   const before = sql`(billing_activated_at IS NOT NULL AND billing_activated_at < ${ALLOWANCE_CHANGE_EFFECTIVE_AT}::timestamptz)`;
-  const country = sql`upper(COALESCE(allowance_country_code, country_code, ''))`;
+  const country = sql`resolved_allowance_country`;
   const inList = (codes: readonly string[]) =>
     codes.length === 0
       ? sql`false`

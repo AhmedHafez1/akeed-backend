@@ -143,10 +143,14 @@ describe('Lite plan and allowances', () => {
     ['IN', 150],
     ['CO', 150],
     ['MX', 150],
-    ['MA', 100],
-    ['PK', 100],
-    ['CL', 100],
-    [null, 100],
+    ['DZ', 150],
+    ['BR', 150],
+    ['IQ', 150],
+    ['KW', 60],
+    ['MA', 120],
+    ['PK', 120],
+    ['CL', 120],
+    [null, 120],
   ])('gives Lite in %s %i messages', (country, limit) => {
     expect(
       resolvePeriodicPlanAllowances('lite', 'shopify', {
@@ -158,6 +162,10 @@ describe('Lite plan and allowances', () => {
   it.each([
     ['CO', 400],
     ['MX', 400],
+    ['DZ', 400],
+    ['BR', 400],
+    ['IQ', 400],
+    ['KW', 150],
     ['CL', 300],
   ])('gives Basic in %s %i messages', (country, limit) => {
     expect(

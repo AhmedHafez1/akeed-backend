@@ -41,6 +41,16 @@ const EG_MOBILE_WITHOUT_ZERO = /^1\d{9}$/;
 const phoneUtil = libphonenumber.PhoneNumberUtil.getInstance();
 const REGION_CODE = /^[A-Z]{2}$/;
 
+export function geographicCallingCode(region: string): number {
+  return phoneUtil.getCountryCodeForRegion(region);
+}
+
+export function geographicCallingCodes(): number[] {
+  return [
+    ...new Set(phoneUtil.getSupportedRegions().map(geographicCallingCode)),
+  ];
+}
+
 /**
  * The country a stored E.164 phone belongs to (`GT` for `+502…`), or null.
  *

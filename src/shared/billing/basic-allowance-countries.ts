@@ -7,9 +7,6 @@ import { phoneRegion } from '../services/phone.service';
  * utility rate card: low-cost markets get more messages for the same price,
  * expensive ones fewer. A country not listed here gets the default.
  *
- * No country is in the expensive group today: Pakistan and the UAE cost less
- * than Morocco, which stays in the default, so they get the default too.
- *
  * Only the Akeed-number pool varies. The own-number pool, the price and every
  * other plan stay the same in every country.
  */
@@ -29,15 +26,14 @@ export const BASIC_MAX_ALLOWANCE = Math.max(
 );
 
 /**
- * Lite uses the same country groups. It has no expensive tier: a country in
- * that group gets the default.
+ * Lite uses the same country groups with its own allowance for each.
  */
 export const LITE_ALLOWANCE_BY_GROUP: Readonly<
   Record<BasicAllowanceGroup, number>
 > = {
   low: 150,
-  default: 100,
-  expensive: 100,
+  default: 120,
+  expensive: 60,
 };
 
 /** The highest Lite allowance, shown publicly. */
@@ -50,9 +46,8 @@ export const BASIC_ALLOWANCE_COUNTRIES: Readonly<
   Record<Exclude<BasicAllowanceGroup, 'default'>, readonly string[]>
 > = {
   // Utility rate at or below about $0.009 a message (Mexico is the highest).
-  low: ['EG', 'TR', 'IN', 'CO', 'MX'],
-  // Kept for markets that cost more than the default can carry; none yet.
-  expensive: [],
+  low: ['EG', 'TR', 'IN', 'CO', 'MX', 'DZ', 'BR', 'IQ'],
+  expensive: ['KW'],
 };
 
 const LOW_COST_COUNTRIES: ReadonlySet<string> = new Set(
