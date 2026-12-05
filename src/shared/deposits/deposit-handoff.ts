@@ -17,6 +17,7 @@ export type DepositHandoffState =
   | 'manual_required'
   | 'edit_failed'
   | 'review_required'
+  | 'reconciliation_required'
   | 'reviewing'
   | 'manual_confirmed'
   | 'ready';

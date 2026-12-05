@@ -54,6 +54,10 @@ export function needsActionReasonSql(
     ) THEN 'deposit_discount_failed'
     WHEN ${verifications.id} IN (
       SELECT d.verification_id FROM verification_deposits d
+      WHERE d.canceled_at IS NULL AND d.handoff_state = 'reconciliation_required'
+    ) THEN 'deposit_reconciliation_required'
+    WHEN ${verifications.id} IN (
+      SELECT d.verification_id FROM verification_deposits d
       WHERE d.canceled_at IS NULL AND d.handoff_state IN ('manual_required','review_required')
     ) THEN 'deposit_cod_handoff_required'
     WHEN ${verifications.id} IN (

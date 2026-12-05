@@ -1149,6 +1149,7 @@ describe('change requests against PostgreSQL', () => {
                     canceled: false,
                     unshipped: true,
                     hasDepositDiscount: false,
+                    paid: false,
                   },
                 }
               : { outcome: 'applied' },

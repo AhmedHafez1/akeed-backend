@@ -56,6 +56,7 @@ describe('decideDepositEligibility', () => {
     ['not_confirm', { intent: 'canceled' }],
     ['test_order', { isTestOrder: true }],
     ['order_closed', { orderClosed: true }],
+    ['order_paid', { orderPaid: true }],
     ['currency_mismatch', { orderCurrency: 'USD' }],
     ['currency_mismatch', { orderCurrency: null }],
     ['total_missing', { orderTotal: null }],

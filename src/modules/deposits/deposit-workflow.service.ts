@@ -2,6 +2,7 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { DepositDeadlineQueue } from './deposit-queue';
@@ -22,6 +23,7 @@ import type { AuthenticatedUser } from '../auth/guards/dual-auth.guard';
 import { CommerceOutcomeRegistryService } from '../commerce-outcomes/commerce-outcome-registry.service';
 import type { DepositReceiptState } from '../../shared/deposits/deposit-handoff';
 import { readDepositRequestsConfig } from '../../shared/config/deposit-requests.config';
+import { buildBackendLog } from '../../shared/logging/backend-log.util';
 import type {
   DepositCommerceOperation,
   DepositOrderSnapshot,
@@ -39,6 +41,8 @@ type Context = NonNullable<
 
 @Injectable()
 export class DepositWorkflowService {
+  private readonly logger = new Logger(DepositWorkflowService.name);
+
   constructor(
     private readonly deposits: DepositWorkflowRepository,
     private readonly receipts: DepositReceiptsRepository,
@@ -264,6 +268,10 @@ export class DepositWorkflowService {
   ) {
     let row = context.deposit;
     const accepted = row.state === 'received' ? row.amountMinor : 0;
+    const reconciliationRequired =
+      row.state === 'received' &&
+      (order.paid ||
+        (row.handoffState === 'reconciliation_required' && !order.unpaid));
     const previous = row.balance;
     const current = calculateDepositBalance(
       order,
@@ -272,6 +280,8 @@ export class DepositWorkflowService {
       previous,
     );
     if (
+      reconciliationRequired ||
+      row.handoffState === 'reconciliation_required' ||
       row.handoffState === 'review_required' ||
       !current ||
       (previous &&
@@ -279,12 +289,15 @@ export class DepositWorkflowService {
         row.handoffState !== 'pending' &&
         row.handoffState !== 'reviewing')
     ) {
-      const changed = row.handoffState !== 'review_required';
+      const handoffState = reconciliationRequired
+        ? 'reconciliation_required'
+        : 'review_required';
+      const changed = row.handoffState !== handoffState;
       const blocked = changed
         ? await this.deposits.update(
             row,
             {
-              handoffState: 'review_required',
+              handoffState,
               handoffBy: null,
               handoffAt: null,
             },
@@ -292,6 +305,16 @@ export class DepositWorkflowService {
           )
         : row;
       if (!blocked) return;
+      if (changed && reconciliationRequired)
+        this.logger.warn(
+          buildBackendLog(DepositWorkflowService.name, {
+            action: 'deposit-handoff',
+            outcome: 'skipped',
+            reason: 'order_paid',
+            orgId: row.orgId,
+            verificationId: row.verificationId,
+          }),
+        );
       if (order.unshipped)
         await this.deposits.setVerification(blocked, 'awaiting_deposit');
       const verified =
@@ -591,7 +614,10 @@ export function depositView(
           ? 0
           : null,
     currency: row.currency,
-    codToCollectMinor: row.balance?.codToCollectMinor ?? null,
+    codToCollectMinor:
+      row.handoffState === 'reconciliation_required'
+        ? null
+        : (row.balance?.codToCollectMinor ?? null),
     orderTotalMinor: row.balance?.orderTotalMinor ?? null,
     handoffState: row.handoffState,
     syncState: row.storeSyncState,

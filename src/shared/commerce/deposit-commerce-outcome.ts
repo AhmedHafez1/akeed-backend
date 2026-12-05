@@ -10,6 +10,7 @@ export interface DepositOrderSnapshot {
   totalMinor: number;
   outstandingMinor: number;
   unpaid: boolean;
+  paid: boolean;
   canceled: boolean;
   unshipped: boolean;
   hasDepositDiscount: boolean;

@@ -13,6 +13,7 @@ export type DepositSkipReason =
   | 'not_confirm'
   | 'test_order'
   | 'order_closed'
+  | 'order_paid'
   | 'total_missing'
   | 'currency_mismatch'
   | 'below_minimum'
@@ -28,6 +29,7 @@ export interface DepositEligibilityFacts {
   settings: DepositSettings | null;
   intent: 'confirmed' | 'canceled';
   isTestOrder: boolean;
+  orderPaid?: boolean;
   /** The verification already holds an outcome, or the merchant canceled it. */
   orderClosed: boolean;
   orderTotal: string | null;
@@ -72,6 +74,7 @@ export function decideDepositEligibility(
   if (facts.intent !== 'confirmed') return skip('not_confirm');
   if (facts.isTestOrder) return skip('test_order');
   if (facts.orderClosed) return skip('order_closed');
+  if (facts.orderPaid) return skip('order_paid');
   const currency = facts.depositCurrency;
   if ((facts.orderCurrency ?? '').trim().toUpperCase() !== currency)
     return skip('currency_mismatch');

@@ -8,6 +8,7 @@ describe('deposit COD balance', () => {
     totalMinor: 100000,
     outstandingMinor: 100000,
     unpaid: true,
+    paid: false,
     canceled: false,
     unshipped: true,
     hasDepositDiscount: false,
