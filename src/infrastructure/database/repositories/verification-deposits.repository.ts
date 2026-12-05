@@ -37,6 +37,7 @@ export interface DepositConfirmFacts {
   status: string;
   merchantCanceled: boolean;
   isTestOrder: boolean;
+  orderPaid: boolean;
   orderTotal: string | null;
   orderCurrency: string | null;
   store: {
@@ -230,6 +231,11 @@ export class VerificationDepositsRepository {
         merchantCanceledAt: verifications.merchantCanceledAt,
         integrationId: orders.integrationId,
         isTest: orders.isTest,
+        orderPaid: sql<boolean>`coalesce(
+          ${integrations.platformType} = 'shopify'
+          AND lower(btrim(${orders.rawPayload}->>'financial_status')) = 'paid',
+          false
+        )`,
         totalPrice: orders.totalPrice,
         currency: orders.currency,
         platformType: integrations.platformType,
@@ -280,6 +286,7 @@ export class VerificationDepositsRepository {
       status: row.status,
       merchantCanceled: Boolean(row.merchantCanceledAt),
       isTestOrder: row.isTest,
+      orderPaid: row.orderPaid,
       orderTotal: row.totalPrice,
       orderCurrency: row.currency,
       store: {

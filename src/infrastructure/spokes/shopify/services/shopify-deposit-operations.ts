@@ -147,6 +147,7 @@ function snapshot(
     currency,
     totalMinor: total,
     outstandingMinor: outstanding,
+    paid: order.displayFinancialStatus === 'PAID',
     unpaid:
       cod &&
       order.displayFinancialStatus === 'PENDING' &&

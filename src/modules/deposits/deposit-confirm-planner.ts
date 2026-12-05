@@ -53,6 +53,7 @@ export class DepositConfirmPlanner {
       settings: facts.store.isActive ? facts.settings : null,
       intent: 'confirmed',
       isTestOrder: facts.isTestOrder,
+      orderPaid: facts.orderPaid,
       orderClosed: facts.merchantCanceled || isTerminalStatus(facts.status),
       orderTotal: facts.orderTotal,
       orderCurrency: facts.orderCurrency,

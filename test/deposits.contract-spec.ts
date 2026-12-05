@@ -10,6 +10,7 @@ import * as tables from '../src/infrastructure/database/schema';
 import * as schema from '../src/infrastructure/database';
 import { DepositReceiptsRepository } from '../src/infrastructure/database/repositories/deposit-receipts.repository';
 import { DepositWorkflowRepository } from '../src/infrastructure/database/repositories/deposit-workflow.repository';
+import { VerificationDepositsRepository } from '../src/infrastructure/database/repositories/verification-deposits.repository';
 import { DepositWorkflowService } from '../src/modules/deposits/deposit-workflow.service';
 import type {
   DepositCommerceOperation,
@@ -122,6 +123,7 @@ async function waiting(
     integrationId?: string;
     totalMinor?: number;
     amountMinor?: number;
+    rawPayload?: Record<string, unknown>;
     deposit?: Partial<typeof tables.verificationDeposits.$inferInsert>;
   } = {},
 ) {
@@ -141,6 +143,7 @@ async function waiting(
     customerName: 'Customer',
     totalPrice: (totalMinor / 100).toFixed(2),
     currency: 'EGP',
+    rawPayload: options.rawPayload,
   });
   await db.insert(tables.verifications).values({
     id: verificationId,
@@ -221,6 +224,7 @@ function fakeShopify(totalMinor: number, editRejected = false) {
     totalMinor,
     outstandingMinor: totalMinor,
     unpaid: true,
+    paid: false,
     canceled: false,
     unshipped: true,
     hasDepositDiscount: false,
@@ -352,6 +356,7 @@ beforeAll(async () => {
   await migrate('0111_outbound_webhooks.sql');
   await migrate('0112_deposit_requests.sql');
   await migrate('0113_deposit_receipts_and_handoff.sql');
+  await migrate('0118_deposit_reconciliation.sql');
 });
 
 afterAll(async () => {
@@ -360,11 +365,34 @@ afterAll(async () => {
 });
 
 describe('COD deposits against PostgreSQL', () => {
+  it('reads the Shopify financial status from the tenant-scoped order, including older orders without it', async () => {
+    const repository = new VerificationDepositsRepository(db as never);
+    const paid = await waiting({
+      rawPayload: {
+        financial_status: 'paid',
+        payment_gateway_names: ['Cash on Delivery (COD)'],
+      },
+    });
+    const older = await waiting();
+    expect(
+      await repository.loadConfirmFacts(paid.verificationId, orgA),
+    ).toMatchObject({ orderPaid: true });
+    expect(
+      await repository.loadConfirmFacts(older.verificationId, orgA),
+    ).toMatchObject({ orderPaid: false });
+    expect(
+      await repository.loadConfirmFacts(paid.verificationId, orgB),
+    ).toBeNull();
+  });
+
   describe('release to shipping', () => {
-    it('edits an EGP 1,000 order with an EGP 200 deposit to EGP 800 and verifies it', async () => {
+    it('edits an EGP 1,025 order with an EGP 80 deposit to EGP 945 once and verifies it', async () => {
       await settings({ discountOrder: true });
-      const { verificationId, deposit } = await waiting();
-      const shopify = fakeShopify(100_000);
+      const { verificationId, deposit } = await waiting({
+        totalMinor: 102_500,
+        amountMinor: 8_000,
+      });
+      const shopify = fakeShopify(102_500);
       const service = workflow(shopify.outcomes);
 
       await decide(service, verificationId, 'received');
@@ -378,15 +406,15 @@ describe('COD deposits against PostgreSQL', () => {
         shopify.operations.find((operation) => operation.kind === 'publish'),
       ).toMatchObject({
         balance: {
-          orderTotalMinor: 100_000,
-          depositReceivedMinor: 20_000,
-          codToCollectMinor: 80_000,
+          orderTotalMinor: 102_500,
+          depositReceivedMinor: 8_000,
+          codToCollectMinor: 94_500,
           currency: 'EGP',
         },
       });
       expect(shopify.order).toMatchObject({
-        totalMinor: 80_000,
-        outstandingMinor: 80_000,
+        totalMinor: 94_500,
+        outstandingMinor: 94_500,
       });
       expect(shopify.operations.at(-1)).toMatchObject({
         kind: 'tags',
@@ -396,9 +424,96 @@ describe('COD deposits against PostgreSQL', () => {
       expect(await service.get(owner(), verificationId)).toMatchObject({
         state: 'received',
         handoffState: 'ready',
-        codToCollectMinor: 80_000,
+        codToCollectMinor: 94_500,
+        allowedActions: [],
       });
       expect(await statusOf(verificationId)).toBe('confirmed');
+
+      await service.sync(orgA, deposit.id);
+      expect(
+        shopify.operations.filter(({ kind }) => kind === 'commit'),
+      ).toHaveLength(1);
+    });
+
+    it('reconciles an accepted deposit on a paid Shopify order and resumes review if it becomes unpaid', async () => {
+      await settings({ discountOrder: true });
+      const { verificationId, deposit } = await waiting({
+        totalMinor: 102_500,
+        amountMinor: 8_000,
+      });
+      const shopify = fakeShopify(102_500);
+      Object.assign(shopify.order, {
+        paid: true,
+        unpaid: false,
+        outstandingMinor: 0,
+      });
+      const service = workflow(shopify.outcomes);
+      await decide(service, verificationId, 'received');
+      await service.sync(orgA, deposit.id);
+      await service.sync(orgA, deposit.id);
+
+      expect(await service.get(owner(), verificationId)).toMatchObject({
+        state: 'received',
+        receivedAmountMinor: 8_000,
+        handoffState: 'reconciliation_required',
+        codToCollectMinor: null,
+        allowedActions: [],
+      });
+      expect(await statusOf(verificationId)).toBe('awaiting_deposit');
+      expect(shopify.operations.map(({ kind }) => kind)).toEqual([
+        'inspect',
+        'tags',
+        'publish',
+        'inspect',
+        'tags',
+        'publish',
+      ]);
+      expect(shopify.operations).toContainEqual({
+        kind: 'publish',
+        balance: null,
+      });
+
+      Object.assign(shopify.order, {
+        paid: false,
+        unpaid: true,
+        outstandingMinor: 102_500,
+        revision: 'unpaid',
+      });
+      await service.sync(orgA, deposit.id);
+      expect(await service.get(owner(), verificationId)).toMatchObject({
+        state: 'received',
+        handoffState: 'review_required',
+        allowedActions: ['review_balance'],
+      });
+      expect(shopify.operations.some(({ kind }) => kind === 'stage')).toBe(
+        false,
+      );
+    });
+
+    it('requires review when a later Shopify total changes', async () => {
+      await settings({ discountOrder: true });
+      const { verificationId, deposit } = await waiting();
+      const shopify = fakeShopify(100_000);
+      const service = workflow(shopify.outcomes);
+      await decide(service, verificationId, 'received');
+      await service.sync(orgA, deposit.id);
+
+      Object.assign(shopify.order, {
+        totalMinor: 85_000,
+        outstandingMinor: 85_000,
+        revision: 'changed',
+      });
+      await service.sync(orgA, deposit.id);
+      expect(await service.get(owner(), verificationId)).toMatchObject({
+        state: 'received',
+        handoffState: 'review_required',
+        allowedActions: ['review_balance'],
+      });
+      expect(await statusOf(verificationId)).toBe('awaiting_deposit');
+      expect(shopify.operations.at(-1)).toEqual({
+        kind: 'publish',
+        balance: null,
+      });
     });
 
     it('publishes the full amount for a waived deposit and verifies it without an edit', async () => {

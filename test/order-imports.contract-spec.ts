@@ -303,6 +303,7 @@ describe('order imports PostgreSQL contract', () => {
         !statement.includes('ALTER TABLE "orders"')) ||
       migration.startsWith('0112_') ||
       migration.startsWith('0113_') ||
+      migration.startsWith('0118_') ||
       migration.startsWith('0102_') ||
       migration.startsWith('0107_') ||
       migration.startsWith('0108_') ||

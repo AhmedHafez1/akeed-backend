@@ -7,7 +7,12 @@ const money = (value: number) => ({
   presentmentMoney: { amount: value.toFixed(2), currencyCode: 'EGP' },
 });
 
-function fixture({ tax = 0, capacity = 900, timeout = false } = {}) {
+function fixture({
+  tax = 0,
+  capacity = 900,
+  timeout = false,
+  paid = false,
+} = {}) {
   let total = 1_000;
   let staged = total;
   const discountApplications: { description?: string; title?: string }[] = [
@@ -26,12 +31,12 @@ function fixture({ tax = 0, capacity = 900, timeout = false } = {}) {
           order: {
             id: 'gid://shopify/Order/101',
             tags,
-            displayFinancialStatus: 'PENDING',
+            displayFinancialStatus: paid ? 'PAID' : 'PENDING',
             paymentGatewayNames: ['Cash on Delivery (COD)'],
             displayFulfillmentStatus: 'UNFULFILLED',
             cancelledAt: null,
             currentTotalPriceSet: money(total),
-            totalOutstandingSet: money(total),
+            totalOutstandingSet: money(paid ? 0 : total),
             currentTotalTaxSet: money(tax),
             totalShippingPriceSet: money(50),
             metafield,
@@ -148,6 +153,17 @@ async function initialBalance(
 }
 
 describe('Shopify deposit outcomes', () => {
+  it('detects a paid order even when Shopify names a COD gateway', async () => {
+    const { graphql, operations } = fixture({ paid: true });
+    expect(
+      await executeShopifyDeposit(graphql, '101', { kind: 'inspect', marker }),
+    ).toMatchObject({
+      outcome: 'inspected',
+      order: { paid: true, unpaid: false, outstandingMinor: 0 },
+    });
+    expect(operations).toEqual([]);
+  });
+
   it.each([0, 114])(
     'checks staged and committed totals with tax %i, shipping, and an existing discount',
     async (tax) => {
