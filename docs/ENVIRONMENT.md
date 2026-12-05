@@ -160,7 +160,8 @@ A store whose refresh Shopify refuses is marked `reauth_required` and makes no m
   - `SHOPIFY_APP_HANDLE`: the app handle used in Shopify's hosted plan selection link (the part after `/apps/` in the Shopify Admin URL, not the App Store listing slug). All four values above are required in `hosted` mode.
   - `POST /api/onboarding/billing` requires `planId` and maps to built-in plans:
     - `starter`: free, 40 WhatsApp confirmations (60 for stores that claimed it before the allowance change) (no Shopify charge, onboarding auto-completes; one-time claim per store and per merchant WhatsApp number).
-    - `basic`: `$9.99`/month, 400 or 300 WhatsApp confirmations/month depending on the store's country (`src/shared/billing/basic-allowance-countries.ts`; stores subscribed before the change never drop below 300).
+    - `lite`: `$3.99`/month, 150 messages in low-cost countries, 120 by default, and 60 in Kuwait.
+    - `basic`: `$9.99`/month, 400 messages in low-cost countries, 300 by default, and 150 in Kuwait. Basic subscriptions activated before December 2, 2026 at 07:30 UTC keep a minimum of 300.
     - `pro`: `$22.99`/month, 1,000 WhatsApp confirmations/month.
     - `business`: public-facing Scale plan, `$49.99`/month, 2,500 WhatsApp confirmations/month.
   - Plans do not include usage-based Shopify billing line items. When the included limit is reached, sending stops until renewal or upgrade.

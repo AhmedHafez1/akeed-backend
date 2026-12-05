@@ -12,6 +12,8 @@ import {
   type AdminStoreListFilter,
 } from '../src/modules/admin/admin-query.repository';
 import { AdminHealthRuleService } from '../src/modules/admin/admin-health-rule.service';
+import { resolveAllowanceCountry } from '../src/shared/billing/basic-allowance-countries';
+import { resolvePeriodicPlanAllowances } from '../src/shared/billing/billing-plan';
 import { getBillingPeriodEndAt } from '../src/shared/billing/billing-period';
 import type { OrderIntakeRecord } from '../src/shared/commerce/order-intake.policy';
 import {
@@ -214,6 +216,76 @@ it('uses the configured Starter limit for a Shopify row that still stores 30', a
     usage_limit_effective: 60,
     usage_percent: 50,
   });
+});
+
+it('matches runtime limits for Shopify store countries', async () => {
+  const cases: Array<{
+    plan: 'basic' | 'lite';
+    country?: string;
+    phone?: string;
+    shop?: string;
+    expected: number;
+  }> = [
+    { plan: 'lite', country: 'KW', expected: 60 },
+    { plan: 'basic', country: 'KW', expected: 150 },
+    { plan: 'basic', country: 'IQ', expected: 400 },
+    { plan: 'lite', country: 'BR', expected: 150 },
+    { plan: 'lite', country: 'MA', expected: 120 },
+    {
+      plan: 'basic',
+      phone: '+9647901234567',
+      shop: 'MA',
+      expected: 400,
+    },
+    {
+      plan: 'lite',
+      phone: '+96551234567',
+      shop: 'MA',
+      expected: 60,
+    },
+    {
+      plan: 'lite',
+      phone: '+201001234567',
+      country: 'KW',
+      expected: 60,
+    },
+    {
+      plan: 'lite',
+      phone: '+923001234567',
+      shop: 'KW',
+      expected: 120,
+    },
+  ];
+  const expectedLimits = new Map<string, number>();
+  for (const testCase of cases) {
+    const activatedAt = '2026-12-04T00:00:00Z';
+    const fixture = await store({
+      billingPlanId: testCase.plan,
+      billingActivatedAt: activatedAt,
+      allowanceCountryCode: testCase.country,
+      merchantWhatsappPhone: testCase.phone,
+      countryCode: testCase.shop,
+    });
+    const runtime = resolvePeriodicPlanAllowances(testCase.plan, 'shopify', {
+      billingActivatedAt: activatedAt,
+      allowanceCountryCode: resolveAllowanceCountry({
+        allowanceCountryCode: testCase.country,
+        merchantWhatsappPhone: testCase.phone,
+        countryCode: testCase.shop,
+      }),
+    });
+    expect(runtime.includedLimit).toBe(testCase.expected);
+    expectedLimits.set(fixture.integrationId, testCase.expected);
+  }
+  const rows = (await rowsFor()).filter((row) =>
+    expectedLimits.has(row.integration_id),
+  );
+  expect(rows).toHaveLength(cases.length);
+  for (const row of rows) {
+    expect(row.usage_limit_effective).toBe(
+      expectedLimits.get(row.integration_id),
+    );
+  }
 });
 
 it('sums what a standalone account was given, leaving its sends out', async () => {
