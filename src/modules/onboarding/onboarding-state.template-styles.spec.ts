@@ -3,10 +3,14 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { usageAccountingFixture } from '../../../test/contracts/usage-accounting-fixture';
 import {
+  authoredTemplate,
   seededRegistryTemplates,
   seededTemplateRegistry,
 } from '../../shared/messaging/testing/seeded-template-registry';
-import type { RegistryTemplate } from '../../shared/messaging/template-registry.types';
+import {
+  TEMPLATE_DETAIL_VARIABLE_KEYS,
+  type RegistryTemplate,
+} from '../../shared/messaging/template-registry.types';
 import type { AuthenticatedUser } from '../auth/guards/dual-auth.guard';
 import { BillingEntitlementService } from '../verification-core/billing-entitlement.service';
 import { UpdateOnboardingSettingsDto } from './dto/onboarding.dto';
@@ -24,6 +28,8 @@ const owner: AuthenticatedUser = {
   role: 'owner',
   source: 'supabase',
 };
+const shop = 'akeed-fashion.myshopify.com';
+const shopifyOwner: AuthenticatedUser = { ...owner, source: 'shopify', shop };
 
 const STYLES = [
   ['ar', 'standard'],
@@ -70,6 +76,7 @@ function setup(
   };
   const integrationsRepo = {
     findActiveByOrg: jest.fn(() => Promise.resolve([row])),
+    findByOrgAndPlatformDomain: jest.fn(() => Promise.resolve(row)),
     updateById: jest.fn((_id: string, updates: Record<string, unknown>) => {
       row = { ...row, ...updates };
       return Promise.resolve(row);
@@ -108,6 +115,41 @@ function setup(
   );
   return { state, settings, integrationsRepo, current: () => row };
 }
+
+function detailedTemplate(
+  language: RegistryTemplate['language'],
+  style: string,
+  isActive: boolean,
+): RegistryTemplate {
+  const template = authoredTemplate(language, style);
+  return {
+    ...template,
+    isActive,
+    reviewStatus: 'approved',
+    variables: [
+      ...template.variables,
+      ...TEMPLATE_DETAIL_VARIABLE_KEYS.map((key) => ({ key, name: key })),
+    ],
+    preview: {
+      ...template.preview,
+      body: '{{items}} — {{region}}, {{address}}',
+    },
+  };
+}
+
+const detailedTemplates = [
+  ...seededRegistryTemplates(),
+  authoredTemplate('fr', 'standard_v1', {
+    isActive: true,
+    isDefault: true,
+    reviewStatus: 'approved',
+  }),
+  detailedTemplate('ar', 'detailed_v1', true),
+  detailedTemplate('en', 'detailed', true),
+  detailedTemplate('fr', 'detailed_v2', true),
+  detailedTemplate('fr', 'detailed_v3', false),
+  detailedTemplate('tr', 'detailed_v1', false),
+];
 
 function payloadFor(language: 'ar' | 'en', style: string) {
   return {
@@ -279,6 +321,103 @@ describe('template style settings', () => {
       ['standard', 'egyptian', 'short'],
     );
     expect(response.template.selected.ar).toBe('standard');
+  });
+
+  describe('Detailed confirmation style', () => {
+    it.each(['shopify', 'easyorders', 'woocommerce'] as const)(
+      'offers and saves active versions for a connected %s store',
+      async (platformType) => {
+        const user = platformType === 'shopify' ? shopifyOwner : owner;
+        const { settings, state, current, integrationsRepo } = setup(
+          detailedTemplates,
+          { platformType, platformStoreUrl: shop },
+        );
+
+        const { template } = await settings.updateSettingsResponse(user, {
+          ...FORM,
+          codTemplateArVariant: 'detailed_v1',
+          codTemplateEnVariant: 'detailed',
+          codTemplateFrVariant: 'detailed_v2',
+        });
+
+        expect(current()).toMatchObject({
+          codTemplateArKey: 'cod_confirm.ar.detailed_v1',
+          codTemplateEnKey: 'cod_confirm.en.detailed',
+          codTemplateFrKey: 'cod_confirm.fr.detailed_v2',
+        });
+        for (const [language, style] of [
+          ['ar', 'detailed_v1'],
+          ['en', 'detailed'],
+          ['fr', 'detailed_v2'],
+        ] as const) {
+          const selected = template.variants[language].find(
+            ({ variant }) => variant === style,
+          );
+          expect(template.selected[language]).toBe(style);
+          expect(selected?.bodyParameterOrder).toEqual(
+            expect.arrayContaining(TEMPLATE_DETAIL_VARIABLE_KEYS),
+          );
+          expect(template.messages[language]).toEqual(selected?.message);
+        }
+        expect(template.variants.fr.map(({ variant }) => variant)).toEqual([
+          'standard_v1',
+          'detailed_v2',
+        ]);
+        expect(template.liveLanguages).not.toContain('tr');
+        expect(template.selected.tr).toBeNull();
+        expect(template.variants.tr).toEqual([
+          expect.objectContaining({
+            variant: 'detailed_v1',
+            availability: 'not_enabled',
+          }),
+        ]);
+
+        integrationsRepo.updateById.mockClear();
+        await expectStyleRejected(
+          state.updateSettings(user, {
+            ...FORM,
+            codTemplateFrVariant: 'detailed_v3',
+          }),
+          'Unsupported French COD template variant',
+        );
+        expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['standalone', true, owner],
+      ['shopify', false, shopifyOwner],
+    ] as const)(
+      'hides Detailed and rejects saves for %s with isActive=%s',
+      async (platformType, isActive, user) => {
+        const codTemplateArKey = 'cod_confirm.ar.detailed_v1';
+        const { settings, state, current, integrationsRepo } = setup(
+          detailedTemplates,
+          { platformType, platformStoreUrl: shop, isActive, codTemplateArKey },
+        );
+
+        const { template } = await settings.getSettings(user);
+
+        expect(
+          Object.values(template.variants)
+            .flat()
+            .map(({ variant }) => variant),
+        ).not.toEqual(
+          expect.arrayContaining([expect.stringMatching(/^detailed/)]),
+        );
+        expect(template.selected.ar).toBe('standard');
+        expect(template.messages.ar).toEqual(
+          template.variants.ar.find(({ variant }) => variant === 'standard')
+            ?.message,
+        );
+        expect(current().codTemplateArKey).toBe(codTemplateArKey);
+        await expectStyleRejected(
+          state.updateSettings(user, payloadFor('ar', 'detailed_v1')),
+          'Unsupported Arabic COD template variant',
+        );
+        expect(integrationsRepo.updateById).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('request validation', () => {

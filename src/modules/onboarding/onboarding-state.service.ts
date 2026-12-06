@@ -76,6 +76,7 @@ import { SourceSetupService } from './source-setup.service';
 import { ShippingNotificationsService } from '../shipping-notifications/shipping-notifications.service';
 import { normalizeShippingTagSettings } from '../../shared/shipping/shipping-tags';
 import { VerificationAutoCancellationsRepository } from '../../infrastructure/database/repositories/verification-auto-cancellations.repository';
+import { templatesForMessageSettings } from './confirmation-style-settings.policy';
 
 type IntegrationRecord = typeof integrations.$inferSelect;
 const DEFAULT_AVG_SHIPPING_COST = 3;
@@ -274,7 +275,10 @@ export class OnboardingStateService {
         ({ style, reminder }) => style !== undefined || reminder !== undefined,
       )
     ) {
-      const templates = await this.templateRegistry.listTemplates();
+      const templates = templatesForMessageSettings(
+        await this.templateRegistry.listTemplates(),
+        integration,
+      );
       if (languageChanged) {
         this.requireLiveLanguage(templates, payload.defaultLanguage);
       }
