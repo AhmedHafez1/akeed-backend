@@ -163,11 +163,30 @@ export class EasyOrdersApiClient {
     orderId: string,
     now: () => number = Date.now,
   ): Promise<EasyOrdersOrderLookup> {
+    return this.readOrder(apiKey, encodeURIComponent(orderId), now);
+  }
+
+  async getOrderByShortId(
+    apiKey: string,
+    shortId: string,
+  ): Promise<EasyOrdersOrderLookup> {
+    return this.readOrder(
+      apiKey,
+      `short/${encodeURIComponent(shortId)}`,
+      Date.now,
+    );
+  }
+
+  private async readOrder(
+    apiKey: string,
+    orderPath: string,
+    now: () => number,
+  ): Promise<EasyOrdersOrderLookup> {
     try {
       return await boundedCall<EasyOrdersOrderLookup>(
         async () => {
           const response = await this.http(
-            `${EASYORDERS_API_BASE}/orders/${encodeURIComponent(orderId)}`,
+            `${EASYORDERS_API_BASE}/orders/${orderPath}`,
             {
               method: 'GET',
               headers: { 'Api-Key': apiKey, Accept: 'application/json' },

@@ -1,5 +1,6 @@
 import { ChangeRequestReconfirmationService } from '../verification-core/change-request-reconfirmation.service';
 import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
+import { isExplicitInitialSend } from '../../shared/verification/explicit-initial-send';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { DelayedError, Job } from 'bullmq';
@@ -230,7 +231,10 @@ export class VerificationAutomationProcessor extends WorkerHost {
     const ctx = await this.loadContext(job.data.verificationId, job.data.orgId);
     if (!ctx) return;
 
-    if (!ctx.integration.isAutoVerifyEnabled) {
+    if (
+      !ctx.integration.isAutoVerifyEnabled &&
+      !isExplicitInitialSend(ctx.verification.metadata)
+    ) {
       this.logger.log(
         buildBackendLog(VerificationAutomationProcessor.name, {
           action: 'verification-automation-initial-send',

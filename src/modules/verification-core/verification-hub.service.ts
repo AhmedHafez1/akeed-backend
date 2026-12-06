@@ -15,6 +15,7 @@ import { OutboundWebhookProducer } from '../outbound-webhooks/outbound-webhook.p
 import { adjustForQuietHours } from '../../shared/utils/quiet-hours.util';
 import { isSendFailureReason } from '../../shared/verification/verification-lifecycle';
 import { isCapacityBlockReason } from '../../shared/verification/capacity-block';
+import { explicitInitialSendMetadata } from '../../shared/verification/explicit-initial-send';
 import { UsageAlertService } from './usage-alert.service';
 import { NO_WHATSAPP_SEND_REASON } from '../../shared/verification/delivery-failure.policy';
 import type { TemplateLanguage } from '../../shared/messaging/template-registry.types';
@@ -30,7 +31,11 @@ import {
 type IntegrationRecord = typeof integrations.$inferSelect;
 
 type SkippedResult = { skipped: true; reason: string; orderId?: string };
-type ProcessedResult = { orderId: string; verificationId: string };
+type ProcessedResult = {
+  orderId: string;
+  verificationId: string;
+  existing?: true;
+};
 type HandleNewOrderResult = SkippedResult | ProcessedResult;
 type SyntheticTestResult =
   | SkippedResult
@@ -89,10 +94,12 @@ export class VerificationHubService {
   async handleNewOrder(
     orderData: NormalizedOrder,
     integration: IntegrationRecord,
+    options: { explicitlyRequested?: boolean } = {},
   ): Promise<HandleNewOrderResult> {
     const denial = await this.validateIntegrationCanVerify(
       orderData,
       integration,
+      options.explicitlyRequested,
     );
     // Out of plan allowance or credits: the order is still kept, at
     // `blocked`, so it is not lost and recovery can send it later.
@@ -125,6 +132,9 @@ export class VerificationHubService {
     const prepared = await this.prepareVerification(orderData, integration, {
       capacityDenial,
       blockOnCapacity: true,
+      initialSendMetadata: options.explicitlyRequested
+        ? explicitInitialSendMetadata
+        : undefined,
     });
     if ('skipped' in prepared) return prepared;
     const { order, verification } = prepared;
@@ -133,6 +143,13 @@ export class VerificationHubService {
       return { orderId: order.id, verificationId: verification.id };
     }
     if (prepared.existing) {
+      if (options.explicitlyRequested) {
+        return {
+          orderId: order.id,
+          verificationId: verification.id,
+          existing: true,
+        };
+      }
       // Still out of capacity: a redelivery leaves the order where it is
       // rather than reopening it only to block it again.
       if (capacityDenial) {
@@ -454,6 +471,7 @@ export class VerificationHubService {
   private async validateIntegrationCanVerify(
     orderData: NormalizedOrder,
     integration: IntegrationRecord,
+    explicitlyRequested = false,
   ): Promise<string | null> {
     const eligibility =
       this.orderEligibilityService.evaluateOrderForVerification({
@@ -478,7 +496,7 @@ export class VerificationHubService {
       return eligibility.reason;
     }
 
-    if (!integration.isAutoVerifyEnabled) {
+    if (!explicitlyRequested && !integration.isAutoVerifyEnabled) {
       this.logger.log(
         buildBackendLog(VerificationHubService.name, {
           action: 'verification-order-eligibility-check',
@@ -563,6 +581,7 @@ export class VerificationHubService {
       capacityDenial?: string | null;
       /** Keep a capacity-refused order at `blocked` instead of skipping. */
       blockOnCapacity?: boolean;
+      initialSendMetadata?: Record<string, unknown>;
     } = {},
   ): Promise<SkippedResult | PreparedVerification> {
     const order = await this.findOrCreateOrder(orderData);
@@ -596,7 +615,12 @@ export class VerificationHubService {
     if (!slotCheck.available) {
       const reason = slotCheck.reason ?? 'plan_limit_reached';
       if (options.blockOnCapacity && isCapacityBlockReason(reason)) {
-        return this.createBlockedVerification(order, integration, reason);
+        return this.createBlockedVerification(
+          order,
+          integration,
+          reason,
+          options.initialSendMetadata,
+        );
       }
       this.logger.warn(
         buildBackendLog(VerificationHubService.name, {
@@ -624,6 +648,9 @@ export class VerificationHubService {
       orgId: order.orgId,
       orderId: order.id,
       status: 'pending',
+      ...(options.initialSendMetadata
+        ? { metadata: options.initialSendMetadata }
+        : {}),
     });
     return {
       order,
@@ -641,12 +668,14 @@ export class VerificationHubService {
     order: PreparedVerification['order'],
     integration: IntegrationRecord,
     reason: string,
+    initialSendMetadata?: Record<string, unknown>,
   ): Promise<PreparedVerification> {
     const created = await this.verificationsRepo.createForOrderIfAbsent({
       orgId: order.orgId,
       orderId: order.id,
       status: 'blocked',
       metadata: {
+        ...initialSendMetadata,
         reason,
         kind: 'initial',
         blocked_at: new Date().toISOString(),

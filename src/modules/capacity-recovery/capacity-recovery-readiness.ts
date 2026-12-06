@@ -15,7 +15,6 @@ export async function capacityRecoveryReadiness(
 ): Promise<'ready' | 'exhausted' | 'waiting'> {
   if (
     source.isActive !== true ||
-    source.isAutoVerifyEnabled !== true ||
     source.onboardingStatus !== 'completed' ||
     entitlements.evaluateAccess(source).reason !== null
   ) {

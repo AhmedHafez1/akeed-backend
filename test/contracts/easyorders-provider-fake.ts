@@ -132,7 +132,8 @@ export function easyOrdersProviderFake() {
     const segments = url
       .slice(`${EASYORDERS_API_BASE}/orders/`.length)
       .split('/');
-    const orderId = decodeURIComponent(segments[0]);
+    const shortLookup = method === 'GET' && segments[0] === 'short';
+    let orderId = decodeURIComponent(shortLookup ? segments[1] : segments[0]);
     const requested =
       method === 'PATCH' && typeof init?.body === 'string'
         ? (JSON.parse(init.body) as { status: string }).status
@@ -168,6 +169,16 @@ export function easyOrdersProviderFake() {
       return timeout();
     }
 
+    if (shortLookup) {
+      const requestedNumber = orderId;
+      const candidates = [...orders.entries()].filter(
+        ([, item]) => String(item.fields.short_id) === requestedNumber,
+      );
+      const own = candidates.find(([, item]) => item.storeId === store.storeId);
+      orderId =
+        (own ?? (behavior.crossStoreReads ? candidates[0] : undefined))?.[0] ??
+        requestedNumber;
+    }
     const order = orders.get(orderId);
     const visible =
       order && (order.storeId === store.storeId || behavior.crossStoreReads)
