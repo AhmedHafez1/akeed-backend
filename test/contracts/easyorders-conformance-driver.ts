@@ -126,16 +126,17 @@ export function installEasyOrders(base: ConformanceBase) {
   // Every organization a suite creates is a pilot organization.
   base.organizationHooks.push((orgId) => settings.pilotOrgIds.push(orgId));
 
+  const normalizer = new EasyOrdersOrderNormalizer(
+    connections,
+    api,
+    limiter,
+    base.phones,
+    config,
+  );
   const spoke: ConformanceSpoke = {
     outcomeAdapter: newAdapter(),
     eligibilityStrategy: new EasyOrdersOrderEligibilityStrategy(),
-    normalizer: new EasyOrdersOrderNormalizer(
-      connections,
-      api,
-      limiter,
-      base.phones,
-      config,
-    ),
+    normalizer,
     updateHandlers: [
       new EasyOrdersStatusUpdateHandler(base.ordersRepo, base.syncs),
     ],
@@ -147,7 +148,16 @@ export function installEasyOrders(base: ConformanceBase) {
     },
   };
 
-  return { settings, provider, webhooks, auth, newAdapter, spoke };
+  return {
+    settings,
+    provider,
+    webhooks,
+    auth,
+    newAdapter,
+    spoke,
+    connections,
+    normalizer,
+  };
 }
 
 export type InstalledEasyOrders = ReturnType<typeof installEasyOrders>;

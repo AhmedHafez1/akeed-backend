@@ -6,6 +6,8 @@ import { WebhookQueueModule } from '../../../modules/webhook-queue/webhook-queue
 import { PhoneService } from '../../../shared/services/phone.service';
 import { EasyOrdersAuthService } from './easyorders-auth.service';
 import { EasyOrdersConnectionController } from './easyorders-connection.controller';
+import { EasyOrdersExistingOrderController } from './easyorders-existing-order.controller';
+import { EasyOrdersExistingOrderService } from './easyorders-existing-order.service';
 import { EasyOrdersIngestionModule } from './easyorders-ingestion.module';
 import { EasyOrdersInstallCallbackController } from './easyorders-install-callback.controller';
 import { EasyOrdersWebhookController } from './easyorders-webhook.controller';
@@ -28,9 +30,15 @@ import { EasyOrdersWebhookService } from './easyorders-webhook.service';
   ],
   controllers: [
     EasyOrdersConnectionController,
+    EasyOrdersExistingOrderController,
     EasyOrdersInstallCallbackController,
     EasyOrdersWebhookController,
   ],
-  providers: [EasyOrdersAuthService, EasyOrdersWebhookService, PhoneService],
+  providers: [
+    EasyOrdersAuthService,
+    EasyOrdersExistingOrderService,
+    EasyOrdersWebhookService,
+    PhoneService,
+  ],
 })
 export class EasyOrdersModule {}

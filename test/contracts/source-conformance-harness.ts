@@ -752,7 +752,7 @@ export function assembleConformanceWorld(
 
   async function runAutomation(
     verificationId: string,
-    kind: 'follow_up' | 'no_reply',
+    kind: 'initial' | 'follow_up' | 'no_reply',
   ): Promise<void> {
     const job = automationJobs.find(
       (candidate) =>
@@ -762,9 +762,11 @@ export function assembleConformanceWorld(
     await automationProcessor.process({
       id: `${kind}-${verificationId}`,
       name:
-        kind === 'follow_up'
-          ? VerificationAutomationJobType.FOLLOW_UP
-          : VerificationAutomationJobType.ESCALATE_NO_REPLY,
+        kind === 'initial'
+          ? VerificationAutomationJobType.INITIAL_SEND
+          : kind === 'follow_up'
+            ? VerificationAutomationJobType.FOLLOW_UP
+            : VerificationAutomationJobType.ESCALATE_NO_REPLY,
       data: {
         verificationId,
         orgId: job.orgId,
@@ -1283,8 +1285,20 @@ export function assembleConformanceWorld(
       '0094_change_request_reconfirmation.sql',
       ...options.migrations,
       '0095_change_request_notifications.sql',
+      '0111_outbound_webhooks.sql',
     ])
       await migrate(name);
+    // The current dispatch ledger and its lookups depend on the deposit
+    // dispatch column, even for sources that never send a deposit request.
+    await client.unsafe(`
+      ALTER TABLE whatsapp_message_texts DROP CONSTRAINT whatsapp_message_texts_language_check;
+      ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check
+        CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'));
+    `);
+    await migrate('0106_shipping_notifications.sql');
+    await migrate('0107_shipping_sending.sql');
+    await migrate('0112_deposit_requests.sql');
+    await migrate('0113_deposit_receipts_and_handoff.sql');
     // Fault injection for the install callback: while the flag row says so,
     // the credentials insert fails after the integration was inserted.
     await client.unsafe(`

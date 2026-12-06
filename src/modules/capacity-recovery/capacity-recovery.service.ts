@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
 import type { integrations } from '../../infrastructure/database/schema';
+import { isExplicitInitialSend } from '../../shared/verification/explicit-initial-send';
 import { BillingEntitlementService } from '../verification-core/billing-entitlement.service';
 import { VerificationHubService } from '../verification-core/verification-hub.service';
 import { UsageAlertService } from '../verification-core/usage-alert.service';
@@ -205,6 +206,16 @@ export class CapacityRecoveryService {
       ? sources.get(candidate.integrationId)
       : undefined;
     if (!source) return 'waiting';
+    if (!source.isAutoVerifyEnabled) {
+      const verification = await this.verificationsRepo.findById(
+        candidate.verificationId,
+      );
+      if (
+        verification?.orgId !== orgId ||
+        !isExplicitInitialSend(verification.metadata)
+      )
+        return 'waiting';
+    }
     const readiness = await capacityRecoveryReadiness(
       source,
       this.entitlements,

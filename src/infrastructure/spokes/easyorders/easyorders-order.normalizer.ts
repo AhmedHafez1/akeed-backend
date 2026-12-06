@@ -54,9 +54,13 @@ export type EasyOrdersSkipReason =
 const INACTIVE_STORE_RETRY_MS = 5 * 60_000;
 const ORDER_NUMBER_LENGTH = 8;
 
-function text(value: unknown): string {
+export function easyOrdersText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
+
+const text = easyOrdersText;
+
+type OrderLookup = { id: string } | { shortId: string };
 
 /** `total_cost` is a bare number; it is stored as decimal text. */
 function toDecimalText(value: unknown, currency: string): string | null {
@@ -141,11 +145,28 @@ export class EasyOrdersOrderNormalizer implements WebhookOrderNormalizer {
     ) {
       if (!orderId)
         return this.skip(orgId, integrationId, 'incomplete_payload');
-      const fetched = await this.lookup(connection, apiKeyEncrypted, orderId);
+      const fetched = await this.readVerifiedOrder(
+        connection,
+        apiKeyEncrypted,
+        {
+          id: orderId,
+        },
+      );
       if ('skipped' in fetched) return fetched;
       order = fillMissing(rawPayload, fetched.order);
     }
 
+    return this.normalizeVerifiedOrder(order, connection, orderId, rawPayload);
+  }
+
+  normalizeVerifiedOrder(
+    order: Record<string, unknown>,
+    connection: EasyOrdersConnection,
+    orderId: string,
+    rawPayload = order,
+    orderNumber = orderId.slice(0, ORDER_NUMBER_LENGTH),
+  ): WebhookNormalizationResult {
+    const { orgId, integrationId } = connection;
     if (isIncomplete(order))
       return this.skip(orgId, integrationId, 'incomplete_payload');
     if (!connection.currency)
@@ -167,9 +188,7 @@ export class EasyOrdersOrderNormalizer implements WebhookOrderNormalizer {
       orgId,
       integrationId,
       externalOrderId: orderId,
-      // The payload has no merchant-facing reference; the start of the id is
-      // what the seller sees in the EasyOrders order list.
-      orderNumber: orderId.slice(0, ORDER_NUMBER_LENGTH),
+      orderNumber,
       customerPhone: phone.e164,
       customerName: text(order.full_name),
       totalPrice,
@@ -191,10 +210,10 @@ export class EasyOrdersOrderNormalizer implements WebhookOrderNormalizer {
    * matches turns the store claim into a verified one; anything else stops
    * the order. Throws for whatever should be tried again.
    */
-  private async lookup(
+  async readVerifiedOrder(
     connection: EasyOrdersConnection,
     apiKeyEncrypted: string,
-    orderId: string,
+    lookup: OrderLookup,
   ): Promise<
     | { order: Record<string, unknown> }
     | { skipped: true; reason: EasyOrdersSkipReason }
@@ -207,13 +226,14 @@ export class EasyOrdersOrderNormalizer implements WebhookOrderNormalizer {
         budget.retryAfterMs,
       );
 
-    const result = await this.api.getOrder(
-      decryptToken(
-        apiKeyEncrypted,
-        this.config.getOrThrow<string>('SHOPIFY_TOKEN_ENCRYPTION_KEY'),
-      ),
-      orderId,
+    const apiKey = decryptToken(
+      apiKeyEncrypted,
+      this.config.getOrThrow<string>('SHOPIFY_TOKEN_ENCRYPTION_KEY'),
     );
+    const result =
+      'id' in lookup
+        ? await this.api.getOrder(apiKey, lookup.id)
+        : await this.api.getOrderByShortId(apiKey, lookup.shortId);
     this.logger.log(
       buildBackendLog(EasyOrdersOrderNormalizer.name, {
         action: 'easyorders-order-lookup',

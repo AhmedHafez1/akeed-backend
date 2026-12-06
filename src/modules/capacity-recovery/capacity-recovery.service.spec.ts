@@ -3,6 +3,7 @@ import type { ConfigService } from '@nestjs/config';
 import type { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import type { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
 import { USAGE_ALERTS_CONFIG } from '../../shared/config/usage-alerts.config';
+import { explicitInitialSendMetadata } from '../../shared/verification/explicit-initial-send';
 import type { BillingEntitlementService } from '../verification-core/billing-entitlement.service';
 import type { UsageAlertService } from '../verification-core/usage-alert.service';
 import type { VerificationHubService } from '../verification-core/verification-hub.service';
@@ -67,7 +68,12 @@ function setup(candidates: ReturnType<typeof candidate>[]) {
       statuses.set(verificationId, 'pending');
       return true;
     }),
-    findById: jest.fn(async (id: string) => ({ id, status: statuses.get(id) })),
+    findById: jest.fn(async (id: string) => ({
+      id,
+      orgId: 'org-1',
+      status: statuses.get(id),
+      metadata: null as unknown,
+    })),
   };
   const sources = [{ ...SOURCE }];
   const integrationsRepo = {
@@ -244,6 +250,31 @@ describe('CapacityRecoveryService', () => {
     result = await service.recover('org-1', NOW);
     expect(result.waiting).toBe(1);
     expect(hub.resumeInitialSend).not.toHaveBeenCalled();
+  });
+
+  it('recovers an explicit request with automation off while leaving automatic orders waiting', async () => {
+    const { service, sources, hub, verificationsRepo, statuses } = setup([
+      candidate(1),
+      candidate(2),
+    ]);
+    sources[0].isAutoVerifyEnabled = false;
+    verificationsRepo.findById.mockImplementation(async (id) => ({
+      id,
+      orgId: 'org-1',
+      status: statuses.get(id),
+      metadata: id === 'ver-1' ? explicitInitialSendMetadata : null,
+    }));
+
+    expect(await service.recover('org-1', NOW)).toMatchObject({
+      resumed: 1,
+      waiting: 1,
+    });
+    expect(hub.resumeInitialSend).toHaveBeenCalledTimes(1);
+    expect(hub.resumeInitialSend).toHaveBeenCalledWith(
+      'ver-1',
+      { id: 'ord-1', orgId: 'org-1' },
+      sources[0],
+    );
   });
 
   it('reads page after page and asks for another run when pages run out', async () => {
