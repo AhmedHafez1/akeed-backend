@@ -50,6 +50,7 @@ import type {
   StandaloneSetupBlockedReason,
 } from './dto/onboarding.dto';
 import { OnboardingStateService } from './onboarding-state.service';
+import { templatesForMessageSettings } from './confirmation-style-settings.policy';
 import { BillingService, type BillingCallbackParams } from './billing.service';
 import {
   findDefaultTemplate,
@@ -618,7 +619,10 @@ export class OnboardingService {
   private async getTemplateSettings(
     integration: IntegrationRecord,
   ): Promise<SettingsResponseDto['template']> {
-    const templates = await this.templateRegistry.listTemplates();
+    const templates = templatesForMessageSettings(
+      await this.templateRegistry.listTemplates(),
+      integration,
+    );
     const selected = byTemplateLanguage((language) =>
       this.templateOrNone(
         resolveTemplate(templates, {
