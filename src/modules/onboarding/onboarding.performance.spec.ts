@@ -61,6 +61,7 @@ describe('onboarding state latency', () => {
     };
     const source = { describe: read(null) };
     const sending = { read: read(availability) };
+    const appOpens = { record: jest.fn() };
     const log = jest
       .spyOn(Logger.prototype, 'log')
       .mockImplementation(() => undefined);
@@ -84,6 +85,10 @@ describe('onboarding state latency', () => {
       undefined,
       undefined,
       sending as never,
+      undefined,
+      undefined,
+      undefined,
+      appOpens as never,
     );
     const pending = service.getState({
       userId: 'user-a',
@@ -93,6 +98,7 @@ describe('onboarding state latency', () => {
       role: 'viewer',
     });
     for (let index = 0; index < 20; index++) await Promise.resolve();
+    expect(appOpens.record).toHaveBeenCalledWith('org-a', 'integration-a');
     expect(lifecycle.findCurrent).toHaveBeenCalledTimes(1);
     expect(entitlement.readEntitlement).toHaveBeenCalledTimes(1);
     expect(source.describe).toHaveBeenCalledTimes(1);

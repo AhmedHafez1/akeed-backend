@@ -24,6 +24,7 @@ import {
 import { MessageTextsService } from '../message-texts/message-texts.service';
 import { acknowledgmentStyle } from '../../shared/messaging/message-texts.types';
 import { AdminStoreLifecyclesRepository } from '../../infrastructure/database/repositories/admin-store-lifecycles.repository';
+import { MerchantAppOpensService } from './merchant-app-opens.service';
 import { isBillingStatusActive } from '../../shared/utils/billing.util';
 import {
   BillingEntitlementService,
@@ -172,6 +173,7 @@ export class OnboardingService {
     @Optional() private readonly planNotices?: PlanRequiredNoticesRepository,
     @Optional() private readonly depositSettings?: DepositSettingsService,
     @Optional() private readonly depositPreview?: DepositPreviewService,
+    @Optional() private readonly appOpens?: MerchantAppOpensService,
   ) {}
 
   async getState(user: AuthenticatedUser): Promise<OnboardingStateDto> {
@@ -187,6 +189,9 @@ export class OnboardingService {
             allowDisconnected: true,
           }),
       );
+      // Every app open (embedded gate, standalone guard, dashboard) reads
+      // the state, so this is where a merchant's open is recorded.
+      this.appOpens?.record(user.orgId, initialIntegration.id);
       const integration =
         (await this.billingService.refreshHostedBilling?.(
           initialIntegration,

@@ -23,7 +23,7 @@ const SYNC_JOB_OPTIONS = {
 
 /**
  * Schedules the template sync. With sync enabled, a repeatable job runs it
- * every 6 hours; with it off, any schedule left by an earlier release is
+ * once a day; with it off, any schedule left by an earlier release is
  * removed. A template webhook asks for one more sync a minute later, and a
  * burst of webhooks shares that one job.
  */

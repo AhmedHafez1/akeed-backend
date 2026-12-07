@@ -13,24 +13,11 @@ function setup(found = true) {
       logoHeaderEnabled: true,
     }),
   };
-  const templates = {
-    findImageTwinSummaries: jest.fn().mockResolvedValue([
-      {
-        imageTwinOfKey: 'cod_confirm.ar.egyptian',
-        twinOf: { templateName: 'akeed_ar_egyptian', languageCode: 'ar' },
-        templateName: 'akeed_ar_egyptian_logo',
-        languageCode: 'ar',
-        isActive: true,
-        reviewStatus: 'approved',
-      },
-    ]),
-  };
   const service = new AdminStoresService(
     {} as never,
     {} as never,
     {} as never,
     integrations as never,
-    templates as never,
   );
   return { service, integrations };
 }
@@ -56,16 +43,6 @@ describe('AdminStoresService logo header', () => {
       logo_url: 'https://cdn.test/l.png',
       banner_url: 'https://cdn.test/b.jpg',
       updated_at: '2026-10-15T10:00:00.000Z',
-      image_twins: [
-        {
-          twin_of_key: 'cod_confirm.ar.egyptian',
-          twin_of_template_name: 'akeed_ar_egyptian',
-          template_name: 'akeed_ar_egyptian_logo',
-          language_code: 'ar',
-          is_active: true,
-          review_status: 'approved',
-        },
-      ],
     });
   });
 

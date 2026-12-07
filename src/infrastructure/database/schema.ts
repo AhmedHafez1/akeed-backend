@@ -2091,6 +2091,40 @@ export const productEvents = pgTable(
   ],
 );
 
+/** One row per store per UTC day the merchant opened Akeed. */
+export const merchantAppOpenDays = pgTable(
+  'merchant_app_open_days',
+  {
+    integrationId: uuid('integration_id').notNull(),
+    orgId: uuid('org_id').notNull(),
+    day: date().notNull(),
+    lastOpenedAt: timestamp('last_opened_at', {
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.integrationId, table.day] }),
+    foreignKey({
+      columns: [table.orgId],
+      foreignColumns: [organizations.id],
+      name: 'merchant_app_open_days_org_id_fkey',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.integrationId, table.orgId],
+      foreignColumns: [integrations.id, integrations.orgId],
+      name: 'merchant_app_open_days_integration_id_fkey',
+    }).onDelete('cascade'),
+    pgPolicy('Service role manages merchant app opens', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+);
+
 export const adminAccessAudit = pgTable(
   'admin_access_audit',
   {

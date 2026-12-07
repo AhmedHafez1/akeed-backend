@@ -95,17 +95,6 @@ export interface TemplateStatusEntry {
   >;
 }
 
-/** An image twin as the staff store page lists it. */
-export type ImageTwinSummary = Pick<
-  ImageTwinTemplate,
-  | 'imageTwinOfKey'
-  | 'twinOf'
-  | 'templateName'
-  | 'languageCode'
-  | 'isActive'
-  | 'reviewStatus'
->;
-
 function toInspectedTemplate(
   row: WhatsappTemplateInspectionRow,
 ): InspectedTemplate {
@@ -310,41 +299,6 @@ export class WhatsappTemplatesRepository {
    */
   async findImageTwins(): Promise<ImageTwinTemplate[]> {
     return this.selectImageTwins();
-  }
-
-  /** Every image twin with only what the staff store page lists. */
-  async findImageTwinSummaries(): Promise<ImageTwinSummary[]> {
-    const parent = twinParent();
-    const rows = await this.db
-      .select({
-        imageTwinOfKey: parent.key,
-        parentTemplateName: parent.metaTemplateName,
-        parentLanguageCode: parent.metaLanguageCode,
-        templateName: whatsappTemplates.metaTemplateName,
-        languageCode: whatsappTemplates.metaLanguageCode,
-        isActive: whatsappTemplates.isActive,
-        reviewStatus: whatsappTemplates.reviewStatus,
-      })
-      .from(whatsappTemplates)
-      .innerJoin(parent, eq(parent.key, whatsappTemplates.imageTwinOfKey))
-      .where(
-        and(
-          eq(whatsappTemplates.headerFormat, 'image'),
-          eq(parent.headerFormat, 'none'),
-        ),
-      )
-      .orderBy(asc(whatsappTemplates.key));
-    return rows.map((row) => ({
-      imageTwinOfKey: row.imageTwinOfKey,
-      twinOf: {
-        templateName: row.parentTemplateName,
-        languageCode: row.parentLanguageCode,
-      },
-      templateName: row.templateName,
-      languageCode: row.languageCode,
-      isActive: row.isActive,
-      reviewStatus: row.reviewStatus as TemplateReviewStatus | null,
-    }));
   }
 
   /**

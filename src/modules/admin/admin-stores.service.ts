@@ -17,7 +17,6 @@ import {
 import { isBillingStatusActive } from '../../shared/utils/billing.util';
 import { usagePool, type UsagePools } from '../../shared/billing/usage-pools';
 import { ReviewPromptsRepository } from '../../infrastructure/database/repositories/review-prompts.repository';
-import { WhatsappTemplatesRepository } from '../../infrastructure/database/repositories/whatsapp-templates.repository';
 import {
   buildBackendLog,
   normalizeError,
@@ -28,7 +27,6 @@ import {
   effectiveReviewPromptState,
   reviewPromptVariantFor,
 } from '../../shared/review-prompt/review-prompt.policy';
-import type { ImageTwinSummary } from '../../infrastructure/database/repositories/whatsapp-templates.repository';
 import { ConfigService } from '@nestjs/config';
 import { readWhatsappTemplateConfig } from '../../shared/config/whatsapp-template.config';
 import { readStandaloneCreditBillingConfig } from '../../shared/config/standalone-credit-billing.config';
@@ -132,8 +130,7 @@ export interface AdminStoreView {
   store_name: string;
   shop_domain: string | null;
   source_identity: string;
-  /** The owner's email and WhatsApp number, for staff to contact the merchant. */
-  owner_email: string | null;
+  /** The merchant's WhatsApp number, for staff to contact them. */
   merchant_whatsapp_phone: string | null;
   /** When the store is next charged; null unless on a live recurring plan. */
   next_charge_at: string | null;
@@ -153,6 +150,10 @@ export interface AdminStoreView {
   first_eligible_real_order_at: string | null;
   activated_at: string | null;
   last_activity_at: string | null;
+  /** When the merchant last opened Akeed; null if never since tracking began. */
+  last_opened_at: string | null;
+  /** UTC days in the last 30 the merchant opened Akeed. */
+  opened_days_30: number;
   /** Whether staff may delete this store and its whole organization. */
   can_delete: boolean;
   health: {
@@ -278,7 +279,6 @@ export class AdminStoresService {
     private readonly healthRules: AdminHealthRuleService,
     private readonly config: ConfigService,
     @Optional() private readonly integrations?: IntegrationsRepository,
-    @Optional() private readonly templates?: WhatsappTemplatesRepository,
     @Optional() private readonly reviewPrompts?: ReviewPromptsRepository,
     @Optional()
     private readonly changeTemplates?: ChangeRequestTemplatesService,
@@ -632,30 +632,14 @@ export class AdminStoresService {
     return this.getStore(integrationId);
   }
 
-  /**
-   * The store's logo, its switch and every image twin staff registered, so
-   * staff can see why a store's messages carry no banner.
-   */
+  /** The store's logo and its switch. */
   private async logoHeaderView(integrationId: string) {
-    const [state, twins] = await Promise.all([
-      this.integrations?.findLogoState(integrationId),
-      this.templates
-        ? this.templates.findImageTwinSummaries()
-        : Promise.resolve<ImageTwinSummary[]>([]),
-    ]);
+    const state = await this.integrations?.findLogoState(integrationId);
     return {
       enabled: state?.logoHeaderEnabled ?? false,
       logo_url: state?.logoUrl ?? null,
       banner_url: state?.logoBannerUrl ?? null,
       updated_at: state?.logoUpdatedAt ?? null,
-      image_twins: twins.map((twin) => ({
-        twin_of_key: twin.imageTwinOfKey,
-        twin_of_template_name: twin.twinOf.templateName,
-        template_name: twin.templateName,
-        language_code: twin.languageCode,
-        is_active: twin.isActive,
-        review_status: twin.reviewStatus,
-      })),
     };
   }
 
@@ -980,7 +964,6 @@ export class AdminStoresService {
       store_name: row.store_name ?? row.organization_name,
       shop_domain: row.platform_type === 'standalone' ? null : row.shop_domain,
       source_identity: row.shop_domain,
-      owner_email: row.owner_email,
       merchant_whatsapp_phone: row.merchant_whatsapp_phone,
       next_charge_at: row.next_charge_at,
       country_code: row.country_code,
@@ -1009,6 +992,8 @@ export class AdminStoresService {
       first_eligible_real_order_at: row.first_eligible_order_at_effective,
       activated_at: row.first_resolved_at_effective,
       last_activity_at: row.last_activity_at,
+      last_opened_at: row.last_opened_at ?? null,
+      opened_days_30: Number(row.opened_days_30 ?? 0),
       can_delete: storeDeletionBlock(deletionFacts(row), new Date()) === null,
       health: {
         status: row.health_status as AdminHealthStatus,

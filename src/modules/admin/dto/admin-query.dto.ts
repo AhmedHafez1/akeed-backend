@@ -52,6 +52,7 @@ const SORTS = [
   'installed_at',
   'store_name',
   'last_activity',
+  'last_opened',
   'usage_percent',
   'activation_date',
   'next_charge',
