@@ -14,7 +14,7 @@ function setup(found = true) {
     }),
   };
   const templates = {
-    findImageTwins: jest.fn().mockResolvedValue([
+    findImageTwinSummaries: jest.fn().mockResolvedValue([
       {
         imageTwinOfKey: 'cod_confirm.ar.egyptian',
         twinOf: { templateName: 'akeed_ar_egyptian', languageCode: 'ar' },

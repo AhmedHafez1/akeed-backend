@@ -38,13 +38,20 @@ function setup() {
       ],
     },
   }));
+  const rows = () => [...bases, ...siblings].map((row) => ({ ...row }));
   const persisted = {
-    findAll: jest
-      .fn()
-      .mockImplementation(() =>
-        Promise.resolve([...bases, ...siblings].map((row) => ({ ...row }))),
-      ),
+    findAll: jest.fn().mockImplementation(() => Promise.resolve(rows())),
     findImageTwins: jest.fn().mockResolvedValue([]),
+    findChangeRequestScope: jest
+      .fn()
+      .mockImplementation((baseKey: string) =>
+        Promise.resolve(
+          rows().filter(
+            (row) => row.key === baseKey || row.changeRequestOfKey === baseKey,
+          ),
+        ),
+      ),
+    findImageTwinsInChangeRequestScope: jest.fn().mockResolvedValue([]),
   };
   const senders = { resolve: jest.fn().mockResolvedValue(FEATURE_OFF_SENDER) };
   const connectionTemplates = {
@@ -84,8 +91,9 @@ async function flush() {
 }
 
 describe('request-scoped readiness reads', () => {
-  it('reads each persisted catalog once for all languages, and re-reads after an approval changes', async () => {
+  it('reads each base template once, never the whole catalog, and re-reads after an approval changes', async () => {
     const f = setup();
+    const keys = f.bases.map((base) => base.key);
     const first = await f.service.readiness(f.integration());
     expect(first.ready).toBe(true);
     expect(first.variants.map((row) => row.language)).toEqual([
@@ -96,14 +104,26 @@ describe('request-scoped readiness reads', () => {
       'fr',
       'tr',
     ]);
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(1);
-    expect(f.persisted.findImageTwins).toHaveBeenCalledTimes(1);
+    expect(f.persisted.findAll).not.toHaveBeenCalled();
+    expect(f.persisted.findImageTwins).not.toHaveBeenCalled();
+    expect(
+      f.persisted.findChangeRequestScope.mock.calls
+        .map(([key]) => key as string)
+        .sort(),
+    ).toEqual([...keys].sort());
+    expect(
+      f.persisted.findImageTwinsInChangeRequestScope.mock.calls
+        .map(([key]) => key as string)
+        .sort(),
+    ).toEqual([...keys].sort());
     f.siblings[0].isActive = false;
     const second = await f.service.readiness(f.integration());
     expect(second.ready).toBe(false);
     expect(second.variants[0].ready).toBe(false);
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(2);
-    expect(f.persisted.findImageTwins).toHaveBeenCalledTimes(2);
+    expect(f.persisted.findChangeRequestScope).toHaveBeenCalledTimes(12);
+    expect(
+      f.persisted.findImageTwinsInChangeRequestScope,
+    ).toHaveBeenCalledTimes(12);
   });
 
   it('bounds sender reads to four and preserves output order when they finish out of order', async () => {
@@ -145,38 +165,15 @@ describe('request-scoped readiness reads', () => {
     expect(maximum).toBe(4);
   });
 
-  it('starts the persisted catalog read with the registry list, before any sender resolves', async () => {
+  it('does not retain a failed read for the next evaluation', async () => {
     const f = setup();
-    const release: (() => void)[] = [];
-    f.senders.resolve.mockImplementation(
-      () =>
-        new Promise<ResolvedSender>((resolve) =>
-          release.push(() => resolve(FEATURE_OFF_SENDER)),
-        ),
-    );
-    const result = f.service.readiness(f.integration());
-    await flush();
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(1);
-    expect(f.persisted.findImageTwins).not.toHaveBeenCalled();
-    expect(f.senders.resolve).toHaveBeenCalledTimes(4);
-    release.splice(0).forEach((resolve) => resolve());
-    await flush();
-    release.splice(0).forEach((resolve) => resolve());
-    expect((await result).ready).toBe(true);
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(1);
-    expect(f.persisted.findImageTwins).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not retain a failed catalog promise for the next evaluation', async () => {
-    const f = setup();
-    f.persisted.findAll.mockRejectedValueOnce(
+    f.persisted.findChangeRequestScope.mockRejectedValueOnce(
       new Error('synthetic unavailable'),
     );
     await expect(f.service.readiness(f.integration())).rejects.toThrow(
       'synthetic unavailable',
     );
     expect((await f.service.readiness(f.integration())).ready).toBe(true);
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(2);
   });
 
   it('keeps merchant connection approvals scoped to their organization during concurrent reads', async () => {
@@ -205,8 +202,10 @@ describe('request-scoped readiness reads', () => {
     ]);
     expect(first.ready).toBe(true);
     expect(second.ready).toBe(false);
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(2);
-    expect(f.persisted.findImageTwins).not.toHaveBeenCalled();
+    expect(f.persisted.findChangeRequestScope).toHaveBeenCalledTimes(12);
+    expect(
+      f.persisted.findImageTwinsInChangeRequestScope,
+    ).not.toHaveBeenCalled();
   });
 
   it('keeps send-time selection fresh between individual sends', async () => {
@@ -221,6 +220,18 @@ describe('request-scoped readiness reads', () => {
       (await f.service.selectVariant(base, f.integration(), FEATURE_OFF_SENDER))
         .ready,
     ).toBe(false);
-    expect(f.persisted.findAll).toHaveBeenCalledTimes(2);
+    expect(f.persisted.findChangeRequestScope).toHaveBeenCalledTimes(2);
+    expect(f.persisted.findChangeRequestScope).toHaveBeenCalledWith(
+      f.bases[0].key,
+    );
+    expect(f.persisted.findAll).not.toHaveBeenCalled();
+  });
+
+  it('reads the whole catalog only for a selection without a registry key', async () => {
+    const f = setup();
+    const base = { ...toSelectedTemplate(f.bases[0]), registryKey: undefined };
+    await f.service.selectVariant(base, f.integration(), FEATURE_OFF_SENDER);
+    expect(f.persisted.findChangeRequestScope).not.toHaveBeenCalled();
+    expect(f.persisted.findAll).toHaveBeenCalledTimes(1);
   });
 });

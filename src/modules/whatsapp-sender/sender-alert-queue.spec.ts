@@ -42,7 +42,7 @@ describe('sender alert background queue', () => {
     await producer.schedule();
     expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
       'sender-alert-sweep',
-      { every: 120000 },
+      { every: 600000 },
       expect.anything(),
     );
     queue.upsertJobScheduler.mockRejectedValue(new Error('queue unavailable'));

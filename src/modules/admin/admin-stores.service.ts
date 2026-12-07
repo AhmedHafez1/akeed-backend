@@ -28,7 +28,7 @@ import {
   effectiveReviewPromptState,
   reviewPromptVariantFor,
 } from '../../shared/review-prompt/review-prompt.policy';
-import type { ImageTwinTemplate } from '../../shared/messaging/template-registry.types';
+import type { ImageTwinSummary } from '../../infrastructure/database/repositories/whatsapp-templates.repository';
 import { ConfigService } from '@nestjs/config';
 import { readWhatsappTemplateConfig } from '../../shared/config/whatsapp-template.config';
 import { readStandaloneCreditBillingConfig } from '../../shared/config/standalone-credit-billing.config';
@@ -640,8 +640,8 @@ export class AdminStoresService {
     const [state, twins] = await Promise.all([
       this.integrations?.findLogoState(integrationId),
       this.templates
-        ? this.templates.findImageTwins()
-        : Promise.resolve<ImageTwinTemplate[]>([]),
+        ? this.templates.findImageTwinSummaries()
+        : Promise.resolve<ImageTwinSummary[]>([]),
     ]);
     return {
       enabled: state?.logoHeaderEnabled ?? false,

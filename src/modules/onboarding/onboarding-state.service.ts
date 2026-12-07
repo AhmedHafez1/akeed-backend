@@ -431,10 +431,8 @@ export class OnboardingStateService {
       { onboarding_started: 'captured_exact' },
     );
 
-    return {
-      ...this.toState(updated),
-      changeRequestReadiness: await this.changeRequestReadiness(updated),
-    };
+    // Callers re-read the full state; readiness is served on its own route.
+    return this.toState(updated);
   }
 
   /**

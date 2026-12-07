@@ -39,10 +39,16 @@ import type { integrations } from '../../infrastructure/database/schema';
 import type { TemplateSelectionSwitches } from '../../shared/messaging/template-selector';
 
 type Integration = typeof integrations.$inferSelect;
+/**
+ * Fresh reads scoped to one base template: the template itself, its
+ * change-request versions and their image twins. Without a key (a selection
+ * with no registry key) the whole catalog is read, as before.
+ */
 interface TemplateReads {
-  templates(): Promise<readonly RegistryTemplate[]>;
-  twins(): Promise<readonly ImageTwinTemplate[]>;
+  templates(baseKey?: string): Promise<readonly RegistryTemplate[]>;
+  twins(baseKey?: string): Promise<readonly ImageTwinTemplate[]>;
 }
+const WHOLE_CATALOG = Symbol('whole-catalog');
 const READINESS_CONCURRENCY = 4;
 export interface ChangeRequestReadiness {
   ready: boolean;
@@ -79,19 +85,49 @@ export class ChangeRequestTemplatesService {
     return this.counterpartWithReads(base, orgId, sender, this.freshReads());
   }
 
-  /** Persisted approvals are shared only within one evaluation, never across requests or sends. */
+  /**
+   * Persisted approvals are shared only within one evaluation, never across
+   * requests or sends. Each base template is read once per evaluation, with
+   * only the rows its decision looks at.
+   */
   private freshReads(): TemplateReads {
-    let templates: Promise<readonly RegistryTemplate[]> | undefined;
-    let twins: Promise<readonly ImageTwinTemplate[]> | undefined;
+    const templates = new Map<
+      string | symbol,
+      Promise<readonly RegistryTemplate[]>
+    >();
+    const twins = new Map<
+      string | symbol,
+      Promise<readonly ImageTwinTemplate[]>
+    >();
+    const once = <T>(
+      cache: Map<string | symbol, Promise<T>>,
+      key: string | symbol,
+      read: () => Promise<T>,
+    ): Promise<T> => {
+      let pending = cache.get(key);
+      if (!pending) {
+        pending = read();
+        cache.set(key, pending);
+      }
+      return pending;
+    };
     return {
-      templates: () =>
-        (templates ??=
-          this.templates?.findAll() ?? this.registry.listTemplates()),
-      twins: () =>
-        (twins ??=
-          this.templates?.findImageTwins() ??
-          this.registry.listImageTwins?.() ??
-          Promise.resolve([])),
+      templates: (baseKey) =>
+        once(templates, baseKey ?? WHOLE_CATALOG, () =>
+          !this.templates
+            ? this.registry.listTemplates()
+            : baseKey
+              ? this.templates.findChangeRequestScope(baseKey)
+              : this.templates.findAll(),
+        ),
+      twins: (baseKey) =>
+        once(twins, baseKey ?? WHOLE_CATALOG, () =>
+          !this.templates
+            ? (this.registry.listImageTwins?.() ?? Promise.resolve([]))
+            : baseKey
+              ? this.templates.findImageTwinsInChangeRequestScope(baseKey)
+              : this.templates.findImageTwins(),
+        ),
     };
   }
 
@@ -102,7 +138,7 @@ export class ChangeRequestTemplatesService {
     reads: TemplateReads,
   ): Promise<SelectedCodTemplate | null> {
     // Read current persisted approvals rather than the ordinary selector's stale-on-error cache.
-    const sibling = (await reads.templates()).find(
+    const sibling = (await reads.templates(base.registryKey)).find(
       (row) =>
         row.changeRequestOfKey === base.registryKey &&
         row.language === base.language &&
@@ -154,13 +190,8 @@ export class ChangeRequestTemplatesService {
     integration: Integration,
     switches: TemplateSelectionSwitches = {},
   ): Promise<ChangeRequestReadiness> {
-    // Every check with a template reads the persisted catalog, so that read
-    // starts alongside the registry list instead of after the first sender.
     const reads = this.freshReads();
-    const [templates] = await Promise.all([
-      this.registry.listTemplates(),
-      reads.templates(),
-    ]);
+    const templates = await this.registry.listTemplates();
     // Representatives cover every branch of the existing automatic language/dialect selectors.
     // The store-language setting falls back to the automatic rule, so it
     // needs the same numbers.
@@ -307,7 +338,8 @@ export class ChangeRequestTemplatesService {
     sender: ResolvedSender,
     reads: TemplateReads,
   ) {
-    const twins = sender.kind === 'akeed_system' ? await reads.twins() : [];
+    const twins =
+      sender.kind === 'akeed_system' ? await reads.twins(base.registryKey) : [];
     const branded =
       sender.kind === 'akeed_system' &&
       integration.logoHeaderEnabled &&
@@ -337,7 +369,7 @@ export class ChangeRequestTemplatesService {
           !own.driftReason,
         );
       } else if (sender.kind === 'akeed_system') {
-        const original = (await reads.templates()).find(
+        const original = (await reads.templates(base.registryKey)).find(
           (row) => row.key === base.registryKey,
         );
         sendable = Boolean(

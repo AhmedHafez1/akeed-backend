@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
 import { whatsappConnections, whatsappSenderAlerts } from '../schema';
 import { withSerializableRetry } from '../../../shared/database/serializable-retry';
@@ -20,6 +20,10 @@ type Connection = typeof whatsappConnections.$inferSelect;
 export class WhatsappSenderAlertsRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDB) {}
 
+  /**
+   * Connections the repair sweep re-evaluates. Disconnected numbers are left
+   * out: their disconnect and reconnect events evaluate them directly.
+   */
   async listConnections(after?: string) {
     return this.db
       .select({
@@ -28,7 +32,12 @@ export class WhatsappSenderAlertsRepository {
         signupGeneration: whatsappConnections.signupGeneration,
       })
       .from(whatsappConnections)
-      .where(after ? gt(whatsappConnections.id, after) : undefined)
+      .where(
+        and(
+          ne(whatsappConnections.state, 'disconnected'),
+          after ? gt(whatsappConnections.id, after) : undefined,
+        ),
+      )
       .orderBy(asc(whatsappConnections.id))
       .limit(50);
   }

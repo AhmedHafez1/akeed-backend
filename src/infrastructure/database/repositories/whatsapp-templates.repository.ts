@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, isNotNull, not, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, not, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
 import { whatsappTemplates } from '../schema';
@@ -41,6 +41,10 @@ const REGISTRY_COLUMNS = {
   componentsSnapshot: whatsappTemplates.componentsSnapshot,
 };
 
+/** The text template an image twin copies, joined under this alias. */
+const twinParent = () => alias(whatsappTemplates, 'parent');
+type TwinParent = ReturnType<typeof twinParent>;
+
 /** Rows a store can choose and send as they are: not image twins. */
 const TEXT_TEMPLATES = eq(whatsappTemplates.headerFormat, 'none');
 
@@ -76,6 +80,31 @@ export interface InspectedTemplate {
   /** When a sync last found the provider's text changed. */
   componentsDriftAt: string | null;
 }
+
+/** What the WhatsApp status views list per template: no components, preview or mapping. */
+export interface TemplateStatusEntry {
+  id: string;
+  template: Pick<
+    RegistryTemplate,
+    | 'key'
+    | 'language'
+    | 'languageCode'
+    | 'templateName'
+    | 'isActive'
+    | 'reviewStatus'
+  >;
+}
+
+/** An image twin as the staff store page lists it. */
+export type ImageTwinSummary = Pick<
+  ImageTwinTemplate,
+  | 'imageTwinOfKey'
+  | 'twinOf'
+  | 'templateName'
+  | 'languageCode'
+  | 'isActive'
+  | 'reviewStatus'
+>;
 
 function toInspectedTemplate(
   row: WhatsappTemplateInspectionRow,
@@ -177,6 +206,33 @@ export class WhatsappTemplatesRepository {
   }
 
   /**
+   * One text template and its change-request versions, read fresh. A
+   * change-request decision looks at no other row, so it does not read the
+   * whole catalog with every component snapshot.
+   */
+  async findChangeRequestScope(baseKey: string): Promise<RegistryTemplate[]> {
+    const rows = await this.db
+      .select(REGISTRY_COLUMNS)
+      .from(whatsappTemplates)
+      .where(
+        and(
+          TEXT_TEMPLATES,
+          or(
+            eq(whatsappTemplates.key, baseKey),
+            eq(whatsappTemplates.changeRequestOfKey, baseKey),
+          ),
+        ),
+      )
+      .orderBy(
+        asc(whatsappTemplates.purpose),
+        asc(whatsappTemplates.language),
+        asc(whatsappTemplates.sortOrder),
+        asc(whatsappTemplates.key),
+      );
+    return rows.map(toRegistryTemplate);
+  }
+
+  /**
    * The keys of the templates staff retired for good. Not part of `findAll`:
    * it reads a column migration 0058 added, and the send path reads only
    * what 0054 created.
@@ -207,6 +263,38 @@ export class WhatsappTemplatesRepository {
     return rows.map(toInspectedTemplate);
   }
 
+  /**
+   * Every text template with only the fields the WhatsApp status views show,
+   * in display order. The views list templates; they never read components.
+   */
+  async findAllForStatus(): Promise<TemplateStatusEntry[]> {
+    const rows = await this.db
+      .select({
+        id: whatsappTemplates.id,
+        key: whatsappTemplates.key,
+        language: whatsappTemplates.language,
+        languageCode: whatsappTemplates.metaLanguageCode,
+        templateName: whatsappTemplates.metaTemplateName,
+        isActive: whatsappTemplates.isActive,
+        reviewStatus: whatsappTemplates.reviewStatus,
+      })
+      .from(whatsappTemplates)
+      .where(TEXT_TEMPLATES)
+      .orderBy(
+        asc(whatsappTemplates.purpose),
+        asc(whatsappTemplates.language),
+        asc(whatsappTemplates.sortOrder),
+        asc(whatsappTemplates.key),
+      );
+    return rows.map(({ id, reviewStatus, ...template }) => ({
+      id,
+      template: {
+        ...template,
+        reviewStatus: reviewStatus as TemplateReviewStatus | null,
+      },
+    }));
+  }
+
   async findForInspection(key: string): Promise<InspectedTemplate | undefined> {
     const [row] = await this.db
       .select(INSPECTION_COLUMNS)
@@ -221,7 +309,60 @@ export class WhatsappTemplatesRepository {
    * their text template, never chosen on their own.
    */
   async findImageTwins(): Promise<ImageTwinTemplate[]> {
-    const parent = alias(whatsappTemplates, 'parent');
+    return this.selectImageTwins();
+  }
+
+  /** Every image twin with only what the staff store page lists. */
+  async findImageTwinSummaries(): Promise<ImageTwinSummary[]> {
+    const parent = twinParent();
+    const rows = await this.db
+      .select({
+        imageTwinOfKey: parent.key,
+        parentTemplateName: parent.metaTemplateName,
+        parentLanguageCode: parent.metaLanguageCode,
+        templateName: whatsappTemplates.metaTemplateName,
+        languageCode: whatsappTemplates.metaLanguageCode,
+        isActive: whatsappTemplates.isActive,
+        reviewStatus: whatsappTemplates.reviewStatus,
+      })
+      .from(whatsappTemplates)
+      .innerJoin(parent, eq(parent.key, whatsappTemplates.imageTwinOfKey))
+      .where(
+        and(
+          eq(whatsappTemplates.headerFormat, 'image'),
+          eq(parent.headerFormat, 'none'),
+        ),
+      )
+      .orderBy(asc(whatsappTemplates.key));
+    return rows.map((row) => ({
+      imageTwinOfKey: row.imageTwinOfKey,
+      twinOf: {
+        templateName: row.parentTemplateName,
+        languageCode: row.parentLanguageCode,
+      },
+      templateName: row.templateName,
+      languageCode: row.languageCode,
+      isActive: row.isActive,
+      reviewStatus: row.reviewStatus as TemplateReviewStatus | null,
+    }));
+  }
+
+  /**
+   * The image twins of one text template and of its change-request versions:
+   * the only twins a change-request decision for that template can use.
+   */
+  async findImageTwinsInChangeRequestScope(
+    baseKey: string,
+  ): Promise<ImageTwinTemplate[]> {
+    return this.selectImageTwins((parent) =>
+      or(eq(parent.key, baseKey), eq(parent.changeRequestOfKey, baseKey)),
+    );
+  }
+
+  private async selectImageTwins(
+    scope?: (parent: TwinParent) => SQL | undefined,
+  ): Promise<ImageTwinTemplate[]> {
+    const parent = twinParent();
     const rows = await this.db
       .select({
         key: whatsappTemplates.key,
@@ -249,6 +390,7 @@ export class WhatsappTemplatesRepository {
         and(
           eq(whatsappTemplates.headerFormat, 'image'),
           eq(parent.headerFormat, 'none'),
+          scope?.(parent),
         ),
       )
       .orderBy(asc(whatsappTemplates.key));

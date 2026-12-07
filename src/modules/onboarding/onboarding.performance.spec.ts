@@ -101,13 +101,13 @@ describe('onboarding state latency', () => {
       'integration-a',
     );
     expect(sending.read).toHaveBeenCalledTimes(1);
-    expect(onboarding.changeRequestReadiness).toHaveBeenCalledTimes(1);
+    // Readiness reads every template fresh; the polled state leaves it out.
+    expect(onboarding.changeRequestReadiness).not.toHaveBeenCalled();
     gate.resolve();
     const result = await pending;
     expect(result).toMatchObject({
       messageCurrency: 'EGP',
       sendingAvailability: availability,
-      changeRequestReadiness: readiness,
       permissions: {
         canUpdateConfiguration: false,
         canCompleteOnboarding: false,
@@ -116,7 +116,21 @@ describe('onboarding state latency', () => {
     });
     const logs = JSON.stringify(log.mock.calls);
     expect(logs).toContain('onboarding-state-read');
-    expect(logs).toContain('changeRequestReadinessMs');
+    expect(logs).not.toContain('changeRequestReadinessMs');
+    expect(result).not.toHaveProperty('changeRequestReadiness');
+    await expect(
+      service.getChangeRequestReadiness({
+        userId: 'user-a',
+        orgId: 'org-a',
+        source: 'shopify',
+        shop: 'synthetic.myshopify.com',
+        role: 'viewer',
+      }),
+    ).resolves.toEqual(readiness);
+    expect(onboarding.resolveCurrentIntegration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ orgId: 'org-a' }),
+      { allowDisconnected: true },
+    );
     expect(logs).not.toMatch(/org-a|user-a|synthetic.myshopify.com/);
   });
 
