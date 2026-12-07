@@ -36,7 +36,9 @@ export class SenderAlertProducer implements OnApplicationBootstrap {
     try {
       await this.queue.upsertJobScheduler(
         'sender-alert-sweep',
-        { every: 120_000 },
+        // Events (sends, template changes, disconnects) evaluate an org at once;
+        // the sweep only repairs a missed enqueue, so it runs every 10 minutes.
+        { every: 600_000 },
         { name: 'sweep', data: {}, opts: OPTIONS },
       );
     } catch (error) {

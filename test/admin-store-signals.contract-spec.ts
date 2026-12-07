@@ -7,6 +7,7 @@ import { creditUsageHarness } from './contracts/credit-usage-harness';
 import * as tables from '../src/infrastructure/database/schema';
 import { OrderIntakeRepository } from '../src/infrastructure/database/repositories/order-intake.repository';
 import { IntegrationsRepository } from '../src/infrastructure/database/repositories/integrations.repository';
+import { MerchantAppOpensRepository } from '../src/infrastructure/database/repositories/merchant-app-opens.repository';
 import {
   AdminQueryRepository,
   type AdminStoreListFilter,
@@ -35,9 +36,12 @@ beforeAll(async () => {
   await h.scaffold(tables.adminStoreLifecycles);
   await h.scaffold(tables.shopifyOfflineCredentials);
   await h.scaffold(tables.verificationShippingNotifications);
-  // Supabase owns auth.users; the store list reads the owner's email from it.
-  await h.client.unsafe(`CREATE SCHEMA IF NOT EXISTS auth;
-    CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text)`);
+  await h.client.unsafe(
+    readFileSync(
+      resolve(__dirname, '../drizzle/0119_merchant_app_opens.sql'),
+      'utf8',
+    ).replaceAll('--> statement-breakpoint', ''),
+  );
   // Apply the real migration twice: it must be re-runnable. Its lifecycle
   // columns already exist on the scaffold, so those statements are no-ops.
   const migration = readFileSync(
@@ -793,5 +797,117 @@ describe('order intake backfill', () => {
     expect(again.counted).toBe(0);
     const [unchanged] = await buckets(integrationId);
     expect(unchanged.received).toBe(2);
+  });
+});
+
+describe('merchant app opens', () => {
+  const opens = new MerchantAppOpensRepository(h.db as never);
+  const DAY = 24 * HOUR;
+  const derivation = {
+    lowBalanceThreshold: 10,
+    planLimits: { starter: 60, basic: 300, pro: 1000, business: 2500 },
+    legacyPlanLimits: { starter: 30, basic: 300, pro: 1000, business: 2500 },
+    paidPlanIds: ['basic', 'pro', 'business'],
+    healthSignals: (columns: Parameters<typeof rules.signalsSql>[0]) =>
+      rules.signalsSql(columns),
+  };
+
+  it('keeps one row per day, moves it at most hourly and counts the last 30 days', async () => {
+    const { integrationId, orgId } = await store();
+    const updatedAt = async () =>
+      (
+        await h.db
+          .select({ value: tables.integrations.updatedAt })
+          .from(tables.integrations)
+          .where(eq(tables.integrations.id, integrationId))
+      )[0].value;
+    const before = await updatedAt();
+    const record = (at: Date) =>
+      opens.recordOpen({ orgId, integrationId, openedAt: at.toISOString() });
+    const today = new Date(
+      Date.UTC(
+        new Date().getUTCFullYear(),
+        new Date().getUTCMonth(),
+        new Date().getUTCDate(),
+        0,
+        5,
+      ),
+    );
+    await record(today);
+    await record(new Date(today.getTime() + 30 * 60_000));
+    await record(new Date(today.getTime() - 2 * DAY));
+    await record(new Date(today.getTime() - 40 * DAY));
+
+    const rows = await h.db
+      .select()
+      .from(tables.merchantAppOpenDays)
+      .where(eq(tables.merchantAppOpenDays.integrationId, integrationId));
+    expect(rows).toHaveLength(3);
+    // Thirty minutes later is inside the hour, so today's time stays put.
+    expect(
+      rows.some((row) => Date.parse(row.lastOpenedAt) === today.getTime()),
+    ).toBe(true);
+
+    await record(new Date(today.getTime() + 2 * HOUR));
+    const detail = await admin.findStoreById(integrationId, derivation);
+    expect(Date.parse(detail?.last_opened_at ?? '')).toBe(
+      today.getTime() + 2 * HOUR,
+    );
+    expect(Number(detail?.opened_days_30)).toBe(2);
+    // An open is not store activity: it never moves the integration row.
+    expect(await updatedAt()).toBe(before);
+  });
+
+  it('sorts the store list by last opened, never-opened stores last', async () => {
+    const recent = await store();
+    const older = await store();
+    const never = await store();
+    await opens.recordOpen({
+      orgId: recent.orgId,
+      integrationId: recent.integrationId,
+      openedAt: ago(HOUR).toISOString(),
+    });
+    await opens.recordOpen({
+      orgId: older.orgId,
+      integrationId: older.integrationId,
+      openedAt: ago(3 * DAY).toISOString(),
+    });
+
+    const { rows } = await admin.findStorePage(
+      {},
+      { limit: 500, sort: 'last_opened', direction: 'desc' },
+      derivation,
+    );
+    const order = rows
+      .map((row) => row.integration_id)
+      .filter((id) =>
+        [
+          recent.integrationId,
+          older.integrationId,
+          never.integrationId,
+        ].includes(id),
+      );
+    expect(order).toEqual([
+      recent.integrationId,
+      older.integrationId,
+      never.integrationId,
+    ]);
+  });
+
+  it("deletes a store's opens with the store", async () => {
+    const { integrationId, orgId } = await store();
+    await opens.recordOpen({
+      orgId,
+      integrationId,
+      openedAt: new Date().toISOString(),
+    });
+    await h.db
+      .delete(tables.integrations)
+      .where(eq(tables.integrations.id, integrationId));
+    const rows = await h.db
+      .select()
+      .from(tables.merchantAppOpenDays)
+      .where(eq(tables.merchantAppOpenDays.integrationId, integrationId));
+    expect(rows).toHaveLength(0);
   });
 });

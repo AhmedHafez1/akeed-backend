@@ -31,8 +31,9 @@ function shopifyRow(
     organization_name: 'Shopify Org',
     store_name: 'Shopify Store',
     shop_domain: 'example.myshopify.com',
-    owner_email: 'owner@example.com',
     merchant_whatsapp_phone: '+966500000001',
+    last_opened_at: '2026-12-06T09:30:00.000Z',
+    opened_days_30: '12',
     next_charge_at: '2026-12-01T10:00:00.000Z',
     country_code: 'SA',
     top_customer_country: 'SA',
@@ -353,8 +354,10 @@ describe('AdminStoresService', () => {
     const first = await service.getStores({ sort: 'store_name', limit: 1 });
 
     expect(first.data).toHaveLength(1);
-    expect(first.data[0].owner_email).toBe('owner@example.com');
+    expect(first.data[0]).not.toHaveProperty('owner_email');
     expect(first.data[0].merchant_whatsapp_phone).toBe('+966500000001');
+    expect(first.data[0].last_opened_at).toBe('2026-12-06T09:30:00.000Z');
+    expect(first.data[0].opened_days_30).toBe(12);
     expect(first.next_cursor).not.toBeNull();
 
     await service.getStores({
@@ -456,7 +459,7 @@ describe('AdminStoresService', () => {
 
     const { store } = await service.getStore(STANDALONE_ID);
 
-    expect(store.owner_email).toBe('owner@example.com');
+    expect(store).not.toHaveProperty('owner_email');
     expect(store.merchant_whatsapp_phone).toBe('+966500000001');
     expect(store.settings.follow_up_enabled).toBe(false);
     expect(store.verification_totals).toMatchObject({
@@ -800,7 +803,6 @@ describe('AdminStoresService.deleteStore', () => {
       { findStoreById: jest.fn().mockResolvedValue(row) } as never,
       new AdminHealthRuleService(config),
       config,
-      undefined,
       undefined,
       undefined,
       undefined,

@@ -43,7 +43,7 @@ describe('WhatsappTemplateSyncProducer', () => {
         opts: expect.objectContaining({ attempts: 1 }) as unknown,
       }),
     );
-    expect(WHATSAPP_TEMPLATE_SYNC_EVERY_MS).toBe(6 * 60 * 60 * 1000);
+    expect(WHATSAPP_TEMPLATE_SYNC_EVERY_MS).toBe(24 * 60 * 60 * 1000);
   });
 
   it('removes the schedule and asks for nothing when sync is off', async () => {

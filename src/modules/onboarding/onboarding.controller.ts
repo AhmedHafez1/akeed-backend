@@ -23,6 +23,7 @@ import {
   UpdateOnboardingSettingsDto,
 } from './dto/onboarding.dto';
 import { OnboardingService } from './onboarding.service';
+import type { ChangeRequestReadiness } from '../change-requests/change-request-templates.service';
 
 @Controller('api/onboarding')
 @UseGuards(DualAuthGuard)
@@ -41,6 +42,15 @@ export class OnboardingController {
   ): Promise<{ state: OnboardingStateDto }> {
     const state = await this.onboardingService.getState(user);
     return { state };
+  }
+
+  @Get('change-request-readiness')
+  async getChangeRequestReadiness(
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<{ readiness: ChangeRequestReadiness }> {
+    const readiness =
+      await this.onboardingService.getChangeRequestReadiness(user);
+    return { readiness };
   }
 
   @Post('setup')

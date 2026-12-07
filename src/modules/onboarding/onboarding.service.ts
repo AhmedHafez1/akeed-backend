@@ -24,6 +24,7 @@ import {
 import { MessageTextsService } from '../message-texts/message-texts.service';
 import { acknowledgmentStyle } from '../../shared/messaging/message-texts.types';
 import { AdminStoreLifecyclesRepository } from '../../infrastructure/database/repositories/admin-store-lifecycles.repository';
+import { MerchantAppOpensService } from './merchant-app-opens.service';
 import { isBillingStatusActive } from '../../shared/utils/billing.util';
 import {
   BillingEntitlementService,
@@ -50,6 +51,7 @@ import type {
   StandaloneSetupBlockedReason,
 } from './dto/onboarding.dto';
 import { OnboardingStateService } from './onboarding-state.service';
+import type { ChangeRequestReadiness } from '../change-requests/change-request-templates.service';
 import { templatesForMessageSettings } from './confirmation-style-settings.policy';
 import { BillingService, type BillingCallbackParams } from './billing.service';
 import {
@@ -111,8 +113,7 @@ type StateReadStage =
   | 'usageMs'
   | 'sourceSetupMs'
   | 'currencyMs'
-  | 'sendingAvailabilityMs'
-  | 'changeRequestReadinessMs';
+  | 'sendingAvailabilityMs';
 type StateReadTimings = Partial<Record<StateReadStage, number>>;
 
 /** One value per message language, in the list's order. */
@@ -172,6 +173,7 @@ export class OnboardingService {
     @Optional() private readonly planNotices?: PlanRequiredNoticesRepository,
     @Optional() private readonly depositSettings?: DepositSettingsService,
     @Optional() private readonly depositPreview?: DepositPreviewService,
+    @Optional() private readonly appOpens?: MerchantAppOpensService,
   ) {}
 
   async getState(user: AuthenticatedUser): Promise<OnboardingStateDto> {
@@ -187,6 +189,9 @@ export class OnboardingService {
             allowDisconnected: true,
           }),
       );
+      // Every app open (embedded gate, standalone guard, dashboard) reads
+      // the state, so this is where a merchant's open is recorded.
+      this.appOpens?.record(user.orgId, initialIntegration.id);
       const integration =
         (await this.billingService.refreshHostedBilling?.(
           initialIntegration,
@@ -210,6 +215,20 @@ export class OnboardingService {
         }),
       );
     }
+  }
+
+  /**
+   * Change-request readiness reads template approvals fresh, so it is served
+   * on its own for the Settings message tab instead of with every state read.
+   */
+  async getChangeRequestReadiness(
+    user: AuthenticatedUser,
+  ): Promise<ChangeRequestReadiness> {
+    const integration = await this.onboardingState.resolveCurrentIntegration(
+      user,
+      { allowDisconnected: true },
+    );
+    return this.onboardingState.changeRequestReadiness(integration);
   }
 
   private async timedStateRead<T>(
@@ -774,7 +793,6 @@ export class OnboardingService {
       sourceSetup,
       latestOrderCurrency,
       sendingAvailability,
-      changeRequestReadiness,
     ] = await Promise.all([
       this.timedStateRead(timings, 'activationMs', () =>
         this.readActivation(integration, state.isOnboardingComplete),
@@ -799,13 +817,6 @@ export class OnboardingService {
           ? this.sendingAvailability.read(integration, entitlementReads)
           : Promise.resolve(undefined),
       ),
-      this.timedStateRead(
-        timings,
-        'changeRequestReadinessMs',
-        () =>
-          this.onboardingState.changeRequestReadiness?.(integration) ??
-          Promise.resolve({ ready: false, variants: [] }),
-      ),
     ]);
 
     return {
@@ -822,7 +833,6 @@ export class OnboardingService {
           }
         : {}),
       messageCurrency: latestOrderCurrency ?? state.shippingCurrency,
-      changeRequestReadiness,
       activation,
       usage,
       permissions: {
