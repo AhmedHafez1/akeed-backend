@@ -1043,6 +1043,14 @@ describe('Capacity renewal offer', () => {
     },
     {
       available: true,
+      autoVerify: false,
+      recoveryEnabled: true,
+      hasCandidate: true,
+      hasExplicit: true,
+      expected: 'sending',
+    },
+    {
+      available: true,
       autoVerify: true,
       recoveryEnabled: false,
       hasCandidate: true,
@@ -1062,15 +1070,35 @@ describe('Capacity renewal offer', () => {
       autoVerify,
       recoveryEnabled,
       hasCandidate,
+      hasExplicit = false,
       expected,
+    }: {
+      available: boolean;
+      autoVerify: boolean;
+      recoveryEnabled: boolean;
+      hasCandidate: boolean;
+      hasExplicit?: boolean;
+      expected: string;
     }) => {
       const slot = jest.fn().mockResolvedValue({
         available,
         reason: available ? null : 'INSUFFICIENT_CREDITS',
       });
-      const hasRecoverableBlockedOrder = jest
-        .fn()
-        .mockResolvedValue(hasCandidate);
+      // With auto-confirm off, only an explicitly sent order is recoverable.
+      const hasRecoverableBlockedOrder = jest.fn(
+        (
+          _orgId: string,
+          _integrationId: string,
+          _cutoff: string,
+          options?: { explicitOnly?: boolean },
+        ) =>
+          Promise.resolve(
+            options?.explicitOnly ? hasCandidate && hasExplicit : hasCandidate,
+          ),
+      );
+      const recoverable = autoVerify
+        ? hasCandidate
+        : hasCandidate && hasExplicit;
       const service = new VerificationsService(
         withHeldDefaults({
           findByOrg: jest.fn().mockResolvedValue([]),
@@ -1132,8 +1160,9 @@ describe('Capacity renewal offer', () => {
         'org-1',
         'int-1',
         expect.any(String),
+        { explicitOnly: !autoVerify },
       );
-      expect(slot).toHaveBeenCalledTimes(autoVerify && hasCandidate ? 1 : 0);
+      expect(slot).toHaveBeenCalledTimes(recoverable ? 1 : 0);
     },
   );
 });

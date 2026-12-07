@@ -1213,6 +1213,8 @@ export class VerificationsService {
           orgId,
           source.id,
           blockedOrderCutoff(now, config.blockedOrderMaxAgeHours).toISOString(),
+          // Recovery sends only explicit requests while auto-confirm is off.
+          { explicitOnly: source.isAutoVerifyEnabled !== true },
         );
       const readiness = hasCandidate
         ? await capacityRecoveryReadiness(
