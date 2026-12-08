@@ -630,7 +630,7 @@ describe('BillingService', () => {
       });
       expect(byId.get('pro')).toMatchObject({ ownNumberUnlimited: true });
       expect(byId.get('pro')?.features).toContain('shipping');
-      for (const id of ['lite', 'basic', 'pro', 'business'])
+      for (const id of ['lite', 'basic', 'pro', 'business'] as const)
         expect(byId.get(id)?.allowanceVariesByCountry).toBe(true);
       expect(byId.get('starter')).not.toHaveProperty(
         'allowanceVariesByCountry',
