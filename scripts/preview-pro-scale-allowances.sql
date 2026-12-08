@@ -17,7 +17,7 @@
 --                    activation is in the future: a trial-anchored period. Move
 --                    the cutoff past `max_future_anchor` or the store drops.
 WITH settings AS (
-  SELECT '2026-12-15T00:00:00Z'::timestamptz AS cutoff
+  SELECT '2026-12-09T00:00:00Z'::timestamptz AS cutoff
 ),
 stores AS (
   SELECT

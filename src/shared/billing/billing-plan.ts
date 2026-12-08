@@ -199,7 +199,7 @@ export const GRANDFATHERED_BASIC_MIN_ALLOWANCE = 300;
  * A trial-anchored `billingActivatedAt` can sit up to 30 days ahead, so check
  * the preview (`scripts/preview-pro-scale-allowances.sql`) before choosing it.
  */
-export const PRO_SCALE_ALLOWANCE_EFFECTIVE_AT = '2026-12-15T00:00:00.000Z';
+export const PRO_SCALE_ALLOWANCE_EFFECTIVE_AT = '2026-12-09T00:00:00.000Z';
 export const GRANDFATHERED_PRO_MIN_ALLOWANCE = 1000;
 export const GRANDFATHERED_SCALE_MIN_ALLOWANCE = 2500;
 
