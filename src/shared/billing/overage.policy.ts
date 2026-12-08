@@ -1,0 +1,149 @@
+import {
+  isCountryAllowancePlan,
+  resolveOverageRateMicros,
+  type CountryAllowancePlanId,
+} from './basic-allowance-countries';
+
+/**
+ * Extra messages for Shopify stores: Akeed-number messages past the included
+ * allowance, billed through Shopify's usage meter. Shopify App Pricing has no
+ * usage cap, so Akeed owns the merchant's spending cap and enforces it here,
+ * per Akeed billing period. Pure rules; the repository reserves under locks.
+ */
+
+export type ShopifyOverageAuthorizationStatus = 'off' | 'on';
+export type ShopifyOverageChargeStatus = 'reserved' | 'settled' | 'released';
+/**
+ * Delivery of a charge to Shopify App Events. `not_due` until the send is
+ * settled; `absorbed` when Shopify can no longer take it (its cycle closed)
+ * and Akeed keeps the cost.
+ */
+export type ShopifyOverageReportStatus =
+  | 'not_due'
+  | 'pending'
+  | 'reported'
+  | 'failed'
+  | 'reversal_pending'
+  | 'reversed'
+  | 'absorbed';
+
+export const MICROS_PER_USD = 1_000_000;
+const MICROS_PER_CENT = 10_000;
+
+export interface OverageCapLimits {
+  defaultMicros: number;
+  maxMicros: number;
+}
+
+/** A new merchant's cap, and the most a merchant can raise it to (4×). */
+export const OVERAGE_CAP_BY_PLAN: Readonly<
+  Record<CountryAllowancePlanId, OverageCapLimits>
+> = {
+  lite: { defaultMicros: 5 * MICROS_PER_USD, maxMicros: 20 * MICROS_PER_USD },
+  basic: { defaultMicros: 10 * MICROS_PER_USD, maxMicros: 40 * MICROS_PER_USD },
+  pro: { defaultMicros: 25 * MICROS_PER_USD, maxMicros: 100 * MICROS_PER_USD },
+  business: {
+    defaultMicros: 50 * MICROS_PER_USD,
+    maxMicros: 200 * MICROS_PER_USD,
+  },
+};
+
+export function overageCapLimits(
+  planId: string | null | undefined,
+): OverageCapLimits | null {
+  return isCountryAllowancePlan(planId) ? OVERAGE_CAP_BY_PLAN[planId] : null;
+}
+
+export type OverageCapRejection =
+  | 'plan_without_overage'
+  | 'not_whole_cents'
+  | 'below_rate'
+  | 'above_max';
+
+/**
+ * Whether a merchant may set `capMicros` on `planId`: whole cents, enough for
+ * at least one extra message, and no more than the plan's maximum.
+ */
+export function validateOverageCap(
+  planId: string | null | undefined,
+  country: string | null | undefined,
+  capMicros: number,
+): OverageCapRejection | null {
+  const limits = overageCapLimits(planId);
+  const rate = resolveOverageRateMicros(planId, country);
+  if (!limits || rate === null) return 'plan_without_overage';
+  if (!Number.isSafeInteger(capMicros) || capMicros % MICROS_PER_CENT !== 0)
+    return 'not_whole_cents';
+  if (capMicros < rate) return 'below_rate';
+  if (capMicros > limits.maxMicros) return 'above_max';
+  return null;
+}
+
+/**
+ * A cap that is no longer valid for the store's plan (after a downgrade, for
+ * example) is lowered to that plan's maximum, never raised.
+ */
+export function effectiveOverageCapMicros(
+  planId: string | null | undefined,
+  capMicros: number,
+): number {
+  const limits = overageCapLimits(planId);
+  return limits ? Math.min(capMicros, limits.maxMicros) : 0;
+}
+
+export type OverageRefusal =
+  | 'plan_without_overage'
+  | 'not_authorized'
+  | 'subscription_inactive'
+  | 'cap_reached';
+
+export type OverageDecision =
+  | { allowed: true; rateMicros: number }
+  | { allowed: false; reason: OverageRefusal };
+
+/**
+ * Whether one more message may be billed as an extra message. Called only
+ * once the included Akeed-number allowance is used up, inside the same lock
+ * that guards the period's usage row, so `periodOverageMicros` is exact.
+ */
+export function decideOverageCharge(input: {
+  planId: string | null | undefined;
+  country: string | null | undefined;
+  /** The merchant switched extra messages on and Shopify shows the meter. */
+  authorized: boolean;
+  /** An active Shopify subscription: not paid-through, frozen or pending. */
+  subscriptionActive: boolean;
+  capMicros: number | null;
+  /** Reserved and settled extra-message charges in this Akeed period. */
+  periodOverageMicros: number;
+}): OverageDecision {
+  const rateMicros = resolveOverageRateMicros(input.planId, input.country);
+  if (rateMicros === null)
+    return { allowed: false, reason: 'plan_without_overage' };
+  if (!input.authorized || input.capMicros === null)
+    return { allowed: false, reason: 'not_authorized' };
+  if (!input.subscriptionActive)
+    return { allowed: false, reason: 'subscription_inactive' };
+  const cap = effectiveOverageCapMicros(input.planId, input.capMicros);
+  if (input.periodOverageMicros + rateMicros > cap)
+    return { allowed: false, reason: 'cap_reached' };
+  return { allowed: true, rateMicros };
+}
+
+/**
+ * Shopify App Events idempotency keys (at most 64 characters, deduplicated
+ * permanently). A charge's report and its reversal use different keys.
+ */
+export function overageReportKey(chargeId: string): string {
+  return `akeed-ovg-${chargeId}`;
+}
+
+export function overageReversalKey(chargeId: string): string {
+  return `akeed-ovr-${chargeId}`;
+}
+
+/** Micro-dollars as a USD amount string with whole cents, rounded half up. */
+export function formatMicrosAsUsd(micros: number): string {
+  const cents = Math.floor((micros + MICROS_PER_CENT / 2) / MICROS_PER_CENT);
+  return (cents / 100).toFixed(2);
+}

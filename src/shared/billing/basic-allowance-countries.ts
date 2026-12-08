@@ -28,6 +28,37 @@ export const PLAN_ALLOWANCE_BY_GROUP: Readonly<
   business: { low: 3000, default: 2000, expensive: 1000 },
 };
 
+/**
+ * The price of one Akeed-number message past a store's included allowance, in
+ * USD micro-dollars (1 USD = 1,000,000), so amounts stay exact integers. One
+ * rate per plan, the same in every country; `byCountry` lets a single country
+ * be priced on its own later without changing callers. Starter has none.
+ */
+export interface OverageRate {
+  defaultMicros: number;
+  byCountry?: Readonly<Partial<Record<string, number>>>;
+}
+
+export const OVERAGE_RATE_BY_PLAN: Readonly<
+  Record<CountryAllowancePlanId, OverageRate>
+> = {
+  lite: { defaultMicros: 40_000 },
+  basic: { defaultMicros: 30_000 },
+  pro: { defaultMicros: 25_000 },
+  business: { defaultMicros: 20_000 },
+};
+
+/** The extra-message rate for `planId` in `country`; null without overage. */
+export function resolveOverageRateMicros(
+  planId: string | null | undefined,
+  country: string | null | undefined,
+): number | null {
+  if (!isCountryAllowancePlan(planId)) return null;
+  const rate = OVERAGE_RATE_BY_PLAN[planId];
+  const code = normalizeAllowanceCountry(country);
+  return (code && rate.byCountry?.[code]) || rate.defaultMicros;
+}
+
 const COUNTRY_ALLOWANCE_PLAN_IDS: ReadonlySet<string> = new Set(
   Object.keys(PLAN_ALLOWANCE_BY_GROUP),
 );
