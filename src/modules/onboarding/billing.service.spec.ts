@@ -680,6 +680,59 @@ describe('BillingService', () => {
         starter?.ownNumberIncludedVerifications,
       ]).toEqual([60, 200]);
     });
+
+    const planAllowances = async (store: Record<string, unknown>) => {
+      const mocks = createMocks();
+      mocks.billingConfig.resolveAllPlans.mockReturnValue(
+        resolveBillingPlans({ currencyCode: 'USD', testMode: true }),
+      );
+      const result = await mocks.service.getBillingPlans(
+        makeIntegration(store) as any,
+      );
+      return Object.fromEntries(
+        result.plans.map((plan) => [plan.id, plan.includedVerifications]),
+      );
+    };
+
+    it('shows a Moroccan Pro store from before the change its 1,000, and other plans as new subscriptions', async () => {
+      expect(
+        await planAllowances({
+          billingPlanId: 'pro',
+          allowanceCountryCode: 'MA',
+          billingActivatedAt: '2026-11-01T00:00:00Z',
+        }),
+      ).toMatchObject({ basic: 300, pro: 1000, business: 2000 });
+    });
+
+    it('shows a Moroccan Scale store from before the change its 2,500', async () => {
+      expect(
+        await planAllowances({
+          billingPlanId: 'business',
+          allowanceCountryCode: 'MA',
+          billingActivatedAt: '2026-11-01T00:00:00Z',
+        }),
+      ).toMatchObject({ pro: 800, business: 2500 });
+    });
+
+    it('raises an Egyptian Pro store from before the change to 1,500', async () => {
+      expect(
+        await planAllowances({
+          billingPlanId: 'pro',
+          allowanceCountryCode: 'EG',
+          billingActivatedAt: '2026-11-01T00:00:00Z',
+        }),
+      ).toMatchObject({ pro: 1500, business: 3000 });
+    });
+
+    it('shows a Kuwaiti store the new Pro and Scale allowances', async () => {
+      expect(
+        await planAllowances({
+          billingPlanId: 'basic',
+          allowanceCountryCode: 'KW',
+          billingActivatedAt: '2027-01-10T00:00:00Z',
+        }),
+      ).toMatchObject({ lite: 60, basic: 150, pro: 400, business: 1000 });
+    });
   });
 
   describe('getBillingPlans — current plan', () => {

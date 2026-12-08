@@ -219,9 +219,13 @@ it('uses the configured Starter limit for a Shopify row that still stores 30', a
 });
 
 it('matches runtime limits for Shopify store countries', async () => {
+  // Before and after the Pro/Scale allowance change.
+  const OLD = '2026-11-01T00:00:00Z';
+  const NEW = '2027-01-10T00:00:00Z';
   const cases: Array<{
-    plan: 'basic' | 'lite';
+    plan: 'basic' | 'lite' | 'pro' | 'business';
     country?: string;
+    activatedAt?: string;
     phone?: string;
     shop?: string;
     expected: number;
@@ -255,10 +259,23 @@ it('matches runtime limits for Shopify store countries', async () => {
       shop: 'KW',
       expected: 120,
     },
+    { plan: 'pro', country: 'EG', activatedAt: NEW, expected: 1500 },
+    { plan: 'pro', country: 'MA', activatedAt: NEW, expected: 800 },
+    { plan: 'pro', country: 'KW', activatedAt: NEW, expected: 400 },
+    { plan: 'pro', country: 'EG', activatedAt: OLD, expected: 1500 },
+    { plan: 'pro', country: 'MA', activatedAt: OLD, expected: 1000 },
+    { plan: 'pro', country: 'KW', activatedAt: OLD, expected: 1000 },
+    { plan: 'business', country: 'EG', activatedAt: NEW, expected: 3000 },
+    { plan: 'business', country: 'MA', activatedAt: NEW, expected: 2000 },
+    { plan: 'business', country: 'KW', activatedAt: NEW, expected: 1000 },
+    { plan: 'business', country: 'EG', activatedAt: OLD, expected: 3000 },
+    { plan: 'business', country: 'MA', activatedAt: OLD, expected: 2500 },
+    { plan: 'business', country: 'KW', activatedAt: OLD, expected: 2500 },
+    { plan: 'basic', country: 'KW', activatedAt: OLD, expected: 300 },
   ];
   const expectedLimits = new Map<string, number>();
   for (const testCase of cases) {
-    const activatedAt = '2026-12-04T00:00:00Z';
+    const activatedAt = testCase.activatedAt ?? '2026-12-04T00:00:00Z';
     const fixture = await store({
       billingPlanId: testCase.plan,
       billingActivatedAt: activatedAt,

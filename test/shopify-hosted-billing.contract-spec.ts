@@ -202,6 +202,27 @@ describe('Shopify App Pricing billing PostgreSQL contract', () => {
     expect(second.shopifyHostedPendingPlanHandle).toBe('starter');
   });
 
+  it('keeps the activation, and so a Pro allowance floor, when a legacy Pro subscriber moves to hosted pricing', async () => {
+    const store = await insertStore({
+      billing_plan_id: 'pro',
+      billing_activated_at: '2026-11-01T00:00:00.000Z',
+    });
+
+    await expect(
+      repo.applyShopifyHostedSubscription(store, {
+        ...LITE_UPDATE,
+        planHandle: 'pro',
+        planId: 'pro',
+      }),
+    ).resolves.toBe(true);
+
+    const saved = (await repo.findById(store.id))!;
+    expect(saved.billingPlanId).toBe('pro');
+    expect(new Date(saved.billingActivatedAt!).toISOString()).toBe(
+      '2026-11-01T00:00:00.000Z',
+    );
+  });
+
   it('refuses an observation older than the stored one or from a changed row', async () => {
     const store = await insertStore();
     await repo.applyShopifyHostedSubscription(store, LITE_UPDATE);

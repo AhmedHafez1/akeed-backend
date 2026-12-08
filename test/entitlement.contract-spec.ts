@@ -278,11 +278,14 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
       country?: string | null;
       limit?: number;
       consumed?: number;
+      /** The usage row's period; defaults to the activation date. */
+      periodStart?: string;
+      allowanceCountry?: string | null;
     }) {
       const store = { id: randomUUID(), orgId: identity.orgId };
-      await client`INSERT INTO ${client(namespace)}.integrations (id, org_id, platform_type, is_active, billing_status, billing_plan_id, billing_activated_at, merchant_whatsapp_phone, country_code) VALUES (${store.id}, ${store.orgId}, 'shopify', true, 'active', ${params.plan}, ${params.activatedAt}, ${params.phone ?? null}, ${params.country ?? null})`;
+      await client`INSERT INTO ${client(namespace)}.integrations (id, org_id, platform_type, is_active, billing_status, billing_plan_id, billing_activated_at, merchant_whatsapp_phone, country_code, allowance_country_code) VALUES (${store.id}, ${store.orgId}, 'shopify', true, 'active', ${params.plan}, ${params.activatedAt}, ${params.phone ?? null}, ${params.country ?? null}, ${params.allowanceCountry ?? null})`;
       if (params.limit !== undefined)
-        await client`INSERT INTO ${client(namespace)}.integration_monthly_usage (org_id, integration_id, period_start, included_limit, consumed_count) VALUES (${store.orgId}, ${store.id}, ${dateOf(params.activatedAt)}, ${params.limit}, ${params.consumed ?? 0})`;
+        await client`INSERT INTO ${client(namespace)}.integration_monthly_usage (org_id, integration_id, period_start, included_limit, consumed_count) VALUES (${store.orgId}, ${store.id}, ${params.periodStart ?? dateOf(params.activatedAt)}, ${params.limit}, ${params.consumed ?? 0})`;
       return store;
     }
 
@@ -313,9 +316,10 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
         limit: 300,
         consumed: 84,
       });
+      // Activated before the Pro change, so it keeps its 1,000 in Morocco.
       const pro = await shopifyStore({
         plan: 'pro',
-        activatedAt,
+        activatedAt: '2026-11-01T00:00:00.000Z',
         phone: '+212612345679',
         limit: 1000,
         consumed: 327,
@@ -412,6 +416,113 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
         includedLimit: 300,
       });
       expect((await usageOf(store.id))[0].consumed_count).toBe(300);
+    });
+
+    describe('Pro and Scale by country', () => {
+      // Activated before the Pro/Scale change; with the clock at 2027-01-15
+      // its current 30-day period started on 2026-12-31 (third rollover).
+      const OLD_ACTIVATION = '2026-11-01T00:00:00.000Z';
+      const OLD_CURRENT_PERIOD = '2026-12-31';
+      const NEW_ACTIVATION = '2027-01-10T00:00:00.000Z';
+
+      it('lets a Moroccan Pro from before the change use its 1,000 after renewals, then blocks', async () => {
+        fakeDate();
+        const store = await shopifyStore({
+          plan: 'pro',
+          activatedAt: OLD_ACTIVATION,
+          allowanceCountry: 'MA',
+          limit: 1000,
+          consumed: 995,
+          periodStart: OLD_CURRENT_PERIOD,
+        });
+        const results = await Promise.all(
+          Array.from({ length: 8 }, () =>
+            service.reserveVerificationSlot(store),
+          ),
+        );
+        expect(results.filter((r) => r.allowed)).toHaveLength(5);
+        expect(
+          results.filter((r) => r.reason === 'plan_limit_reached'),
+        ).toHaveLength(3);
+        expect(await usageOf(store.id)).toEqual([
+          {
+            period_start: OLD_CURRENT_PERIOD,
+            included_limit: 1000,
+            consumed_count: 1000,
+          },
+        ]);
+      });
+
+      it('stops a new Moroccan Pro at 800 under concurrent sends', async () => {
+        fakeDate();
+        const store = await shopifyStore({
+          plan: 'pro',
+          activatedAt: NEW_ACTIVATION,
+          allowanceCountry: 'MA',
+          limit: 800,
+          consumed: 790,
+        });
+        const results = await Promise.all(
+          Array.from({ length: 16 }, () =>
+            service.reserveVerificationSlot(store),
+          ),
+        );
+        expect(results.filter((r) => r.allowed)).toHaveLength(10);
+        expect(results.at(-1)?.includedLimit).toBe(800);
+        expect((await usageOf(store.id))[0]).toMatchObject({
+          included_limit: 800,
+          consumed_count: 800,
+        });
+      });
+
+      it('raises an exhausted Egyptian Pro from before the change to 1,500, keeping its usage and dates', async () => {
+        fakeDate();
+        const store = await shopifyStore({
+          plan: 'pro',
+          activatedAt: OLD_ACTIVATION,
+          allowanceCountry: 'EG',
+          limit: 1000,
+          consumed: 1000,
+          periodStart: OLD_CURRENT_PERIOD,
+        });
+        expect(await service.reserveVerificationSlot(store)).toMatchObject({
+          allowed: true,
+          consumedCount: 1001,
+          includedLimit: 1500,
+          periodStart: OLD_CURRENT_PERIOD,
+        });
+        expect(await usageOf(store.id)).toEqual([
+          {
+            period_start: OLD_CURRENT_PERIOD,
+            included_limit: 1500,
+            consumed_count: 1001,
+          },
+        ]);
+      });
+
+      it.each([
+        ['KW', OLD_ACTIVATION, 2500],
+        ['MA', OLD_ACTIVATION, 2500],
+        ['EG', OLD_ACTIVATION, 3000],
+        ['KW', NEW_ACTIVATION, 1000],
+        ['MA', NEW_ACTIVATION, 2000],
+        ['EG', NEW_ACTIVATION, 3000],
+      ])(
+        'gives a Scale store in %s activated %s a limit of %i',
+        async (country, activatedAt, limit) => {
+          fakeDate();
+          const store = await shopifyStore({
+            plan: 'business',
+            activatedAt,
+            allowanceCountry: country,
+          });
+          expect(await service.reserveVerificationSlot(store)).toMatchObject({
+            allowed: true,
+            consumedCount: 1,
+            includedLimit: limit,
+          });
+        },
+      );
     });
   });
 });
