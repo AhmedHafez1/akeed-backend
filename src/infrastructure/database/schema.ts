@@ -43,6 +43,11 @@ import type {
   UsageAlertLevel,
 } from '../../shared/billing/usage-alert.policy';
 import type {
+  ShopifyOverageAuthorizationStatus,
+  ShopifyOverageChargeStatus,
+  ShopifyOverageReportStatus,
+} from '../../shared/billing/overage.policy';
+import type {
   TemplateHeaderFormat,
   TemplateLanguage,
   TemplateParameterFormat,
@@ -998,8 +1003,18 @@ export const integrationMonthlyUsage = pgTable(
     // Messages sent from the merchant's own number. Its limit is derived from
     // `included_limit` and the plan's own-number multiplier, never stored.
     ownNumberConsumed: integer('own_number_consumed').default(0).notNull(),
+    // Extra messages past `included_limit` (Shopify overage), reserved or
+    // settled, and their amount in USD micro-dollars against the cap.
+    overageConsumed: integer('overage_consumed').default(0).notNull(),
+    overageMicros: bigint('overage_micros', { mode: 'number' })
+      .default(0)
+      .notNull(),
   },
   (table) => [
+    check(
+      'integration_monthly_usage_overage_check',
+      sql`${table.overageConsumed} >= 0 AND ${table.overageMicros} >= 0`,
+    ),
     index('idx_integration_monthly_usage_org_id').using(
       'btree',
       table.orgId.asc().nullsLast().op('uuid_ops'),
@@ -2589,16 +2604,247 @@ export const usageAlerts = pgTable(
       .where(
         sql`${table.kind} = 'credit_balance' AND ${table.resolvedAt} IS NULL`,
       ),
+    uniqueIndex('usage_alerts_overage_cycle_idx')
+      .on(table.integrationId, table.kind, table.level, table.cycleKey)
+      .where(sql`${table.kind} = 'overage'`),
     index('idx_usage_alerts_org').on(table.orgId),
     check(
       'usage_alerts_kind_level_check',
-      sql`(${table.kind} = 'plan_usage' AND ${table.level} IN ('80', '95', '100')) OR (${table.kind} = 'credit_balance' AND ${table.level} IN ('low', 'depleted'))`,
+      sql`(${table.kind} = 'plan_usage' AND ${table.level} IN ('80', '95', '100')) OR (${table.kind} = 'credit_balance' AND ${table.level} IN ('low', 'depleted')) OR (${table.kind} = 'overage' AND ${table.level} IN ('started', 'cap_near', 'cap_reached', 'not_authorized'))`,
     ),
     check(
       'usage_alerts_email_status_check',
       sql`${table.emailStatus} IN ('pending', 'sent', 'skipped', 'failed')`,
     ),
     pgPolicy('Service role manages usage alerts', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * A Shopify store's extra-message choice: on or off, the cap Akeed enforces
+ * (Shopify App Pricing has none), the consent that switched it on, and when
+ * the merchant chose "Maybe later" on the prompt.
+ */
+export const shopifyOverageAuthorizations = pgTable(
+  'shopify_overage_authorizations',
+  {
+    integrationId: uuid('integration_id').primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    status: text()
+      .$type<ShopifyOverageAuthorizationStatus>()
+      .default('off')
+      .notNull(),
+    capMicros: bigint('cap_micros', { mode: 'number' }),
+    consentedRateMicros: bigint('consented_rate_micros', { mode: 'number' }),
+    consentedAt: timestamp('consented_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    consentedByUserId: uuid('consented_by_user_id'),
+    disabledAt: timestamp('disabled_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    disabledByUserId: uuid('disabled_by_user_id'),
+    promptDismissedAt: timestamp('prompt_dismissed_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.integrationId, table.orgId],
+      foreignColumns: [integrations.id, integrations.orgId],
+      name: 'shopify_overage_authorizations_integration_fkey',
+    }).onDelete('cascade'),
+    index('idx_shopify_overage_authorizations_org').on(table.orgId),
+    check(
+      'shopify_overage_authorizations_status_check',
+      sql`${table.status} IN ('off', 'on')`,
+    ),
+    check(
+      'shopify_overage_authorizations_cap_check',
+      sql`${table.capMicros} IS NULL OR ${table.capMicros} > 0`,
+    ),
+    check(
+      'shopify_overage_authorizations_consent_check',
+      sql`${table.status} = 'off' OR (${table.capMicros} IS NOT NULL AND ${table.consentedAt} IS NOT NULL AND ${table.consentedRateMicros} > 0)`,
+    ),
+    pgPolicy('Service role manages overage authorizations', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * One row per extra message. Terms never change and the status only moves
+ * forward (a database trigger enforces both); only the store-deletion cascade
+ * may delete a row. The report columns track delivery to Shopify App Events.
+ */
+export const shopifyOverageCharges = pgTable(
+  'shopify_overage_charges',
+  {
+    id: uuid()
+      .default(sql`uuid_generate_v4()`)
+      .primaryKey()
+      .notNull(),
+    orgId: uuid('org_id').notNull(),
+    integrationId: uuid('integration_id').notNull(),
+    // No FK: dispatches are deleted with their verification.
+    dispatchId: uuid('dispatch_id').notNull(),
+    periodStart: date('period_start', { mode: 'string' }).notNull(),
+    planId: text('plan_id').notNull(),
+    rateMicros: bigint('rate_micros', { mode: 'number' }).notNull(),
+    amountMicros: bigint('amount_micros', { mode: 'number' }).notNull(),
+    destinationCountry: text('destination_country'),
+    status: text()
+      .$type<ShopifyOverageChargeStatus>()
+      .default('reserved')
+      .notNull(),
+    releaseReason: text('release_reason'),
+    reservedAt: timestamp('reserved_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    settledAt: timestamp('settled_at', { withTimezone: true, mode: 'string' }),
+    releasedAt: timestamp('released_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    reportStatus: text('report_status')
+      .$type<ShopifyOverageReportStatus>()
+      .default('not_due')
+      .notNull(),
+    reportDueAt: timestamp('report_due_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    reportAttempts: integer('report_attempts').default(0).notNull(),
+    reportErrorCode: text('report_error_code'),
+    reportedAt: timestamp('reported_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    reportKey: text('report_key').notNull(),
+    reversalKey: text('reversal_key').notNull(),
+    reversedAt: timestamp('reversed_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.integrationId, table.orgId],
+      foreignColumns: [integrations.id, integrations.orgId],
+      name: 'shopify_overage_charges_integration_fkey',
+    }).onDelete('cascade'),
+    unique('shopify_overage_charges_report_key_key').on(table.reportKey),
+    unique('shopify_overage_charges_reversal_key_key').on(table.reversalKey),
+    uniqueIndex('shopify_overage_charges_live_dispatch_idx')
+      .on(table.dispatchId)
+      .where(sql`${table.status} IN ('reserved', 'settled')`),
+    index('idx_shopify_overage_charges_period').on(
+      table.integrationId,
+      table.periodStart,
+    ),
+    index('idx_shopify_overage_charges_report_due')
+      .on(table.reportDueAt)
+      .where(
+        sql`${table.reportStatus} IN ('pending', 'failed', 'reversal_pending')`,
+      ),
+    index('idx_shopify_overage_charges_org').on(table.orgId, table.createdAt),
+    check(
+      'shopify_overage_charges_amount_check',
+      sql`${table.rateMicros} > 0 AND ${table.amountMicros} = ${table.rateMicros}`,
+    ),
+    check(
+      'shopify_overage_charges_keys_check',
+      sql`char_length(${table.reportKey}) <= 64 AND char_length(${table.reversalKey}) <= 64`,
+    ),
+    check(
+      'shopify_overage_charges_country_check',
+      sql`${table.destinationCountry} IS NULL OR ${table.destinationCountry} ~ '^[A-Z]{2}$'`,
+    ),
+    check(
+      'shopify_overage_charges_status_check',
+      sql`${table.status} IN ('reserved', 'settled', 'released')`,
+    ),
+    check(
+      'shopify_overage_charges_report_status_check',
+      sql`${table.reportStatus} IN ('not_due', 'pending', 'reported', 'failed', 'reversal_pending', 'reversed', 'absorbed')`,
+    ),
+    check(
+      'shopify_overage_charges_attempts_check',
+      sql`${table.reportAttempts} >= 0`,
+    ),
+    check(
+      'shopify_overage_charges_release_reason_check',
+      sql`${table.releaseReason} IS NULL OR ${table.releaseReason} ~ '^[a-z0-9_]{1,80}$'`,
+    ),
+    check(
+      'shopify_overage_charges_error_code_check',
+      sql`${table.reportErrorCode} IS NULL OR ${table.reportErrorCode} ~ '^[a-z0-9_]{1,80}$'`,
+    ),
+    pgPolicy('Service role manages overage charges', {
+      as: 'permissive',
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * Estimated Meta cost per message by destination country ('*' = fallback),
+ * for the admin profitability view. Never used to price or block messages.
+ */
+export const messageCostRates = pgTable(
+  'message_cost_rates',
+  {
+    countryCode: text('country_code').notNull(),
+    category: text().default('utility').notNull(),
+    costMicros: bigint('cost_micros', { mode: 'number' }).notNull(),
+    effectiveFrom: date('effective_from', { mode: 'string' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.countryCode, table.category, table.effectiveFrom],
+    }),
+    check(
+      'message_cost_rates_country_check',
+      sql`${table.countryCode} = '*' OR ${table.countryCode} ~ '^[A-Z]{2}$'`,
+    ),
+    check(
+      'message_cost_rates_category_check',
+      sql`${table.category} IN ('utility')`,
+    ),
+    check('message_cost_rates_cost_check', sql`${table.costMicros} >= 0`),
+    pgPolicy('Service role manages message cost rates', {
       as: 'permissive',
       for: 'all',
       to: ['service_role'],
