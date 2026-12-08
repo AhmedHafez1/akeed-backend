@@ -155,10 +155,10 @@ describe('own-number billing policy', () => {
   describe('Shopify pools', () => {
     it.each([
       ['starter', 40, 100],
-      // Basic's template is its highest country allowance.
+      // Paid templates hold their highest country allowance.
       ['basic', 400, 2000],
-      ['pro', 1000, 30000],
-      ['business', 2500, 30000],
+      ['pro', 1500, 30000],
+      ['business', 3000, 30000],
     ] as const)(
       '%s gives %i Akeed and %i own-number messages',
       (planId, akeed, own) => {

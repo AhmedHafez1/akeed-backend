@@ -363,7 +363,8 @@ describe('BillingService — paid-through resume', () => {
       ).toHaveBeenCalledWith({
         integrationId: 'int-1',
         periodStart: '2026-11-30',
-        includedLimit: 2500,
+        // A new Scale activation in a default-group country.
+        includedLimit: 2000,
       });
     });
 
@@ -396,7 +397,7 @@ describe('BillingService — paid-through resume', () => {
       ).toHaveBeenCalledWith({
         integrationId: 'int-1',
         periodStart: '2026-11-11',
-        includedLimit: 2500,
+        includedLimit: 2000,
       });
     });
 

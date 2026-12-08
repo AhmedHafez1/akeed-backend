@@ -1,8 +1,8 @@
 import {
-  BASIC_MAX_ALLOWANCE,
-  LITE_MAX_ALLOWANCE,
-  resolveBasicAllowance,
-  resolveLiteAllowance,
+  countryPlanMaxAllowance,
+  isCountryAllowancePlan,
+  resolveCountryPlanAllowance,
+  type CountryAllowancePlanId,
 } from './basic-allowance-countries';
 import {
   BadRequestException,
@@ -55,7 +55,7 @@ const BILLING_PLAN_TEMPLATES: Record<BillingPlanId, BillingPlanTemplate> = {
     name: 'Akeed Lite',
     amount: 3.99,
     // The highest country allowance; a store's own is resolved per country.
-    includedVerifications: LITE_MAX_ALLOWANCE,
+    includedVerifications: countryPlanMaxAllowance('lite'),
     // Lite has no own number.
     ownNumberIncludedVerifications: 0,
   },
@@ -63,19 +63,21 @@ const BILLING_PLAN_TEMPLATES: Record<BillingPlanId, BillingPlanTemplate> = {
     name: 'Akeed Basic',
     amount: 9.99,
     // The highest country allowance; a store's own is resolved per country.
-    includedVerifications: BASIC_MAX_ALLOWANCE,
+    includedVerifications: countryPlanMaxAllowance('basic'),
     ownNumberIncludedVerifications: 2000,
   },
   pro: {
     name: 'Akeed Pro',
     amount: 22.99,
-    includedVerifications: 1000,
+    // The highest country allowance; a store's own is resolved per country.
+    includedVerifications: countryPlanMaxAllowance('pro'),
     ownNumberIncludedVerifications: OWN_NUMBER_FAIR_USE_CAP,
   },
   business: {
     name: 'Akeed Scale',
     amount: 49.99,
-    includedVerifications: 2500,
+    // The highest country allowance; a store's own is resolved per country.
+    includedVerifications: countryPlanMaxAllowance('business'),
     ownNumberIncludedVerifications: OWN_NUMBER_FAIR_USE_CAP,
   },
 };
@@ -91,6 +93,12 @@ const LEGACY_PERIODIC_ALLOWANCES: Partial<
 > = {
   starter: { includedLimit: 30, ownNumberIncludedLimit: 90 },
   basic: { includedLimit: 300, ownNumberIncludedLimit: 1000 },
+  // Country allowances apply to Shopify only; other sources keep these.
+  pro: { includedLimit: 1000, ownNumberIncludedLimit: OWN_NUMBER_FAIR_USE_CAP },
+  business: {
+    includedLimit: 2500,
+    ownNumberIncludedLimit: OWN_NUMBER_FAIR_USE_CAP,
+  },
 };
 
 /**
@@ -180,6 +188,90 @@ export const GRANDFATHERED_STARTER_ALLOWANCE = {
 };
 export const GRANDFATHERED_BASIC_MIN_ALLOWANCE = 300;
 
+/**
+ * Pro and Scale moved from one allowance everywhere (1,000 and 2,500) to the
+ * country table. A Pro or Scale subscription activated before this moment
+ * never drops below its old allowance; a low-cost country still rises.
+ *
+ * Set it to the production release time or later, never earlier: a store
+ * that subscribed between this moment and the release would otherwise lose
+ * messages mid-subscription. A later value only protects a few more stores.
+ * A trial-anchored `billingActivatedAt` can sit up to 30 days ahead, so check
+ * the preview (`scripts/preview-pro-scale-allowances.sql`) before choosing it.
+ */
+export const PRO_SCALE_ALLOWANCE_EFFECTIVE_AT = '2026-12-09T00:00:00.000Z';
+export const GRANDFATHERED_PRO_MIN_ALLOWANCE = 1000;
+export const GRANDFATHERED_SCALE_MIN_ALLOWANCE = 2500;
+
+/** Shopify plans whose allowance is read from the country table. */
+export const COUNTRY_PRICED_PLAN_IDS: readonly CountryAllowancePlanId[] = [
+  'lite',
+  'basic',
+  'pro',
+  'business',
+];
+
+/** Whether a Shopify store's allowance on this plan depends on its country. */
+export function isCountryPricedPlan(
+  planId: string | null | undefined,
+): planId is CountryAllowancePlanId {
+  return (
+    isCountryAllowancePlan(planId) && COUNTRY_PRICED_PLAN_IDS.includes(planId)
+  );
+}
+
+/**
+ * A store keeps at least `min` while it holds the subscription it activated
+ * before `activatedBefore`. The floor only ever raises the country allowance.
+ */
+export interface AllowanceFloor {
+  planId: CountryAllowancePlanId;
+  activatedBefore: string;
+  min: number;
+}
+
+export const ALLOWANCE_FLOORS: readonly AllowanceFloor[] = [
+  {
+    planId: 'basic',
+    activatedBefore: ALLOWANCE_CHANGE_EFFECTIVE_AT,
+    min: GRANDFATHERED_BASIC_MIN_ALLOWANCE,
+  },
+  {
+    planId: 'pro',
+    activatedBefore: PRO_SCALE_ALLOWANCE_EFFECTIVE_AT,
+    min: GRANDFATHERED_PRO_MIN_ALLOWANCE,
+  },
+  {
+    planId: 'business',
+    activatedBefore: PRO_SCALE_ALLOWANCE_EFFECTIVE_AT,
+    min: GRANDFATHERED_SCALE_MIN_ALLOWANCE,
+  },
+];
+
+function activatedBefore(
+  billingActivatedAt: string | Date | null | undefined,
+  cutoff: string,
+): boolean {
+  if (!billingActivatedAt) return false;
+  const activated = new Date(billingActivatedAt).getTime();
+  return Number.isFinite(activated) && activated < new Date(cutoff).getTime();
+}
+
+/** The grandfathered minimum for this plan and activation; 0 when none. */
+export function resolveAllowanceFloor(
+  planId: CountryAllowancePlanId,
+  billingActivatedAt: string | Date | null | undefined,
+): number {
+  return ALLOWANCE_FLOORS.reduce(
+    (floor, rule) =>
+      rule.planId === planId &&
+      activatedBefore(billingActivatedAt, rule.activatedBefore)
+        ? Math.max(floor, rule.min)
+        : floor,
+    0,
+  );
+}
+
 /** What a store's own allowance depends on, besides its plan. */
 export interface PlanAllowanceTerms {
   /** ISO-2 country the Basic allowance is based on; null means default. */
@@ -190,12 +282,7 @@ export interface PlanAllowanceTerms {
 export function isActivatedBeforeAllowanceChange(
   billingActivatedAt: string | Date | null | undefined,
 ): boolean {
-  if (!billingActivatedAt) return false;
-  const activated = new Date(billingActivatedAt).getTime();
-  return (
-    Number.isFinite(activated) &&
-    activated < new Date(ALLOWANCE_CHANGE_EFFECTIVE_AT).getTime()
-  );
+  return activatedBefore(billingActivatedAt, ALLOWANCE_CHANGE_EFFECTIVE_AT);
 }
 
 /** Non-Shopify sources keep their legacy allowances when billed periodically. */
@@ -215,18 +302,12 @@ export function resolvePeriodicPlanAllowances(
   if (billing === 'shopify' && planId === 'starter' && grandfathered)
     return GRANDFATHERED_STARTER_ALLOWANCE;
   const ownNumberIncludedLimit = resolveOwnNumberIncludedVerifications(planId);
-  if (billing === 'shopify' && planId === 'lite') {
+  if (billing === 'shopify' && isCountryPricedPlan(planId)) {
     return {
-      includedLimit: resolveLiteAllowance(terms.allowanceCountryCode),
-      ownNumberIncludedLimit,
-    };
-  }
-  if (billing === 'shopify' && planId === 'basic') {
-    const countryLimit = resolveBasicAllowance(terms.allowanceCountryCode);
-    return {
-      includedLimit: grandfathered
-        ? Math.max(countryLimit, GRANDFATHERED_BASIC_MIN_ALLOWANCE)
-        : countryLimit,
+      includedLimit: Math.max(
+        resolveCountryPlanAllowance(planId, terms.allowanceCountryCode),
+        resolveAllowanceFloor(planId, terms.billingActivatedAt),
+      ),
       ownNumberIncludedLimit,
     };
   }

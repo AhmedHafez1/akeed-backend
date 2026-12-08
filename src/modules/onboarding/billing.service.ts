@@ -46,6 +46,7 @@ import { paidThroughTrialDays } from '../../shared/billing/paid-through.policy';
 import { renewableSubscriptionPlanId } from '../../shared/billing/usage-alert.policy';
 import { isCancelledSubscriptionReplacement } from '../../shared/billing/subscription-renewal.policy';
 import {
+  isCountryPricedPlan,
   isOneTimeBillingPlan,
   isOwnNumberUnlimited,
   resolvePeriodicPlanAllowances,
@@ -162,7 +163,7 @@ export class BillingService {
           currencyCode: plan.currencyCode,
           includedVerifications: allowance.includedLimit,
           ownNumberIncludedVerifications: allowance.ownNumberIncludedLimit,
-          ...(plan.id === 'basic' || plan.id === 'lite'
+          ...(isCountryPricedPlan(plan.id)
             ? { allowanceVariesByCountry: true }
             : {}),
           features: planFeatures(plan.id),

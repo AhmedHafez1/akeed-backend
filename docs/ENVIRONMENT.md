@@ -162,8 +162,8 @@ A store whose refresh Shopify refuses is marked `reauth_required` and makes no m
     - `starter`: free, 40 WhatsApp confirmations (60 for stores that claimed it before the allowance change) (no Shopify charge, onboarding auto-completes; one-time claim per store and per merchant WhatsApp number).
     - `lite`: `$3.99`/month, 150 messages in low-cost countries, 120 by default, and 60 in Kuwait.
     - `basic`: `$9.99`/month, 400 messages in low-cost countries, 300 by default, and 150 in Kuwait. Basic subscriptions activated before December 2, 2026 at 07:30 UTC keep a minimum of 300.
-    - `pro`: `$22.99`/month, 1,000 WhatsApp confirmations/month.
-    - `business`: public-facing Scale plan, `$49.99`/month, 2,500 WhatsApp confirmations/month.
+    - `pro`: `$22.99`/month, 1,500 messages in low-cost countries, 800 by default, and 400 in Kuwait. Pro subscriptions activated before `PRO_SCALE_ALLOWANCE_EFFECTIVE_AT` keep a minimum of 1,000.
+    - `business`: public-facing Scale plan, `$49.99`/month, 3,000 messages in low-cost countries, 2,000 by default, and 1,000 in Kuwait. Scale subscriptions activated before `PRO_SCALE_ALLOWANCE_EFFECTIVE_AT` keep a minimum of 2,500.
   - Plans do not include usage-based Shopify billing line items. When the included limit is reached, sending stops until renewal or upgrade.
   - `FREE_PLAN_CLAIM_PHONE_KEY`: secret key (at least 32 characters) for the HMAC-SHA256 hash of the merchant's WhatsApp number that each Starter claim keeps. Required outside development and tests, where a fixed local key is used. Generate it once (for example `openssl rand -hex 32`) and never change it: a new key makes every stored hash stop matching, so every number could claim Starter again. `npm run backfill:free-plan-claim-phones` hashes the numbers of claims made before this check and must run with the same key.
 

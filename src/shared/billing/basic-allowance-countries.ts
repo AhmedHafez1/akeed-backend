@@ -1,45 +1,59 @@
 import { phoneRegion } from '../services/phone.service';
 
 /**
- * Basic's Akeed-number allowance depends on the merchant's country, because
- * Meta charges each utility template by the recipient's calling code and most
- * merchants message customers in their own country. Groups follow Meta's
- * utility rate card: low-cost markets get more messages for the same price,
- * expensive ones fewer. A country not listed here gets the default.
+ * The paid plans' Akeed-number allowance depends on the merchant's country,
+ * because Meta charges each utility template by the recipient's calling code
+ * and most merchants message customers in their own country. Groups follow
+ * Meta's utility rate card: low-cost markets get more messages for the same
+ * price, expensive ones fewer. A country not listed here gets the default.
  *
- * Only the Akeed-number pool varies. The own-number pool, the price and every
- * other plan stay the same in every country.
+ * Only the Akeed-number pool varies. The own-number pool and the price stay
+ * the same in every country, and Starter is the same everywhere.
  */
 export type BasicAllowanceGroup = 'low' | 'default' | 'expensive';
 
-export const BASIC_ALLOWANCE_BY_GROUP: Readonly<
-  Record<BasicAllowanceGroup, number>
-> = {
-  low: 400,
-  default: 300,
-  expensive: 150,
-};
-
-/** The highest Basic allowance, shown publicly as "up to". */
-export const BASIC_MAX_ALLOWANCE = Math.max(
-  ...Object.values(BASIC_ALLOWANCE_BY_GROUP),
-);
+/** The plans whose Akeed-number allowance is set per country group. */
+export type CountryAllowancePlanId = 'lite' | 'basic' | 'pro' | 'business';
 
 /**
- * Lite uses the same country groups with its own allowance for each.
+ * Every country allowance, in one place. `business` is sold as Scale.
+ * Stores that subscribed before a cut keep a floor; see `billing-plan.ts`.
  */
-export const LITE_ALLOWANCE_BY_GROUP: Readonly<
-  Record<BasicAllowanceGroup, number>
+export const PLAN_ALLOWANCE_BY_GROUP: Readonly<
+  Record<CountryAllowancePlanId, Readonly<Record<BasicAllowanceGroup, number>>>
 > = {
-  low: 150,
-  default: 120,
-  expensive: 60,
+  lite: { low: 150, default: 120, expensive: 60 },
+  basic: { low: 400, default: 300, expensive: 150 },
+  pro: { low: 1500, default: 800, expensive: 400 },
+  business: { low: 3000, default: 2000, expensive: 1000 },
 };
 
-/** The highest Lite allowance, shown publicly. */
-export const LITE_MAX_ALLOWANCE = Math.max(
-  ...Object.values(LITE_ALLOWANCE_BY_GROUP),
+const COUNTRY_ALLOWANCE_PLAN_IDS: ReadonlySet<string> = new Set(
+  Object.keys(PLAN_ALLOWANCE_BY_GROUP),
 );
+
+export function isCountryAllowancePlan(
+  planId: string | null | undefined,
+): planId is CountryAllowancePlanId {
+  return !!planId && COUNTRY_ALLOWANCE_PLAN_IDS.has(planId);
+}
+
+/** A plan's highest country allowance, shown publicly as "up to". */
+export function countryPlanMaxAllowance(
+  planId: CountryAllowancePlanId,
+): number {
+  return Math.max(...Object.values(PLAN_ALLOWANCE_BY_GROUP[planId]));
+}
+
+export const BASIC_ALLOWANCE_BY_GROUP = PLAN_ALLOWANCE_BY_GROUP.basic;
+
+/** The highest Basic allowance, shown publicly as "up to". */
+export const BASIC_MAX_ALLOWANCE = countryPlanMaxAllowance('basic');
+
+export const LITE_ALLOWANCE_BY_GROUP = PLAN_ALLOWANCE_BY_GROUP.lite;
+
+/** The highest Lite allowance, shown publicly. */
+export const LITE_MAX_ALLOWANCE = countryPlanMaxAllowance('lite');
 
 /** ISO 3166-1 alpha-2 codes per group; every other country is `default`. */
 export const BASIC_ALLOWANCE_COUNTRIES: Readonly<
@@ -92,14 +106,22 @@ export function resolveBasicAllowanceGroup(
   return 'default';
 }
 
+/** The allowance a new subscription to `planId` gets in `country`. */
+export function resolveCountryPlanAllowance(
+  planId: CountryAllowancePlanId,
+  country: string | null | undefined,
+): number {
+  return PLAN_ALLOWANCE_BY_GROUP[planId][resolveBasicAllowanceGroup(country)];
+}
+
 export function resolveBasicAllowance(
   country: string | null | undefined,
 ): number {
-  return BASIC_ALLOWANCE_BY_GROUP[resolveBasicAllowanceGroup(country)];
+  return resolveCountryPlanAllowance('basic', country);
 }
 
 export function resolveLiteAllowance(
   country: string | null | undefined,
 ): number {
-  return LITE_ALLOWANCE_BY_GROUP[resolveBasicAllowanceGroup(country)];
+  return resolveCountryPlanAllowance('lite', country);
 }
