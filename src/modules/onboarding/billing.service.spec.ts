@@ -615,8 +615,8 @@ describe('BillingService', () => {
         ['starter', 40, 100],
         ['lite', 150, 0],
         ['basic', 400, 2000],
-        ['pro', 1000, 30000],
-        ['business', 2500, 30000],
+        ['pro', 1500, 30000],
+        ['business', 3000, 30000],
       ]);
       const byId = new Map(result.plans.map((plan) => [plan.id, plan]));
       expect(byId.get('lite')).toMatchObject({
@@ -630,11 +630,9 @@ describe('BillingService', () => {
       });
       expect(byId.get('pro')).toMatchObject({ ownNumberUnlimited: true });
       expect(byId.get('pro')?.features).toContain('shipping');
-      expect(
-        result.plans.find((plan) => plan.id === 'basic')
-          ?.allowanceVariesByCountry,
-      ).toBe(true);
-      expect(result.plans.find((plan) => plan.id === 'pro')).not.toHaveProperty(
+      for (const id of ['lite', 'basic', 'pro', 'business'])
+        expect(byId.get(id)?.allowanceVariesByCountry).toBe(true);
+      expect(byId.get('starter')).not.toHaveProperty(
         'allowanceVariesByCountry',
       );
     });

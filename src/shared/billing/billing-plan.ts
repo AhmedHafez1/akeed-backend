@@ -69,13 +69,15 @@ const BILLING_PLAN_TEMPLATES: Record<BillingPlanId, BillingPlanTemplate> = {
   pro: {
     name: 'Akeed Pro',
     amount: 22.99,
-    includedVerifications: 1000,
+    // The highest country allowance; a store's own is resolved per country.
+    includedVerifications: countryPlanMaxAllowance('pro'),
     ownNumberIncludedVerifications: OWN_NUMBER_FAIR_USE_CAP,
   },
   business: {
     name: 'Akeed Scale',
     amount: 49.99,
-    includedVerifications: 2500,
+    // The highest country allowance; a store's own is resolved per country.
+    includedVerifications: countryPlanMaxAllowance('business'),
     ownNumberIncludedVerifications: OWN_NUMBER_FAIR_USE_CAP,
   },
 };
@@ -91,6 +93,12 @@ const LEGACY_PERIODIC_ALLOWANCES: Partial<
 > = {
   starter: { includedLimit: 30, ownNumberIncludedLimit: 90 },
   basic: { includedLimit: 300, ownNumberIncludedLimit: 1000 },
+  // Country allowances apply to Shopify only; other sources keep these.
+  pro: { includedLimit: 1000, ownNumberIncludedLimit: OWN_NUMBER_FAIR_USE_CAP },
+  business: {
+    includedLimit: 2500,
+    ownNumberIncludedLimit: OWN_NUMBER_FAIR_USE_CAP,
+  },
 };
 
 /**
@@ -180,10 +188,27 @@ export const GRANDFATHERED_STARTER_ALLOWANCE = {
 };
 export const GRANDFATHERED_BASIC_MIN_ALLOWANCE = 300;
 
+/**
+ * Pro and Scale moved from one allowance everywhere (1,000 and 2,500) to the
+ * country table. A Pro or Scale subscription activated before this moment
+ * never drops below its old allowance; a low-cost country still rises.
+ *
+ * Set it to the production release time or later, never earlier: a store
+ * that subscribed between this moment and the release would otherwise lose
+ * messages mid-subscription. A later value only protects a few more stores.
+ * A trial-anchored `billingActivatedAt` can sit up to 30 days ahead, so check
+ * the preview (`scripts/preview-pro-scale-allowances.sql`) before choosing it.
+ */
+export const PRO_SCALE_ALLOWANCE_EFFECTIVE_AT = '2026-12-15T00:00:00.000Z';
+export const GRANDFATHERED_PRO_MIN_ALLOWANCE = 1000;
+export const GRANDFATHERED_SCALE_MIN_ALLOWANCE = 2500;
+
 /** Shopify plans whose allowance is read from the country table. */
-const COUNTRY_PRICED_PLAN_IDS: readonly CountryAllowancePlanId[] = [
+export const COUNTRY_PRICED_PLAN_IDS: readonly CountryAllowancePlanId[] = [
   'lite',
   'basic',
+  'pro',
+  'business',
 ];
 
 /** Whether a Shopify store's allowance on this plan depends on its country. */
@@ -210,6 +235,16 @@ export const ALLOWANCE_FLOORS: readonly AllowanceFloor[] = [
     planId: 'basic',
     activatedBefore: ALLOWANCE_CHANGE_EFFECTIVE_AT,
     min: GRANDFATHERED_BASIC_MIN_ALLOWANCE,
+  },
+  {
+    planId: 'pro',
+    activatedBefore: PRO_SCALE_ALLOWANCE_EFFECTIVE_AT,
+    min: GRANDFATHERED_PRO_MIN_ALLOWANCE,
+  },
+  {
+    planId: 'business',
+    activatedBefore: PRO_SCALE_ALLOWANCE_EFFECTIVE_AT,
+    min: GRANDFATHERED_SCALE_MIN_ALLOWANCE,
   },
 ];
 

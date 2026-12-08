@@ -14,15 +14,16 @@ import { templateHealthSql } from './admin-template-health.sql';
 import { storeDeletionFactsSql } from '../../infrastructure/database/repositories/admin-store-deletion.repository';
 import {
   ALLOWANCE_CHANGE_EFFECTIVE_AT,
+  ALLOWANCE_FLOORS,
   BILLING_PLAN_IDS,
-  GRANDFATHERED_BASIC_MIN_ALLOWANCE,
+  COUNTRY_PRICED_PLAN_IDS,
   GRANDFATHERED_STARTER_ALLOWANCE,
   isPaidBillingPlan,
 } from '../../shared/billing/billing-plan';
 import {
-  BASIC_ALLOWANCE_BY_GROUP,
   BASIC_ALLOWANCE_COUNTRIES,
-  LITE_ALLOWANCE_BY_GROUP,
+  PLAN_ALLOWANCE_BY_GROUP,
+  type CountryAllowancePlanId,
 } from '../../shared/billing/basic-allowance-countries';
 
 const PAYING_PLANS = BILLING_PLAN_IDS.filter((plan) => isPaidBillingPlan(plan));
@@ -1203,7 +1204,8 @@ export class AdminQueryRepository {
  * usage totals and filters.
  */
 function shopifyAllowanceSql(fixedPlanLimit: SQL): SQL {
-  const before = sql`(billing_activated_at IS NOT NULL AND billing_activated_at < ${ALLOWANCE_CHANGE_EFFECTIVE_AT}::timestamptz)`;
+  const activatedBefore = (cutoff: string) =>
+    sql`(billing_activated_at IS NOT NULL AND billing_activated_at < ${cutoff}::timestamptz)`;
   const country = sql`resolved_allowance_country`;
   const inList = (codes: readonly string[]) =>
     codes.length === 0
@@ -1212,17 +1214,29 @@ function shopifyAllowanceSql(fixedPlanLimit: SQL): SQL {
           codes.map((code) => sql`${code}`),
           sql`, `,
         )})`;
-  const basic = sql`(CASE
-    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${BASIC_ALLOWANCE_BY_GROUP.low}::int
-    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${BASIC_ALLOWANCE_BY_GROUP.expensive}::int
-    ELSE ${BASIC_ALLOWANCE_BY_GROUP.default}::int END)`;
-  const lite = sql`(CASE
-    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${LITE_ALLOWANCE_BY_GROUP.low}::int
-    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${LITE_ALLOWANCE_BY_GROUP.expensive}::int
-    ELSE ${LITE_ALLOWANCE_BY_GROUP.default}::int END)`;
+  const countryLimit = (planId: CountryAllowancePlanId) => {
+    const byGroup = PLAN_ALLOWANCE_BY_GROUP[planId];
+    return sql`(CASE
+    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${byGroup.low}::int
+    WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${byGroup.expensive}::int
+    ELSE ${byGroup.default}::int END)`;
+  };
+  const withFloors = (planId: CountryAllowancePlanId, limit: SQL) =>
+    ALLOWANCE_FLOORS.filter((floor) => floor.planId === planId).reduce(
+      (current, floor) =>
+        sql`(CASE WHEN ${activatedBefore(floor.activatedBefore)} THEN GREATEST(${current}, ${floor.min}::int) ELSE ${current} END)`,
+      limit,
+    );
+  // Plan ids are code constants, so they are inlined as enum literals.
+  const countryPlans = sql.join(
+    COUNTRY_PRICED_PLAN_IDS.map(
+      (planId) =>
+        sql`WHEN ${sql.raw(`'${planId}'`)} THEN ${withFloors(planId, countryLimit(planId))}`,
+    ),
+    sql` `,
+  );
   return sql`(CASE plan
-    WHEN 'starter' THEN (CASE WHEN ${before} THEN ${GRANDFATHERED_STARTER_ALLOWANCE.includedLimit}::int ELSE ${fixedPlanLimit} END)
-    WHEN 'lite' THEN ${lite}
-    WHEN 'basic' THEN (CASE WHEN ${before} THEN GREATEST(${basic}, ${GRANDFATHERED_BASIC_MIN_ALLOWANCE}::int) ELSE ${basic} END)
+    WHEN 'starter' THEN (CASE WHEN ${activatedBefore(ALLOWANCE_CHANGE_EFFECTIVE_AT)} THEN ${GRANDFATHERED_STARTER_ALLOWANCE.includedLimit}::int ELSE ${fixedPlanLimit} END)
+    ${countryPlans}
     ELSE ${fixedPlanLimit} END)`;
 }

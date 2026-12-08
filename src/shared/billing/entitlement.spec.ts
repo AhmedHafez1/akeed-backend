@@ -265,14 +265,113 @@ describe('provider-neutral entitlement policy', () => {
       ]);
     });
 
+    // Pro and Scale moved to country allowances at PRO_SCALE_ALLOWANCE_EFFECTIVE_AT.
+    const beforeProScaleChange = '2026-11-01T00:00:00Z';
+    const afterProScaleChange = '2027-01-10T00:00:00Z';
+    const afterChangeAt = new Date('2027-01-20T00:00:00Z');
+
     it.each([
-      ['pro', 1000, 30000],
-      ['business', 2500, 30000],
-    ])('leaves %s unchanged in every country', (plan, akeed, own) => {
-      for (const country of ['EG', 'MA', 'PK', null])
+      ['lite', 'EG', 150, 0],
+      ['lite', 'MA', 120, 0],
+      ['lite', 'KW', 60, 0],
+      ['basic', 'EG', 400, 2000],
+      ['basic', 'MA', 300, 2000],
+      ['basic', 'KW', 150, 2000],
+      ['pro', 'EG', 1500, 30000],
+      ['pro', 'MA', 800, 30000],
+      ['pro', 'KW', 400, 30000],
+      ['pro', null, 800, 30000],
+      ['business', 'EG', 3000, 30000],
+      ['business', 'MA', 2000, 30000],
+      ['business', 'KW', 1000, 30000],
+      ['business', null, 2000, 30000],
+    ])(
+      'gives a new %s subscription in %p %i messages and %i own-number',
+      (plan, country, akeed, own) => {
         expect(
-          limits({ billingPlanId: plan, allowanceCountryCode: country }),
+          limits(
+            {
+              billingPlanId: plan,
+              allowanceCountryCode: country,
+              billingActivatedAt: afterProScaleChange,
+            },
+            afterChangeAt,
+          ),
         ).toEqual([akeed, own]);
+      },
+    );
+
+    it.each([
+      ['pro', 'EG', 1500],
+      ['pro', 'MA', 1000],
+      ['pro', 'KW', 1000],
+      ['pro', null, 1000],
+      ['business', 'EG', 3000],
+      ['business', 'MA', 2500],
+      ['business', 'KW', 2500],
+      ['business', null, 2500],
+    ])(
+      'never lowers a %s subscription from before the change in %p (%i), across monthly resets',
+      (plan, country, akeed) => {
+        for (const when of [
+          '2026-11-20',
+          '2026-12-20',
+          '2027-01-20',
+          '2027-06-01',
+        ])
+          expect(
+            limits(
+              {
+                billingPlanId: plan,
+                allowanceCountryCode: country,
+                billingActivatedAt: beforeProScaleChange,
+              },
+              new Date(when),
+            ),
+          ).toEqual([akeed, 30000]);
+      },
+    );
+
+    it('gives the latest allowance once a store activates again after the change', () => {
+      // An upgrade, downgrade, resubscription or early renewal re-stamps the
+      // activation, so the old floor no longer applies.
+      for (const plan of ['pro', 'business'] as const)
+        expect(
+          limits(
+            {
+              billingPlanId: plan,
+              allowanceCountryCode: 'MA',
+              billingActivatedAt: afterProScaleChange,
+            },
+            afterChangeAt,
+          )[0],
+        ).toBe(plan === 'pro' ? 800 : 2000);
+    });
+
+    it('does not carry a Pro floor onto another plan with the same activation', () => {
+      expect(
+        limits({
+          billingPlanId: 'basic',
+          allowanceCountryCode: 'KW',
+          billingActivatedAt: '2026-12-10T00:00:00Z',
+        })[0],
+      ).toBe(150);
+    });
+
+    it('keeps the legacy Pro and Scale allowances for non-Shopify sources', () => {
+      for (const [plan, akeed] of [
+        ['pro', 1000],
+        ['business', 2500],
+      ] as const)
+        expect(
+          limits({
+            platformType: 'standalone',
+            billingStatus: 'not_required',
+            billingPlanId: plan,
+            allowanceCountryCode: 'KW',
+            billingActivatedAt: afterProScaleChange,
+          }),
+        ).toEqual([akeed, 30000]);
     });
 
     it('keeps the legacy allowances for non-Shopify sources', () => {

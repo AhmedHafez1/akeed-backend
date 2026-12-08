@@ -40,12 +40,12 @@ describe('onboarding.service.helpers', () => {
       expect(resolveIncludedVerificationsLimit('basic')).toBe(400);
     });
 
-    it('returns 1000 for pro', () => {
-      expect(resolveIncludedVerificationsLimit('pro')).toBe(1000);
+    it("returns Pro's highest country allowance", () => {
+      expect(resolveIncludedVerificationsLimit('pro')).toBe(1500);
     });
 
-    it('returns 2500 for business', () => {
-      expect(resolveIncludedVerificationsLimit('business')).toBe(2500);
+    it("returns Scale's highest country allowance", () => {
+      expect(resolveIncludedVerificationsLimit('business')).toBe(3000);
     });
   });
 
@@ -87,7 +87,7 @@ describe('onboarding.service.helpers', () => {
       expect(plan.id).toBe('pro');
       expect(plan.name).toBe('Akeed Pro');
       expect(plan.amount).toBe(22.99);
-      expect(plan.includedVerifications).toBe(1000);
+      expect(plan.includedVerifications).toBe(1500);
     });
 
     it('resolves business plan as public Scale plan without usage billing', () => {
@@ -98,7 +98,7 @@ describe('onboarding.service.helpers', () => {
       expect(plan.id).toBe('business');
       expect(plan.name).toBe('Akeed Scale');
       expect(plan.amount).toBe(49.99);
-      expect(plan.includedVerifications).toBe(2500);
+      expect(plan.includedVerifications).toBe(3000);
     });
 
     it('passes testMode through', () => {

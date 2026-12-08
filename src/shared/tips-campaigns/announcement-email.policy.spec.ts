@@ -86,7 +86,8 @@ describe('announcement personalization', () => {
         { platformType: 'shopify', billingPlanId: 'business' },
         200,
       ),
-    ).toContain('2,500');
+      // A new Scale store in a default-group country.
+    ).toContain('2,000');
     expect(
       announcementPlanLine(
         'es',
