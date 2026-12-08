@@ -1471,11 +1471,16 @@ export class VerificationsRepository {
     return row?.count ?? 0;
   }
 
-  /** A held order on this org's current source that the worker can reopen. */
+  /**
+   * A held order on this org's current source that the worker can reopen.
+   * With `explicitOnly`, only orders a merchant explicitly sent count: with
+   * auto-confirm off, the worker leaves automatic orders waiting.
+   */
   async hasRecoverableBlockedOrder(
     orgId: string,
     integrationId: string,
     cutoff: string,
+    options: { explicitOnly?: boolean } = {},
   ): Promise<boolean> {
     const [row] = await this.db
       .select({ id: verifications.id })
@@ -1494,6 +1499,9 @@ export class VerificationsRepository {
           eq(orders.integrationId, integrationId),
           gte(orders.createdAt, cutoff),
           retryableInitialFailureWhere(),
+          options.explicitOnly
+            ? sql`${verifications.metadata}->>'explicit_initial_send' = 'true'`
+            : undefined,
         ),
       )
       .limit(1);

@@ -372,6 +372,7 @@ export function registryFake(
 ) {
   return {
     findAllForInspection: jest.fn(() => Promise.resolve(templates)),
+    findAllForStatus: jest.fn(() => Promise.resolve(templates)),
     findRetiredKeys: jest.fn(() => Promise.resolve(retired)),
   };
 }

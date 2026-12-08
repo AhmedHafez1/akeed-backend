@@ -3,6 +3,7 @@ import { ShopifyBillingAdapter } from '../../infrastructure/spokes/shopify/servi
 import { DepositsModule } from '../deposits/deposits.module';
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
+import { MerchantAppOpensService } from './merchant-app-opens.service';
 import { ShopifyModule } from '../../infrastructure/spokes/shopify/shopify.module';
 import { OnboardingBillingCallbackController } from './onboarding-billing-callback.controller';
 import { OnboardingController } from './onboarding.controller';
@@ -48,6 +49,7 @@ import {
   ],
   providers: [
     OnboardingService,
+    MerchantAppOpensService,
     SendingAvailabilityService,
     PlanRequiredNoticesService,
     PlanRequiredNoticesScheduler,

@@ -32,6 +32,7 @@ import { WebhookEventsRetentionRepository } from './repositories/webhook-events-
 import { OrderIntakeRepository } from './repositories/order-intake.repository';
 import { BillingFreePlanClaimsRepository } from './repositories/billing-free-plan-claims.repository';
 import { AdminStoreLifecyclesRepository } from './repositories/admin-store-lifecycles.repository';
+import { MerchantAppOpensRepository } from './repositories/merchant-app-opens.repository';
 import { ProductEventsRepository } from './repositories/product-events.repository';
 import { AdminAccessAuditRepository } from './repositories/admin-access-audit.repository';
 import { StandaloneOrganizationProvisioningRepository } from './repositories/standalone-organization-provisioning.repository';
@@ -92,6 +93,7 @@ import { CustomerMessagesRepository } from './repositories/customer-messages.rep
     BillingFreePlanClaimsRepository,
     AdminStoreLifecyclesRepository,
     ProductEventsRepository,
+    MerchantAppOpensRepository,
     AdminAccessAuditRepository,
     StandaloneOrganizationProvisioningRepository,
     ManualOrderIngestionRepository,
@@ -148,6 +150,7 @@ import { CustomerMessagesRepository } from './repositories/customer-messages.rep
     BillingFreePlanClaimsRepository,
     AdminStoreLifecyclesRepository,
     ProductEventsRepository,
+    MerchantAppOpensRepository,
     AdminAccessAuditRepository,
     StandaloneOrganizationProvisioningRepository,
     ManualOrderIngestionRepository,

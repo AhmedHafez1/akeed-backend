@@ -841,6 +841,13 @@
       "when": 1797120000000,
       "tag": "0118_deposit_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797206400000,
+      "tag": "0119_merchant_app_opens",
+      "breakpoints": true
     }
   ]
 }

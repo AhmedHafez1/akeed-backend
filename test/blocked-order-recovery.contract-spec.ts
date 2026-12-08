@@ -47,6 +47,7 @@ async function orderAt(
     hoursOld?: number;
     lastSentAt?: string | null;
     isTest?: boolean;
+    explicit?: boolean;
   } = {},
 ) {
   const input = await verification(source);
@@ -62,6 +63,7 @@ async function orderAt(
       metadata: {
         reason: options.reason ?? 'INSUFFICIENT_CREDITS',
         kind: 'initial',
+        ...(options.explicit ? { explicit_initial_send: true } : {}),
       },
     })
     .where(eq(verifications.id, input.verificationId));
@@ -221,6 +223,22 @@ describe('PostgreSQL blocked-order recovery', () => {
         cutoff,
       ),
     ).resolves.toBe(true);
+  });
+
+  it('counts only explicitly sent held orders when asked', async () => {
+    const source = await merchant(5);
+    const cutoff = new Date(Date.now() - 24 * HOUR).toISOString();
+    const recoverable = () =>
+      verificationsRepo.hasRecoverableBlockedOrder(
+        source.orgId,
+        source.integrationId,
+        cutoff,
+        { explicitOnly: true },
+      );
+    await orderAt(source, 'blocked');
+    await expect(recoverable()).resolves.toBe(false);
+    await orderAt(source, 'blocked', { explicit: true });
+    await expect(recoverable()).resolves.toBe(true);
   });
 
   it('lists blocked and recent unsent capacity failures, oldest first', async () => {

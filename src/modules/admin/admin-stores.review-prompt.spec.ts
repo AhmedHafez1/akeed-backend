@@ -65,7 +65,6 @@ function setup() {
     {} as never,
     {} as never,
     undefined,
-    undefined,
     reviewPrompts as never,
   );
   return { service, reviewPrompts };

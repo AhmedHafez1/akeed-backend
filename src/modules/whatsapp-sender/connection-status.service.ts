@@ -50,7 +50,7 @@ export class ConnectionStatusService {
         ? []
         : await this.rows.listForConnection(orgId, connection.id);
     const [inspected, retired] = await Promise.all([
-      this.registry.findAllForInspection(),
+      this.registry.findAllForStatus(),
       this.registry.findRetiredKeys(),
     ]);
     const enabled = this.config
@@ -104,7 +104,7 @@ export class ConnectionStatusService {
     const status = await this.view(connection);
     const [rows, inspected] = await Promise.all([
       this.rows.listForConnection(orgId, connection.id),
-      this.registry.findAllForInspection(),
+      this.registry.findAllForStatus(),
     ]);
     const byId = new Map(inspected.map((t) => [t.id, t.template]));
     return {

@@ -428,14 +428,14 @@ Footer link groups:
 
 ### App Manifest (`shopify.app.toml`)
 
-| Field           | Value                                                        |
-| --------------- | ------------------------------------------------------------ |
-| `client_id`     | `f1f4012b31f1bb37c897ee284a501623`                           |
-| `name`          | Akeed                                                        |
-| `embedded`      | `true`                                                       |
-| API version     | `2026-01`                                                    |
-| Application URL | `http://localhost:3001` (dev)                                |
-| Auth redirect   | `https://get-akeed-dev.vercel.app/api/auth/shopify/callback` |
+| Field           | Value                                   |
+| --------------- | --------------------------------------- |
+| `client_id`     | `f1f4012b31f1bb37c897ee284a501623`      |
+| `name`          | Akeed                                   |
+| `embedded`      | `true`                                  |
+| API version     | `2026-01`                               |
+| Application URL | `https://localhost:3458` (local config) |
+| Auth redirect   | See `shopify.app.local.toml`            |
 
 ### Access Scopes
 

@@ -70,6 +70,10 @@ export interface AdminStoreQueryRow {
   last_sender_reason?: string | null;
   usage_limit: number | string | null;
   last_activity_at: string | null;
+  /** When the merchant last opened Akeed; null if never since tracking began. */
+  last_opened_at?: string | null;
+  /** UTC days in the last 30 (today included) the merchant opened Akeed. */
+  opened_days_30?: number | string;
   failed_24h: number | string | null;
   total_24h: number | string | null;
   failed_webhooks_1h: number | string | null;
@@ -123,8 +127,7 @@ export interface AdminStoreViewRow extends AdminStoreQueryRow {
   critical_signals: string[];
   attention_signals: string[];
   health_status: string;
-  /** How staff reach the merchant: the owner's email and WhatsApp number. */
-  owner_email: string | null;
+  /** How staff reach the merchant: their WhatsApp number. */
   merchant_whatsapp_phone: string | null;
   /**
    * When a paying Shopify store is next charged; null for stores that are not
@@ -296,6 +299,7 @@ export type AdminStoreSortKey =
   | 'installed_at'
   | 'store_name'
   | 'last_activity'
+  | 'last_opened'
   | 'usage_percent'
   | 'activation_date'
   | 'next_charge'
@@ -355,6 +359,10 @@ const SORT_EXPRESSIONS: Record<
   },
   last_activity: {
     expression: sql`COALESCE(last_activity_at, '-infinity'::timestamptz)`,
+    cast: (value) => sql`${value}::timestamptz`,
+  },
+  last_opened: {
+    expression: sql`COALESCE(last_opened_at, '-infinity'::timestamptz)`,
     cast: (value) => sql`${value}::timestamptz`,
   },
   usage_percent: {
@@ -439,14 +447,6 @@ export class AdminQueryRepository {
         SELECT
           filtered.*,
           (
-            SELECT owner_user.email
-            FROM memberships membership
-            INNER JOIN auth.users owner_user ON owner_user.id = membership.user_id
-            WHERE membership.org_id = filtered.org_id AND membership.role = 'owner'
-            ORDER BY membership.created_at ASC
-            LIMIT 1
-          ) AS owner_email,
-          (
             SELECT contact.merchant_whatsapp_phone
             FROM integrations contact
             WHERE contact.id = filtered.integration_id
@@ -492,14 +492,6 @@ export class AdminQueryRepository {
     const result = await this.db.execute<AdminStoreDetailQueryRow>(sql`
       WITH ${this.storePipeline(
         sql`,
-        (
-          SELECT owner_user.email
-          FROM memberships membership
-          INNER JOIN auth.users owner_user ON owner_user.id = membership.user_id
-          WHERE membership.org_id = i.org_id AND membership.role = 'owner'
-          ORDER BY membership.created_at ASC
-          LIMIT 1
-        ) AS owner_email,
         i.merchant_whatsapp_phone,
         i.default_language::text AS default_language,
         i.follow_up_enabled,
@@ -1054,6 +1046,8 @@ export class AdminQueryRepository {
           webhook_metrics.last_activity_at,
           u.updated_at
         ) AS last_activity_at,
+        app_opens.last_opened_at,
+        COALESCE(app_opens.opened_days_30, 0) AS opened_days_30,
         COALESCE(verification_metrics.failed_24h, 0) AS failed_24h,
         COALESCE(verification_metrics.total_24h, 0) AS total_24h,
         COALESCE(webhook_metrics.failed_webhooks_1h, 0) AS failed_webhooks_1h,
@@ -1151,6 +1145,16 @@ export class AdminQueryRepository {
         FROM webhook_events w
         WHERE w.integration_id = i.id
       ) webhook_metrics ON true
+      -- Days the merchant opened Akeed: at most one row per store per day.
+      LEFT JOIN LATERAL (
+        SELECT
+          MAX(opened.last_opened_at) AS last_opened_at,
+          COUNT(*) FILTER (
+            WHERE opened.day >= (NOW() AT TIME ZONE 'UTC')::date - 29
+          )::int AS opened_days_30
+        FROM merchant_app_open_days opened
+        WHERE opened.integration_id = i.id
+      ) app_opens ON true
       LEFT JOIN LATERAL (${customerCountriesSql(sql`i.id`)}) customer_countries ON true
       -- Unique orders received, from the hourly counts: the last 24 hours and
       -- the 7 days before them. An index range scan of at most 192 rows.

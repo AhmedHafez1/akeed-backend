@@ -61,6 +61,7 @@ describe('onboarding state latency', () => {
     };
     const source = { describe: read(null) };
     const sending = { read: read(availability) };
+    const appOpens = { record: jest.fn() };
     const log = jest
       .spyOn(Logger.prototype, 'log')
       .mockImplementation(() => undefined);
@@ -84,6 +85,10 @@ describe('onboarding state latency', () => {
       undefined,
       undefined,
       sending as never,
+      undefined,
+      undefined,
+      undefined,
+      appOpens as never,
     );
     const pending = service.getState({
       userId: 'user-a',
@@ -93,6 +98,7 @@ describe('onboarding state latency', () => {
       role: 'viewer',
     });
     for (let index = 0; index < 20; index++) await Promise.resolve();
+    expect(appOpens.record).toHaveBeenCalledWith('org-a', 'integration-a');
     expect(lifecycle.findCurrent).toHaveBeenCalledTimes(1);
     expect(entitlement.readEntitlement).toHaveBeenCalledTimes(1);
     expect(source.describe).toHaveBeenCalledTimes(1);
@@ -101,13 +107,13 @@ describe('onboarding state latency', () => {
       'integration-a',
     );
     expect(sending.read).toHaveBeenCalledTimes(1);
-    expect(onboarding.changeRequestReadiness).toHaveBeenCalledTimes(1);
+    // Readiness reads every template fresh; the polled state leaves it out.
+    expect(onboarding.changeRequestReadiness).not.toHaveBeenCalled();
     gate.resolve();
     const result = await pending;
     expect(result).toMatchObject({
       messageCurrency: 'EGP',
       sendingAvailability: availability,
-      changeRequestReadiness: readiness,
       permissions: {
         canUpdateConfiguration: false,
         canCompleteOnboarding: false,
@@ -116,7 +122,21 @@ describe('onboarding state latency', () => {
     });
     const logs = JSON.stringify(log.mock.calls);
     expect(logs).toContain('onboarding-state-read');
-    expect(logs).toContain('changeRequestReadinessMs');
+    expect(logs).not.toContain('changeRequestReadinessMs');
+    expect(result).not.toHaveProperty('changeRequestReadiness');
+    await expect(
+      service.getChangeRequestReadiness({
+        userId: 'user-a',
+        orgId: 'org-a',
+        source: 'shopify',
+        shop: 'synthetic.myshopify.com',
+        role: 'viewer',
+      }),
+    ).resolves.toEqual(readiness);
+    expect(onboarding.resolveCurrentIntegration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ orgId: 'org-a' }),
+      { allowDisconnected: true },
+    );
     expect(logs).not.toMatch(/org-a|user-a|synthetic.myshopify.com/);
   });
 
