@@ -120,9 +120,27 @@ Plan definitions are in `akeed-backend/src/modules/onboarding/onboarding.service
 | Plan    | Plan ID    | Monthly price | Included confirmations | Billing type             |
 | ------- | ---------- | ------------: | ---------------------: | ------------------------ |
 | Starter | `starter`  |          `$0` |          `40` one-time | No Shopify charge        |
-| Basic   | `basic`    |       `$9.99` |          `300` or `400` monthly by country | Shopify recurring charge |
-| Pro     | `pro`      |      `$22.99` |         `1000` monthly | Shopify recurring charge |
-| Scale   | `business` |      `$49.99` |         `2500` monthly | Shopify recurring charge |
+| Lite    | `lite`     |       `$3.99` |  `60` to `150` monthly by country | Shopify recurring charge |
+| Basic   | `basic`    |       `$9.99` | `150` to `400` monthly by country | Shopify recurring charge |
+| Pro     | `pro`      |      `$22.99` | `400` to `1500` monthly by country | Shopify recurring charge |
+| Scale   | `business` |      `$49.99` | `1000` to `3000` monthly by country | Shopify recurring charge |
+
+### Allowances by country
+
+On Shopify, the paid plans' Akeed-number allowance depends on the store's country group, because Meta prices each utility message by the recipient's country. The table and the country lists live in `src/shared/billing/basic-allowance-countries.ts`; `resolvePeriodicPlanAllowances` in `src/shared/billing/billing-plan.ts` is the only resolver.
+
+| Plan | Low-cost (EG, TR, IN, CO, MX, DZ, BR, IQ) | Default (every other country) | Expensive (KW) |
+| --- | ---: | ---: | ---: |
+| Lite | 150 | 120 | 60 |
+| Basic | 400 | 300 | 150 |
+| Pro | 1,500 | 800 | 400 |
+| Scale | 3,000 | 2,000 | 1,000 |
+
+The country is `integrations.allowance_country_code`, stamped once at the first plan activation from the merchant's WhatsApp number, else the shop country. Starter, the price and the own-number pool are the same everywhere. Sources that are not Shopify keep fixed allowances (Basic 300, Pro 1,000, Scale 2,500).
+
+**Kept allowances.** A subscription activated before a change keeps a minimum for as long as it lasts: Basic 300 if activated before `ALLOWANCE_CHANGE_EFFECTIVE_AT`, Pro 1,000 and Scale 2,500 if activated before `PRO_SCALE_ALLOWANCE_EFFECTIVE_AT` (`ALLOWANCE_FLOORS` in `billing-plan.ts`). The minimum only raises the country figure, so a low-cost country still gets its higher allowance. It is read from `billing_activated_at`, which 30-day renewals do not move, so it survives every renewal. A new subscription re-stamps that date and gets the current figures: an upgrade, a downgrade, a resubscription after cancelling, and an early "Renew now" on the legacy Billing API. Moving a legacy subscriber to Shopify App Pricing on the same plan keeps the date.
+
+Limits are computed on every send and written to `integration_monthly_usage.included_limit`; counters and period dates never change with the allowance. A change to the table therefore applies on the next send, with no migration. `scripts/preview-pro-scale-allowances.sql` is a read-only list of Pro and Scale stores with their current and new allowance.
 
 Currency is configurable via `SHOPIFY_BILLING_CURRENCY` (default `USD`).
 Test mode is enabled in non-production environments via `SHOPIFY_BILLING_TEST_MODE`.
@@ -274,11 +292,12 @@ A send from the merchant's own WhatsApp number costs less than one from the Akee
 | Plan | Akeed messages | Own-number messages |
 | --- | ---: | ---: |
 | Starter (one-time) | 40 | 100 |
-| Basic | 300 or 400 by country | 2,000 |
-| Pro | 1,000 | 5,000 |
-| Scale | 2,500 | 20,000 |
+| Lite | 60 to 150 by country | none |
+| Basic | 150 to 400 by country | 2,000 |
+| Pro | 400 to 1,500 by country | unlimited (fair-use cap 30,000) |
+| Scale | 1,000 to 3,000 by country | unlimited (fair-use cap 30,000) |
 
-The plan id resolves both figures (`billing-plan.ts`); the own-number pool is not a multiple of the Akeed pool. Both pools share the plan's 30-day period, and Starter's stay one-time. Every own-number pool is finite, and Meta bills the merchant separately for those messages.
+The plan id resolves the own-number pool and the plan with the store's country resolves the Akeed pool (`billing-plan.ts`, see [Allowances by country](#allowances-by-country)); the own-number pool is not a multiple of the Akeed pool. Both pools share the plan's 30-day period, and Starter's stay one-time. Every own-number pool is finite: Pro and Scale show theirs as unlimited, and past the hidden 30,000 cap sends draw from the Akeed pool. Meta bills the merchant separately for those messages.
 
 **Prepaid spare credit.** A stored credit pays for two own-number sends. `credit_accounts.spare_credit` (0 or 1) holds the half already paid for. With no spare, an own-number send posts one stored credit as an `own_number_pack` ledger entry (−1) and leaves a spare; with a spare, it uses it and writes no ledger row. So the charge lands on the first of each two, and the balance always covers a send before it goes out. A failed or refused own-number send returns its credit as a spare, and a second return turns the two spares back into a stored credit through `own_number_pack_reversal` (+1). The dispatch's `billing_refunded_at` makes each return happen once. Own-number charges are taken at claim time and need no reservation, so acceptance moves nothing. Merchants see a pack as −2 credits and a pack reversal as +2, and the spare as one credit in their balance: displayed credits are `(posted_balance − held_credits) × 2 + spare_credit`.
 

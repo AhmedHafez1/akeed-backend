@@ -615,9 +615,12 @@ Plan limits are defined in `akeed-backend/src/modules/onboarding/onboarding.serv
 | Plan               | Monthly price | Included WhatsApp confirmations | Public positioning                     |
 | ------------------ | ------------: | ------------------------------: | -------------------------------------- |
 | Starter            |           `0` |                   `40` one-time | Try Akeed before paying                |
-| Basic              |        `9.99` |                   `300` or `400` monthly by country | Start confirming COD orders            |
-| Pro                |       `22.99` |                  `1000` monthly | For stores confirming COD orders daily |
-| Scale (`business`) |       `49.99` |                  `2500` monthly | Higher-volume COD stores               |
+| Lite               |        `3.99` |                    `60` to `150` monthly by country | Confirmation only                      |
+| Basic              |        `9.99` |                   `150` to `400` monthly by country | Start confirming COD orders            |
+| Pro                |       `22.99` |                  `400` to `1500` monthly by country | For stores confirming COD orders daily |
+| Scale (`business`) |       `49.99` |                 `1000` to `3000` monthly by country | Higher-volume COD stores               |
+
+The figure for each country group, and the minimums kept by subscriptions from before a change, are in [Onboarding and Billing](ONBOARDING_AND_BILLING.md#allowances-by-country).
 
 Usage principles:
 

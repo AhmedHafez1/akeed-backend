@@ -616,9 +616,12 @@ Controls plan-based send limits.
 | Plan     | Included verifications | Monthly price |
 | -------- | ---------------------- | ------------- |
 | Starter  | 40                     | Free          |
-| Basic    | 300 or 400 by country  | $9.99         |
-| Pro      | 1,000                  | $22.99        |
-| Business | 2,500                  | $49.99        |
+| Lite     | 60 to 150 by country   | $3.99         |
+| Basic    | 150 to 400 by country  | $9.99         |
+| Pro      | 400 to 1,500 by country | $22.99       |
+| Business | 1,000 to 3,000 by country | $49.99     |
+
+Shopify figures depend on the store's country group; see [Allowances by country](ONBOARDING_AND_BILLING.md#allowances-by-country).
 
 **Billing cycle:**
 
