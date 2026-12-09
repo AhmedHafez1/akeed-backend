@@ -5,6 +5,7 @@ import type { OnboardingStateService } from './onboarding-state.service';
 import type { ShopifyOverageAuthorizationsRepository } from '../../infrastructure/database/repositories/shopify-overage-authorizations.repository';
 import type { BillingEntitlementService } from '../verification-core/billing-entitlement.service';
 import type { CapacityRecoveryProducer } from '../capacity-recovery/capacity-recovery.producer';
+import type { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
 import {
   SHOPIFY_OVERAGE_CONFIG,
   parseShopifyOverageConfig,
@@ -60,6 +61,8 @@ function setup(
     readEntitlement: jest.fn().mockResolvedValue({
       periodStart: '2026-12-01',
       periodEnd: '2026-12-31',
+      consumedCount: 1000,
+      includedLimit: 1000,
     }),
   };
   const recovery = { request: jest.fn().mockResolvedValue(undefined) };
@@ -74,6 +77,9 @@ function setup(
     authorizations as unknown as ShopifyOverageAuthorizationsRepository,
     entitlements as unknown as BillingEntitlementService,
     config,
+    {
+      countBlocked: jest.fn().mockResolvedValue(4),
+    } as unknown as VerificationsRepository,
     recovery as unknown as CapacityRecoveryProducer,
   );
   return { service, authorizations, recovery };
@@ -104,11 +110,15 @@ describe('ExtraMessagesService', () => {
       needsConsent: false,
       metered: true,
       inTrial: false,
+      trialEndsAt: null,
+      heldOrders: 4,
       period: {
         start: '2026-12-01',
         end: '2026-12-31',
         count: 3,
         micros: 75_000,
+        allowanceUsed: 1000,
+        allowanceLimit: 1000,
       },
       promptDismissedAt: null,
     });

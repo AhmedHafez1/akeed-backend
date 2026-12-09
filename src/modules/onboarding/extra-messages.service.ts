@@ -12,6 +12,7 @@ import { OnboardingStateService } from './onboarding-state.service';
 import { BillingEntitlementService } from '../verification-core/billing-entitlement.service';
 import { CapacityRecoveryProducer } from '../capacity-recovery/capacity-recovery.producer';
 import { ShopifyOverageAuthorizationsRepository } from '../../infrastructure/database/repositories/shopify-overage-authorizations.repository';
+import { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
 import type { integrations } from '../../infrastructure/database/schema';
 import {
   OVERAGE_CAP_MIN_MICROS,
@@ -51,11 +52,18 @@ export interface ExtraMessagesView {
   metered: boolean;
   /** Shopify bills nothing extra during a free trial. */
   inTrial: boolean;
+  trialEndsAt: string | null;
+  /** Orders held for want of capacity, which send once extra messages can. */
+  heldOrders: number;
   period: {
     start: string;
     end: string | null;
+    /** Extra messages counted this period, and their amount. */
     count: number;
     micros: number;
+    /** The plan's own messages used this period, of its allowance. */
+    allowanceUsed: number;
+    allowanceLimit: number;
   } | null;
   promptDismissedAt: string | null;
 }
@@ -81,6 +89,7 @@ export class ExtraMessagesService {
     private readonly authorizations: ShopifyOverageAuthorizationsRepository,
     private readonly entitlements: BillingEntitlementService,
     private readonly config: ConfigService,
+    private readonly verifications: VerificationsRepository,
     @Optional()
     private readonly capacityRecovery?: CapacityRecoveryProducer,
   ) {}
@@ -192,19 +201,23 @@ export class ExtraMessagesService {
         needsConsent: false,
         metered: false,
         inTrial: false,
+        trialEndsAt: null,
+        heldOrders: 0,
         period: null,
         promptDismissedAt: null,
       };
     const scope = { integrationId: store.id, orgId: store.orgId };
-    const [authorization, entitlement] = await Promise.all([
+    const [authorization, entitlement, heldOrders] = await Promise.all([
       this.authorizations.find(scope),
       this.entitlements.readEntitlement(store),
+      this.verifications.countBlocked(store.orgId),
     ]);
     const usage = await this.authorizations.periodUsage(
       scope,
       entitlement.periodStart,
     );
     const enabled = authorization?.status === 'on';
+    const trialEndsAt = store.shopifyHostedTrialEndsAt ?? null;
     const consented = authorization?.consentedRateMicros ?? null;
     return {
       offered: true,
@@ -226,14 +239,16 @@ export class ExtraMessagesService {
       consentedRateMicros: consented,
       needsConsent: enabled && (consented === null || rateMicros > consented),
       metered: store.shopifyHostedUsageMetered,
-      inTrial:
-        !!store.shopifyHostedTrialEndsAt &&
-        new Date(store.shopifyHostedTrialEndsAt).getTime() > Date.now(),
+      inTrial: !!trialEndsAt && new Date(trialEndsAt).getTime() > Date.now(),
+      trialEndsAt,
+      heldOrders,
       period: {
         start: entitlement.periodStart,
         end: entitlement.periodEnd,
         count: usage.consumed,
         micros: usage.micros,
+        allowanceUsed: entitlement.consumedCount,
+        allowanceLimit: entitlement.includedLimit,
       },
       promptDismissedAt: authorization?.promptDismissedAt ?? null,
     };
