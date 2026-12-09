@@ -217,9 +217,12 @@ export class ShopifyHostedBillingService {
         integration.billingStatus,
         integration.paidThroughAt,
       );
+      // A subscription chosen during paid-through days is charged from now,
+      // so it starts a new period with a full allowance, like a new month.
       const newPaidPeriod =
         handle !== 'starter' &&
         (integration.billingPlanId !== handle ||
+          integration.billingStatus === 'paid_through' ||
           (!hasAccess && integration.billingStatus !== 'frozen'));
       // Shopify's free selection is distinct from Akeed's one-time grant.
       // A store without that grant picks Starter through the normal local flow.
