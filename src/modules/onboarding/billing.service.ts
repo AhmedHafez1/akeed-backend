@@ -51,7 +51,10 @@ import {
   isOwnNumberUnlimited,
   resolvePeriodicPlanAllowances,
 } from '../../shared/billing/billing-plan';
-import { resolveAllowanceCountry } from '../../shared/billing/basic-allowance-countries';
+import {
+  resolveAllowanceCountry,
+  resolveOverageRateMicros,
+} from '../../shared/billing/basic-allowance-countries';
 import {
   getBillingPeriodStart,
   getBillingPeriodEnd,
@@ -156,6 +159,13 @@ export class BillingService {
           : null,
       plans: plans.map<OnboardingBillingPlanDto>((plan) => {
         const allowance = this.storeAllowance(integration, plan);
+        const extraMessageRate =
+          integration.platformType === 'shopify'
+            ? resolveOverageRateMicros(
+                plan.id,
+                resolveAllowanceCountry(integration),
+              )
+            : null;
         return {
           id: plan.id,
           name: plan.name,
@@ -168,6 +178,9 @@ export class BillingService {
             : {}),
           features: planFeatures(plan.id),
           ownNumberUnlimited: isOwnNumberUnlimited(plan.id),
+          ...(extraMessageRate === null
+            ? {}
+            : { extraMessageRateMicros: extraMessageRate }),
         };
       }),
       isFreePlanClaimed,
