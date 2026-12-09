@@ -29,12 +29,13 @@ const h = creditUsageHarness({
 beforeAll(async () => {
   await h.setup();
   await h.scaffold(tables.usageAlerts);
-  const statements = readFileSync(
-    resolve(__dirname, '../drizzle/0120_shopify_overage.sql'),
-    'utf8',
-  )
-    .replaceAll('"public"', `"${h.namespace}"`)
-    .split('--> statement-breakpoint')
+  const statements = [
+    '0120_shopify_overage.sql',
+    '0122_shopify_overage_reconciliation.sql',
+  ]
+    .map((name) => readFileSync(resolve(__dirname, '../drizzle', name), 'utf8'))
+    .map((sql) => sql.replaceAll('"public"', `"${h.namespace}"`))
+    .flatMap((sql) => sql.split('--> statement-breakpoint'))
     .filter((part) => part.replace(/--.*$/gm, '').trim());
   await h.client.begin(async (tx) => {
     for (const statement of statements) await tx.unsafe(statement);
@@ -812,6 +813,20 @@ describe('extra-message reporting to Shopify', () => {
       .spyOn(reports, 'reconciliationTargets')
       .mockResolvedValueOnce([target!]);
     expect(await off.service.reconcile()).toMatchObject({ mismatched: 1 });
+    const [kept] = await h.db
+      .select()
+      .from(tables.shopifyOverageAuthorizations)
+      .where(
+        eq(
+          tables.shopifyOverageAuthorizations.integrationId,
+          fixture.integrationId,
+        ),
+      );
+    expect(kept).toMatchObject({
+      reconcileExpectedQuantity: 1,
+      reconcileShopifyQuantity: 2,
+    });
+    expect(kept.reconciledAt).not.toBeNull();
   });
 });
 

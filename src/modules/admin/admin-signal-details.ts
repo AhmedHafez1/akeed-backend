@@ -29,6 +29,14 @@ export interface AdminSignalDetails {
   usage_attention?: AdminUsageDetail;
   failed_verification_rate?: { failed: number; total: number };
   webhook_failures?: { count: number };
+  extra_messages_billing?: {
+    failed_reports: number;
+    overdue_reports: number;
+    /** The last daily comparison; null until one ran. */
+    akeed_count: number | null;
+    shopify_count: number | null;
+    checked_at: string | null;
+  };
   credits_exhausted?: AdminCreditDetail;
   credits_low?: AdminCreditDetail;
   onboarding_incomplete?: { since: string | null };
@@ -96,6 +104,17 @@ export function buildSignalDetails(
     };
   if (active.has('webhook_failures'))
     details.webhook_failures = { count: Number(row.failed_webhooks_1h ?? 0) };
+  if (active.has('extra_messages_billing')) {
+    const count = (value: number | string | null | undefined) =>
+      value === null || value === undefined ? null : Number(value);
+    details.extra_messages_billing = {
+      failed_reports: Number(row.overage_failed_reports ?? 0),
+      overdue_reports: Number(row.overage_overdue_reports ?? 0),
+      akeed_count: count(row.overage_reconcile_expected),
+      shopify_count: count(row.overage_reconcile_shopify),
+      checked_at: row.overage_reconciled_at ?? null,
+    };
+  }
   if (active.has('credits_exhausted')) details.credits_exhausted = credits();
   if (active.has('credits_low')) details.credits_low = credits();
   if (active.has('onboarding_incomplete'))

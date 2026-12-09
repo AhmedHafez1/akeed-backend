@@ -2660,6 +2660,17 @@ export const shopifyOverageAuthorizations = pgTable(
       withTimezone: true,
       mode: 'string',
     }),
+    /** The last daily comparison with Shopify's meter usage for the cycle. */
+    reconciledAt: timestamp('reconciled_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+    reconcileExpectedQuantity: numeric('reconcile_expected_quantity', {
+      mode: 'number',
+    }),
+    reconcileShopifyQuantity: numeric('reconcile_shopify_quantity', {
+      mode: 'number',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .defaultNow()
       .notNull(),

@@ -104,6 +104,15 @@ export interface AdminStoreQueryRow {
   previous_install_at: string | null;
   previous_uninstalled_at: string | null;
   previous_plan_id: string | null;
+  /**
+   * Shopify extra messages: reports Shopify refused, reports long overdue,
+   * and the last daily count compared with Shopify's meter usage.
+   */
+  overage_failed_reports?: number | string;
+  overage_overdue_reports?: number | string;
+  overage_reconcile_expected?: number | string | null;
+  overage_reconcile_shopify?: number | string | null;
+  overage_reconciled_at?: string | null;
   /** Facts that decide whether staff may delete the store. */
   org_store_count: number | string;
   has_credit_history: boolean;
@@ -896,6 +905,8 @@ export class AdminQueryRepository {
       uninstallPlanPaid: sql`uninstall_plan_paid`,
       uninstallWasActive: sql`uninstall_was_active`,
       hasPreviousInstall: sql`(previous_install_at IS NOT NULL)`,
+      overageReportsStuck: sql`(COALESCE(overage_failed_reports, 0) + COALESCE(overage_overdue_reports, 0) > 0)`,
+      overageCountDiffers: sql`COALESCE(overage_reconcile_shopify <> overage_reconcile_expected, false)`,
     });
     const paidPlans =
       derivation.paidPlanIds.length > 0
@@ -1098,6 +1109,11 @@ export class AdminQueryRepository {
         ) AS previous_plan_id,
         ${templateHealth.unavailable} AS template_unavailable,
         ${templateHealth.degraded} AS template_degraded,
+        COALESCE(overage_reports.failed_reports, 0) AS overage_failed_reports,
+        COALESCE(overage_reports.overdue_reports, 0) AS overage_overdue_reports,
+        overage_auth.reconcile_expected_quantity AS overage_reconcile_expected,
+        overage_auth.reconcile_shopify_quantity AS overage_reconcile_shopify,
+        overage_auth.reconciled_at AS overage_reconciled_at,
         ${storeDeletionFactsSql(sql`i`)}${extraColumns}
       FROM integrations i
       INNER JOIN organizations o ON o.id = i.org_id
@@ -1198,6 +1214,21 @@ export class AdminQueryRepository {
         ORDER BY earlier.installed_at DESC
         LIMIT 1
       ) previous_install ON true
+      LEFT JOIN shopify_overage_authorizations overage_auth
+        ON overage_auth.integration_id = i.id
+      -- Extra-message reports Shopify refused, or still unsent two hours
+      -- after they were due: the reporting worker needs staff.
+      LEFT JOIN LATERAL (
+        SELECT
+          COUNT(*) FILTER (WHERE c.report_status = 'failed')::int AS failed_reports,
+          COUNT(*) FILTER (
+            WHERE c.report_status IN ('pending', 'reversal_pending')
+              AND c.report_due_at < NOW() - INTERVAL '2 hours'
+          )::int AS overdue_reports
+        FROM shopify_overage_charges c
+        WHERE c.integration_id = i.id
+          AND c.report_status IN ('pending', 'failed', 'reversal_pending')
+      ) overage_reports ON true
       ${where}
     `;
   }

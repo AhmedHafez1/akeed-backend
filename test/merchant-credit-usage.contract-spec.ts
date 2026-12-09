@@ -9,6 +9,8 @@ import {
   adminStoreLifecycles,
   merchantAppOpenDays,
   integrations,
+  shopifyOverageAuthorizations,
+  shopifyOverageCharges,
   integrationOrderIntake,
   verifications,
   verificationMessageDispatches,
@@ -32,6 +34,8 @@ describe('merchant per-send usage on disposable PostgreSQL', () => {
     await h.scaffold(adminStoreLifecycles);
     await h.scaffold(integrationOrderIntake);
     await h.scaffold(merchantAppOpenDays);
+    await h.scaffold(shopifyOverageAuthorizations);
+    await h.scaffold(shopifyOverageCharges);
   });
   afterAll(h.teardown);
 

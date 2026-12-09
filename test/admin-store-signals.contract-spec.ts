@@ -36,6 +36,8 @@ beforeAll(async () => {
   await h.scaffold(tables.adminStoreLifecycles);
   await h.scaffold(tables.shopifyOfflineCredentials);
   await h.scaffold(tables.verificationShippingNotifications);
+  await h.scaffold(tables.shopifyOverageAuthorizations);
+  await h.scaffold(tables.shopifyOverageCharges);
   await h.client.unsafe(
     readFileSync(
       resolve(__dirname, '../drizzle/0119_merchant_app_opens.sql'),
@@ -589,6 +591,94 @@ describe('lost paying stores', () => {
     const { critical } = await signalsOf(back.integrationId);
 
     expect(critical).not.toContain('reinstalled_without_plan');
+  });
+});
+
+describe('extra-message billing', () => {
+  async function overageCharge(
+    fixture: { orgId: string; integrationId: string },
+    values: Partial<typeof tables.shopifyOverageCharges.$inferInsert>,
+  ) {
+    const id = randomUUID();
+    await h.db.insert(tables.shopifyOverageCharges).values({
+      id,
+      orgId: fixture.orgId,
+      integrationId: fixture.integrationId,
+      dispatchId: randomUUID(),
+      periodStart: '2026-12-01',
+      planId: 'pro',
+      rateMicros: 25_000,
+      amountMicros: 25_000,
+      status: 'settled',
+      reportKey: `akeed-ovg-${id}`,
+      reversalKey: `akeed-ovr-${id}`,
+      ...values,
+    });
+  }
+
+  async function reconciled(
+    fixture: { orgId: string; integrationId: string },
+    akeed: number,
+    shopify: number,
+  ) {
+    await h.db.insert(tables.shopifyOverageAuthorizations).values({
+      integrationId: fixture.integrationId,
+      orgId: fixture.orgId,
+      status: 'on',
+      capMicros: 10_000_000,
+      consentedRateMicros: 25_000,
+      consentedAt: ago(5 * 24 * HOUR).toISOString(),
+      reconciledAt: ago(HOUR).toISOString(),
+      reconcileExpectedQuantity: akeed,
+      reconcileShopifyQuantity: shopify,
+    });
+  }
+
+  it('is critical when a report failed or is long overdue', async () => {
+    const failed = await store();
+    await overageCharge(failed, { reportStatus: 'failed' });
+    const late = await store();
+    await overageCharge(late, {
+      reportStatus: 'pending',
+      reportDueAt: ago(3 * HOUR).toISOString(),
+    });
+
+    const failedSignals = await signalsOf(failed.integrationId);
+    const lateSignals = await signalsOf(late.integrationId);
+
+    expect(failedSignals.critical).toContain('extra_messages_billing');
+    expect(failedSignals.row).toMatchObject({ overage_failed_reports: 1 });
+    expect(lateSignals.critical).toContain('extra_messages_billing');
+    expect(lateSignals.row).toMatchObject({ overage_overdue_reports: 1 });
+  });
+
+  it("asks for attention when Shopify's count differed at the last check", async () => {
+    const differs = await store();
+    await reconciled(differs, 3, 2);
+
+    const { critical, attention, row } = await signalsOf(differs.integrationId);
+
+    expect(critical).not.toContain('extra_messages_billing');
+    expect(attention).toContain('extra_messages_billing');
+    expect(Number(row.overage_reconcile_expected)).toBe(3);
+    expect(Number(row.overage_reconcile_shopify)).toBe(2);
+  });
+
+  it('stays quiet for reports on time and matching counts', async () => {
+    const healthy = await store();
+    await reconciled(healthy, 2, 2);
+    await overageCharge(healthy, {
+      reportStatus: 'reported',
+      reportedAt: ago(2 * HOUR).toISOString(),
+    });
+    await overageCharge(healthy, {
+      reportStatus: 'pending',
+      reportDueAt: ago(10 * 60_000).toISOString(),
+    });
+
+    const { critical, attention } = await signalsOf(healthy.integrationId);
+
+    expect([...critical, ...attention]).not.toContain('extra_messages_billing');
   });
 });
 
