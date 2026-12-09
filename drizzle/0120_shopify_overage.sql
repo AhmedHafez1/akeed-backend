@@ -13,6 +13,24 @@ DO $$ BEGIN
     CHECK (overage_consumed >= 0 AND overage_micros >= 0);
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;--> statement-breakpoint
 
+-- Set from the Partner API: the active hosted subscription lists the
+-- `extra-message` usage meter, so Shopify will bill extra messages.
+ALTER TABLE "public"."integrations"
+  ADD COLUMN IF NOT EXISTS shopify_hosted_usage_metered boolean NOT NULL DEFAULT false;--> statement-breakpoint
+
+-- A dispatch charged as an extra message records the `overage` pool, one
+-- message at a time.
+ALTER TABLE "public"."verification_message_dispatches" DROP CONSTRAINT IF EXISTS "dispatch_billing_pool_check";--> statement-breakpoint
+ALTER TABLE "public"."verification_message_dispatches" ADD CONSTRAINT "dispatch_billing_pool_check"
+  CHECK (billing_pool IS NULL OR billing_pool IN ('credits', 'akeed', 'own_number', 'overage'));--> statement-breakpoint
+ALTER TABLE "public"."verification_message_dispatches" DROP CONSTRAINT IF EXISTS "dispatch_billing_cost_check";--> statement-breakpoint
+ALTER TABLE "public"."verification_message_dispatches" ADD CONSTRAINT "dispatch_billing_cost_check" CHECK (
+  (billing_pool IS NULL AND billing_cost IS NULL)
+  OR (billing_pool = 'credits' AND billing_cost IN (0, 1, 2))
+  OR (billing_pool IN ('akeed', 'own_number') AND billing_cost >= 0)
+  OR (billing_pool = 'overage' AND billing_cost = 1)
+);--> statement-breakpoint
+
 -- The merchant's choice: extra messages on or off, the cap, and the consent
 -- that switched them on. Also stores "Maybe later" so the prompt stays quiet.
 CREATE TABLE IF NOT EXISTS "public"."shopify_overage_authorizations" (

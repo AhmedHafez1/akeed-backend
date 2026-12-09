@@ -13,8 +13,18 @@ import { PrepaidCreditAccounting } from '../../src/infrastructure/database/repos
 import { UsageAccountingRouter } from '../../src/infrastructure/database/repositories/usage-accounting.router';
 import { VerificationMessageDispatchesRepository } from '../../src/infrastructure/database/repositories/verification-message-dispatches.repository';
 import { standaloneCreditBillingConfigService } from './standalone-credit-billing-config';
+import {
+  SHOPIFY_OVERAGE_CONFIG,
+  parseShopifyOverageConfig,
+} from '../../src/shared/config/shopify-overage.config';
+import type { ConfigService } from '@nestjs/config';
 
-export function creditUsageHarness() {
+export function creditUsageHarness(
+  options: {
+    /** Shopify extra-message environment; off when omitted. */
+    overage?: Record<string, string>;
+  } = {},
+) {
   const value = process.env.E045_TEST_DATABASE_URL;
   if (!value)
     throw new Error(
@@ -55,7 +65,11 @@ export function creditUsageHarness() {
     PAYMOB_WALLET_INTEGRATION_ID: 'wallet1',
     PAYMOB_CHECKOUT_EXPIRATION_SECONDS: '900',
   });
-  const periodic = new PeriodicPlanAccounting();
+  const overage = parseShopifyOverageConfig(options.overage ?? {});
+  const periodic = new PeriodicPlanAccounting({
+    get: (key: string) =>
+      key === SHOPIFY_OVERAGE_CONFIG ? overage : undefined,
+  } as unknown as ConfigService);
   const router = new UsageAccountingRouter(prepaid, periodic, config);
   const dispatches = new VerificationMessageDispatchesRepository(db, router);
   const disabled = new VerificationMessageDispatchesRepository(
@@ -337,6 +351,7 @@ export function creditUsageHarness() {
     router,
     dispatches,
     disabled,
+    periodic,
     setup,
     teardown,
     merchant,

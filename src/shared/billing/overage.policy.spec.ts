@@ -7,6 +7,7 @@ import {
   OVERAGE_CAP_BY_PLAN,
   decideOverageCharge,
   effectiveOverageCapMicros,
+  overageStoreState,
   formatMicrosAsUsd,
   overageReportKey,
   overageReversalKey,
@@ -14,6 +15,7 @@ import {
 } from './overage.policy';
 
 const ready = {
+  available: true,
   authorized: true,
   subscriptionActive: true,
   periodOverageMicros: 0,
@@ -155,5 +157,64 @@ describe('Phase 1 allowances are untouched by overage', () => {
         billingActivatedAt: '2026-12-10T00:00:00Z',
       }).includedLimit,
     ).toBe(800);
+  });
+});
+
+describe('overageStoreState', () => {
+  const store = {
+    platformType: 'shopify',
+    isActive: true,
+    billingStatus: 'active',
+    paidThroughAt: null,
+    shopifyHostedBilling: true,
+    shopifyHostedUsageMetered: true,
+  };
+  const on = { status: 'on' as const, capMicros: 25_000_000 };
+
+  it('authorizes an active App Pricing store with the meter and the switch on', () => {
+    expect(overageStoreState(store, on)).toEqual({
+      authorized: true,
+      subscriptionActive: true,
+      capMicros: 25_000_000,
+    });
+  });
+
+  it.each([
+    [
+      'paid-through',
+      { billingStatus: 'paid_through', paidThroughAt: '2026-12-20T00:00:00Z' },
+    ],
+    ['frozen', { billingStatus: 'frozen' }],
+    ['cancelled', { billingStatus: 'cancelled' }],
+    ['pending', { billingStatus: 'pending' }],
+    ['legacy Billing API', { shopifyHostedBilling: false }],
+    ['standalone', { platformType: 'standalone' }],
+    ['uninstalled', { isActive: false }],
+  ])('treats a %s store as inactive', (_name, override) => {
+    expect(
+      overageStoreState({ ...store, ...override }, on).subscriptionActive,
+    ).toBe(false);
+  });
+
+  it('needs the meter on the subscription and the merchant switch', () => {
+    expect(
+      overageStoreState({ ...store, shopifyHostedUsageMetered: false }, on),
+    ).toMatchObject({ authorized: false, capMicros: null });
+    expect(
+      overageStoreState(store, { status: 'off', capMicros: 25_000_000 }),
+    ).toMatchObject({ authorized: false });
+    expect(overageStoreState(store, null)).toMatchObject({ authorized: false });
+  });
+
+  it('refuses everything while the rollout switch excludes the store', () => {
+    expect(
+      decideOverageCharge({
+        ...ready,
+        available: false,
+        planId: 'pro',
+        country: 'EG',
+        capMicros: 25_000_000,
+      }),
+    ).toEqual({ allowed: false, reason: 'unavailable' });
   });
 });

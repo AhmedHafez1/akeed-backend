@@ -1,15 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { creditUsageHarness } from './contracts/credit-usage-harness';
+import { standaloneCreditBillingConfigService } from './contracts/standalone-credit-billing-config';
+import { PeriodicPlanAccounting } from '../src/infrastructure/database/repositories/periodic-plan-accounting';
+import { UsageAccountingRouter } from '../src/infrastructure/database/repositories/usage-accounting.router';
+import { VerificationMessageDispatchesRepository } from '../src/infrastructure/database/repositories/verification-message-dispatches.repository';
 import * as tables from '../src/infrastructure/database/schema';
 import {
   overageReportKey,
   overageReversalKey,
 } from '../src/shared/billing/overage.policy';
 
-const h = creditUsageHarness();
+const h = creditUsageHarness({
+  overage: {
+    SHOPIFY_OVERAGE_ENABLED: 'true',
+    SHOPIFY_OVERAGE_PILOT_SHOPS: '*',
+    SHOPIFY_OVERAGE_REPORT_DELAY_MINUTES: '30',
+  },
+});
 
 beforeAll(async () => {
   await h.setup();
@@ -224,5 +234,254 @@ describe('0120 extra-message schema', () => {
     await expect(
       h.client`INSERT INTO message_cost_rates (country_code, cost_micros, effective_from) VALUES ('Morocco', 1, '2026-01-01')`,
     ).rejects.toThrow();
+  });
+});
+
+/** A Pro store in Egypt on App Pricing with the meter, its allowance used up. */
+async function exhaustedProStore(
+  authorization: { status?: 'on' | 'off'; capMicros?: number } | null = {},
+) {
+  const fixture = await store();
+  await h.db
+    .update(tables.integrations)
+    .set({
+      billingPlanId: 'pro',
+      billingActivatedAt: new Date(Date.now() - 86_400_000).toISOString(),
+      allowanceCountryCode: 'EG',
+      shopifyHostedBilling: true,
+      shopifyHostedUsageMetered: true,
+    })
+    .where(eq(tables.integrations.id, fixture.integrationId));
+  if (authorization)
+    await h.db.insert(tables.shopifyOverageAuthorizations).values({
+      integrationId: fixture.integrationId,
+      orgId: fixture.orgId,
+      status: authorization.status ?? 'on',
+      capMicros: authorization.capMicros ?? 25_000_000,
+      consentedRateMicros: 25_000,
+      consentedAt: new Date().toISOString(),
+    });
+  const first = await h.verification(fixture);
+  const claimed = await h.dispatches.claim(first);
+  expect(claimed).toMatchObject({ outcome: 'claimed' });
+  const [usage] = await h.db
+    .select()
+    .from(tables.integrationMonthlyUsage)
+    .where(
+      eq(tables.integrationMonthlyUsage.integrationId, fixture.integrationId),
+    );
+  await h.db
+    .update(tables.integrationMonthlyUsage)
+    .set({ consumedCount: usage.includedLimit })
+    .where(eq(tables.integrationMonthlyUsage.id, usage.id));
+  return { ...fixture, usageId: usage.id, includedLimit: usage.includedLimit };
+}
+
+async function usageOf(id: string) {
+  const [usage] = await h.db
+    .select()
+    .from(tables.integrationMonthlyUsage)
+    .where(eq(tables.integrationMonthlyUsage.id, id));
+  return usage;
+}
+
+async function chargesFor(dispatchId: string) {
+  return h.db
+    .select()
+    .from(tables.shopifyOverageCharges)
+    .where(eq(tables.shopifyOverageCharges.dispatchId, dispatchId))
+    .orderBy(tables.shopifyOverageCharges.createdAt);
+}
+
+async function claimOne(fixture: { orgId: string; integrationId: string }) {
+  const result = await h.dispatches.claim(await h.verification(fixture));
+  if (result.outcome !== 'claimed') return { result, dispatch: undefined };
+  return { result, dispatch: result.dispatch };
+}
+
+describe('extra-message reservation', () => {
+  it('charges one extra message past the allowance and settles it on acceptance', async () => {
+    const fixture = await exhaustedProStore();
+    const { dispatch } = await claimOne(fixture);
+    expect(dispatch).toMatchObject({ billingPool: 'overage', billingCost: 1 });
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      consumedCount: fixture.includedLimit,
+      overageConsumed: 1,
+      overageMicros: 25_000,
+      blockedCount: 0,
+    });
+    expect(await chargesFor(dispatch!.id)).toEqual([
+      expect.objectContaining({
+        status: 'reserved',
+        reportStatus: 'not_due',
+        rateMicros: 25_000,
+        planId: 'pro',
+      }),
+    ]);
+
+    await h.acceptance(dispatch!);
+    await h.acceptance(dispatch!);
+    const [charge] = await chargesFor(dispatch!.id);
+    expect(charge).toMatchObject({
+      status: 'settled',
+      reportStatus: 'pending',
+    });
+    expect(
+      new Date(charge.reportDueAt!).getTime() -
+        new Date(charge.settledAt!).getTime(),
+    ).toBe(30 * 60_000);
+  });
+
+  it.each([
+    ['switched off', { status: 'off' as const }],
+    ['never authorized', null],
+  ])('keeps the limit when extra messages are %s', async (_name, auth) => {
+    const fixture = await exhaustedProStore(auth);
+    const { result } = await claimOne(fixture);
+    expect(result).toMatchObject({
+      outcome: 'blocked',
+      reason: 'plan_limit_reached',
+    });
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      overageConsumed: 0,
+      overageMicros: 0,
+      blockedCount: 1,
+    });
+  });
+
+  it('keeps the limit without the meter on the Shopify subscription', async () => {
+    const fixture = await exhaustedProStore();
+    await h.db
+      .update(tables.integrations)
+      .set({ shopifyHostedUsageMetered: false })
+      .where(eq(tables.integrations.id, fixture.integrationId));
+    expect((await claimOne(fixture)).result).toMatchObject({
+      outcome: 'blocked',
+      reason: 'plan_limit_reached',
+    });
+  });
+
+  it('never lets concurrent sends pass the cap', async () => {
+    // $1 cap at $0.025: 40 extra messages; 39 are already used.
+    const fixture = await exhaustedProStore({ capMicros: 1_000_000 });
+    await h.db
+      .update(tables.integrationMonthlyUsage)
+      .set({ overageConsumed: 39, overageMicros: 975_000 })
+      .where(eq(tables.integrationMonthlyUsage.id, fixture.usageId));
+    const inputs = await Promise.all(
+      Array.from({ length: 6 }, () => h.verification(fixture)),
+    );
+    const results = await Promise.all(
+      inputs.map((input) => h.dispatches.claim(input)),
+    );
+    expect(results.filter((r) => r.outcome === 'claimed')).toHaveLength(1);
+    expect(results.filter((r) => r.outcome === 'blocked')).toHaveLength(5);
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      overageConsumed: 40,
+      overageMicros: 1_000_000,
+      blockedCount: 5,
+    });
+  });
+
+  it('releases an extra message that failed before it was reported', async () => {
+    const fixture = await exhaustedProStore();
+    const { dispatch } = await claimOne(fixture);
+    await h.acceptance(dispatch!);
+    await h.dispatches.recordProviderStatus(
+      dispatch!.id,
+      'failed',
+      new Date().toISOString(),
+    );
+    expect(await chargesFor(dispatch!.id)).toEqual([
+      expect.objectContaining({
+        status: 'released',
+        reportStatus: 'not_due',
+        releaseReason: 'send_failed',
+      }),
+    ]);
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      overageConsumed: 0,
+      overageMicros: 0,
+    });
+  });
+
+  it('queues a reversal for a failure after the charge was reported', async () => {
+    const fixture = await exhaustedProStore();
+    const { dispatch } = await claimOne(fixture);
+    await h.acceptance(dispatch!);
+    const [charge] = await chargesFor(dispatch!.id);
+    await setCharge(charge.id, {
+      reportStatus: 'reported',
+      reportedAt: new Date().toISOString(),
+    });
+    await h.dispatches.recordProviderStatus(
+      dispatch!.id,
+      'failed',
+      new Date().toISOString(),
+    );
+    expect(await chargesFor(dispatch!.id)).toEqual([
+      expect.objectContaining({
+        status: 'released',
+        reportStatus: 'reversal_pending',
+      }),
+    ]);
+  });
+
+  it('releases a send without a message id and charges it again if it was accepted', async () => {
+    const fixture = await exhaustedProStore();
+    const { dispatch } = await claimOne(fixture);
+    await h.dispatches.markFailedProviderOutcome(dispatch!.id, 'timeout');
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      overageConsumed: 0,
+      overageMicros: 0,
+    });
+    await h.acceptance(dispatch!);
+    const charges = await chargesFor(dispatch!.id);
+    expect(charges.map((c) => c.status)).toEqual(['released', 'settled']);
+    expect(charges[1]).toMatchObject({ reportStatus: 'pending' });
+    expect(charges[1].reportKey).not.toBe(charges[0].reportKey);
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      overageConsumed: 1,
+      overageMicros: 25_000,
+    });
+  });
+
+  it('keeps the limit for a store outside the rollout', async () => {
+    // The same database, with the switch off.
+    const off = new VerificationMessageDispatchesRepository(
+      h.db,
+      new UsageAccountingRouter(
+        h.prepaid,
+        new PeriodicPlanAccounting(),
+        standaloneCreditBillingConfigService(),
+      ),
+    );
+    const fixture = await exhaustedProStore();
+    const result = await off.claim(await h.verification(fixture));
+    expect(result).toMatchObject({
+      outcome: 'blocked',
+      reason: 'plan_limit_reached',
+    });
+  });
+
+  it('never re-stamps billing activation or the Akeed period', async () => {
+    const fixture = await exhaustedProStore();
+    const [before] = await h.db
+      .select()
+      .from(tables.integrations)
+      .where(eq(tables.integrations.id, fixture.integrationId));
+    const { dispatch } = await claimOne(fixture);
+    await h.acceptance(dispatch!);
+    const [after] = await h.db
+      .select()
+      .from(tables.integrations)
+      .where(
+        and(
+          eq(tables.integrations.id, fixture.integrationId),
+          eq(tables.integrations.orgId, fixture.orgId),
+        ),
+      );
+    expect(after.billingActivatedAt).toBe(before.billingActivatedAt);
+    expect(after.billingPlanId).toBe('pro');
   });
 });

@@ -42,6 +42,7 @@ import type {
   UsageAlertKind,
   UsageAlertLevel,
 } from '../../shared/billing/usage-alert.policy';
+import type { BillingPool } from '../../shared/billing/own-number-billing.policy';
 import type {
   ShopifyOverageAuthorizationStatus,
   ShopifyOverageChargeStatus,
@@ -731,6 +732,11 @@ export const integrations = pgTable(
       .default(false)
       .notNull(),
     shopifyHostedPlanHandle: text('shopify_hosted_plan_handle'),
+    // Shopify lists the `extra-message` usage meter on the active hosted
+    // subscription, so extra messages can be billed.
+    shopifyHostedUsageMetered: boolean('shopify_hosted_usage_metered')
+      .default(false)
+      .notNull(),
     shopifyHostedCycleStartAt: timestamp('shopify_hosted_cycle_start_at', {
       withTimezone: true,
       mode: 'string',
@@ -1495,9 +1501,7 @@ export const verificationMessageDispatches = pgTable(
     templateSkippedKey: text('template_skipped_key'),
     // What the claim charged and from which pool. NULL on rows written before
     // it was recorded; those settle exactly as they always did.
-    billingPool: text('billing_pool').$type<
-      'credits' | 'akeed' | 'own_number'
-    >(),
+    billingPool: text('billing_pool').$type<BillingPool>(),
     billingCost: integer('billing_cost'),
     billingRefundedAt: timestamp('billing_refunded_at', {
       withTimezone: true,

@@ -96,6 +96,8 @@ export function effectiveOverageCapMicros(
 }
 
 export type OverageRefusal =
+  /** The rollout switch or pilot list does not include the store. */
+  | 'unavailable'
   | 'plan_without_overage'
   | 'not_authorized'
   | 'subscription_inactive'
@@ -113,6 +115,8 @@ export type OverageDecision =
 export function decideOverageCharge(input: {
   planId: string | null | undefined;
   country: string | null | undefined;
+  /** The rollout switch and pilot list include this store. */
+  available: boolean;
   /** The merchant switched extra messages on and Shopify shows the meter. */
   authorized: boolean;
   /** An active Shopify subscription: not paid-through, frozen or pending. */
@@ -121,6 +125,7 @@ export function decideOverageCharge(input: {
   /** Reserved and settled extra-message charges in this Akeed period. */
   periodOverageMicros: number;
 }): OverageDecision {
+  if (!input.available) return { allowed: false, reason: 'unavailable' };
   const rateMicros = resolveOverageRateMicros(input.planId, input.country);
   if (rateMicros === null)
     return { allowed: false, reason: 'plan_without_overage' };
@@ -150,4 +155,49 @@ export function overageReversalKey(chargeId: string): string {
 export function formatMicrosAsUsd(micros: number): string {
   const cents = Math.floor((micros + MICROS_PER_CENT / 2) / MICROS_PER_CENT);
   return (cents / 100).toFixed(2);
+}
+
+/** What the overage gate reads from the store's integration row. */
+export interface OverageStore {
+  platformType: string;
+  isActive: boolean | null;
+  billingStatus: string | null;
+  paidThroughAt: string | null;
+  shopifyHostedBilling: boolean;
+  shopifyHostedUsageMetered: boolean;
+}
+
+/**
+ * The store-side half of `decideOverageCharge`. Extra messages need an
+ * installed Shopify store whose App Pricing subscription is active (not
+ * paid-through, frozen, cancelled or pending) and lists the usage meter, plus
+ * the merchant's own switch with a cap. Legacy Billing API stores have no
+ * meter, so they stay on today's limit until their move to App Pricing.
+ */
+export function overageStoreState(
+  store: OverageStore,
+  authorization: {
+    status: ShopifyOverageAuthorizationStatus;
+    capMicros: number | null;
+  } | null,
+): {
+  authorized: boolean;
+  subscriptionActive: boolean;
+  capMicros: number | null;
+} {
+  const subscriptionActive =
+    store.platformType === 'shopify' &&
+    store.isActive !== false &&
+    store.shopifyHostedBilling &&
+    store.billingStatus?.trim().toLowerCase() === 'active' &&
+    !store.paidThroughAt;
+  const authorized =
+    authorization?.status === 'on' &&
+    authorization.capMicros !== null &&
+    store.shopifyHostedUsageMetered;
+  return {
+    authorized,
+    subscriptionActive,
+    capMicros: authorized ? authorization.capMicros : null,
+  };
 }

@@ -82,7 +82,7 @@ try {
 
     Invoke-ContractStep 'Merchant own WhatsApp flow and per-message usage' 'test:contract:merchant-own-whatsapp-flow'
     Invoke-ContractStep 'Admin store signals: order intake and lost paying stores' 'test:contract:admin-store-signals'
-    Invoke-ContractStep 'Shopify extra messages: schema guards' 'test:contract:shopify-overage'
+    Invoke-ContractStep 'Shopify extra messages: schema, reservation and settlement' 'test:contract:shopify-overage'
 
     $testExitCode = 0
 }
