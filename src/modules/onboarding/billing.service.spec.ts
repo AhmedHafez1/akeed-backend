@@ -666,6 +666,26 @@ describe('BillingService', () => {
       },
     );
 
+    it('shows each paid Shopify plan its extra-message rate', async () => {
+      const mocks = createMocks();
+      mocks.billingConfig.resolveAllPlans.mockReturnValue(
+        resolveBillingPlans({ currencyCode: 'USD', testMode: true }),
+      );
+      const rates = async (store: Record<string, unknown>) =>
+        Object.fromEntries(
+          (
+            await mocks.service.getBillingPlans(makeIntegration(store) as any)
+          ).plans.map((plan) => [plan.id, plan.extraMessageRateMicros]),
+        );
+      expect(await rates({ billingPlanId: 'basic' })).toEqual({
+        starter: undefined,
+        lite: 40_000,
+        basic: 30_000,
+        pro: 25_000,
+        business: 20_000,
+      });
+    });
+
     it('shows a grandfathered Starter its 60 + 200', async () => {
       const mocks = createMocks();
       mocks.billingConfig.resolveAllPlans.mockReturnValue(

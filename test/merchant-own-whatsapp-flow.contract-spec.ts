@@ -113,7 +113,12 @@ describe('merchant number from signup to customer reply', () => {
         .values({ orgId: source.orgId, userId, role: 'owner' });
       await h.db
         .update(schema.integrations)
-        .set({ defaultLanguage: 'en', acknowledgmentEnabled: true })
+        .set({
+          defaultLanguage: 'en',
+          acknowledgmentEnabled: true,
+          // Own number starts on Basic.
+          ...(platform === 'shopify' ? { billingPlanId: 'basic' } : {}),
+        })
         .where(eq(schema.integrations.id, source.integrationId));
       const env = {
         WHATSAPP_OWN_NUMBER_CONNECT_ENABLED: 'true',
@@ -387,9 +392,9 @@ describe('merchant number from signup to customer reply', () => {
           (alert) => alert.kind === 'payment',
         ),
       ).toBe(true);
-      expect(capturedEmail.send).toHaveBeenCalledTimes(1);
+      // The payment banner asks for the payment method; no email.
       await alerts.evaluate(source.orgId, connection.signupGeneration);
-      expect(capturedEmail.send).toHaveBeenCalledTimes(1);
+      expect(capturedEmail.send).not.toHaveBeenCalled();
       const customers = new CustomerMessagesRepository(h.db);
       const finalize = {
         finalizeVerification: jest.fn().mockResolvedValue(undefined),

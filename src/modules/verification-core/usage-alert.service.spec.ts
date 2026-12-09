@@ -8,6 +8,7 @@ import { STANDALONE_CREDIT_BILLING_CONFIG } from '../../shared/config/standalone
 import { USAGE_ALERTS_CONFIG } from '../../shared/config/usage-alerts.config';
 import type { BillingEntitlementService } from './billing-entitlement.service';
 import { UsageAlertService } from './usage-alert.service';
+import type { ExtraMessagesPort } from '../../shared/ports/extra-messages.port';
 
 interface AlertRow {
   id: string;
@@ -110,7 +111,12 @@ function creditEntitlement(availableCredits: number) {
   };
 }
 
-function setup(options: { mode?: 'plan' | 'prepaid_credit' } = {}) {
+function setup(
+  options: {
+    mode?: 'plan' | 'prepaid_credit';
+    extra?: { continuesPastPlanLimit: jest.Mock };
+  } = {},
+) {
   const mode = options.mode ?? 'plan';
   const store = createAlertStore();
   const sources = [{ ...PLAN_SOURCE }];
@@ -146,6 +152,7 @@ function setup(options: { mode?: 'plan' | 'prepaid_credit' } = {}) {
     store.repo as unknown as UsageAlertsRepository,
     config as unknown as ConfigService,
     email as unknown as EmailPort,
+    options.extra as unknown as ExtraMessagesPort | undefined,
   );
   return { service, store, sources, entitlements, email, verificationsRepo };
 }
@@ -421,5 +428,58 @@ describe('UsageAlertService plan pools', () => {
     const text = textOf(email);
     expect(text).toContain('Messages from Akeed: 90 of 100 used.');
     expect(text).toContain('Messages from your number: 230 of 300 used.');
+  });
+});
+
+describe('UsageAlertService extra messages', () => {
+  const port = (continues: boolean) => ({
+    continuesPastPlanLimit: jest.fn(async () => continues),
+  });
+
+  it('records the plan limit but sends nothing while extra messages carry on', async () => {
+    const extra = port(true);
+    const { service, store, entitlements, email } = setup({ extra });
+    entitlements.readEntitlement.mockResolvedValue(planEntitlement(100));
+
+    await service.evaluateOrg('org-1');
+
+    expect(extra.continuesPastPlanLimit).toHaveBeenCalledWith(
+      { id: 'int-1', orgId: 'org-1' },
+      expect.anything(),
+    );
+    expect(email.send).not.toHaveBeenCalled();
+    expect(store.rows).toContainEqual(
+      expect.objectContaining({
+        kind: 'plan_usage',
+        level: '100',
+        emailStatus: 'skipped',
+        emailError: 'extra_messages',
+      }),
+    );
+  });
+
+  it('keeps the 80% and 95% plan emails', async () => {
+    const extra = port(true);
+    const { service, entitlements, email } = setup({ extra });
+    entitlements.readEntitlement.mockResolvedValue(planEntitlement(95));
+
+    await service.evaluateOrg('org-1');
+
+    expect(subjects(email)).toEqual([
+      'You have used 95% of your Akeed confirmations',
+    ]);
+    expect(extra.continuesPastPlanLimit).not.toHaveBeenCalled();
+  });
+
+  it('sends the paused email once when extra messages are off', async () => {
+    const { service, entitlements, email } = setup({ extra: port(false) });
+    entitlements.readEntitlement.mockResolvedValue(planEntitlement(100));
+
+    await service.evaluateOrg('org-1');
+    await service.evaluateOrg('org-1');
+
+    expect(subjects(email)).toEqual(['Akeed has paused order confirmations']);
+    const [message] = email.send.mock.calls[0] as unknown as [{ text: string }];
+    expect(message.text).not.toContain('extra message');
   });
 });

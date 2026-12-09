@@ -8,6 +8,8 @@ import { ShopifyModule } from '../../infrastructure/spokes/shopify/shopify.modul
 import { OnboardingBillingCallbackController } from './onboarding-billing-callback.controller';
 import { OnboardingController } from './onboarding.controller';
 import { SettingsController } from './settings.controller';
+import { ExtraMessagesController } from './extra-messages.controller';
+import { ExtraMessagesService } from './extra-messages.service';
 import { OnboardingService } from './onboarding.service';
 import { OnboardingStateService } from './onboarding-state.service';
 import { BillingService } from './billing.service';
@@ -46,6 +48,7 @@ import {
     OnboardingController,
     OnboardingBillingCallbackController,
     SettingsController,
+    ExtraMessagesController,
   ],
   providers: [
     OnboardingService,
@@ -73,6 +76,7 @@ import {
       ) => [easyOrders, wooCommerce],
     },
     SourceSetupService,
+    ExtraMessagesService,
   ],
   exports: [
     OnboardingService,

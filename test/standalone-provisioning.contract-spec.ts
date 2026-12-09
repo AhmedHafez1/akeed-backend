@@ -222,7 +222,20 @@ describe('standalone source provisioning PostgreSQL contract', () => {
         onboarding_status text DEFAULT 'pending' NOT NULL,
         billing_plan_id text,
         pending_billing_plan_id text,
+        legacy_plan_features text[] DEFAULT '{}'::text[] NOT NULL,
         shopify_subscription_id text,
+        shopify_shop_gid text,
+        shopify_hosted_billing boolean DEFAULT false NOT NULL,
+        shopify_hosted_checkout_pending boolean DEFAULT false NOT NULL,
+        shopify_hosted_plan_handle text,
+        shopify_hosted_usage_metered boolean DEFAULT false NOT NULL,
+        shopify_hosted_cycle_start_at timestamptz,
+        shopify_hosted_cycle_end_at timestamptz,
+        shopify_hosted_trial_ends_at timestamptz,
+        shopify_hosted_pending_plan_handle text,
+        shopify_hosted_pending_at timestamptz,
+        shopify_hosted_cancel_at timestamptz,
+        shopify_hosted_observed_at timestamptz,
         billing_status text,
         billing_initiated_at timestamptz,
         billing_activated_at timestamptz,
@@ -240,6 +253,7 @@ describe('standalone source provisioning PostgreSQL contract', () => {
         country_code varchar(2),
         shop_timezone text,
         merchant_whatsapp_phone text,
+        allowance_country_code varchar(2),
         shop_phone text,
         notification_email text,
         logo_url text,
@@ -559,7 +573,7 @@ describe('standalone source provisioning PostgreSQL contract', () => {
     await expect(
       client`SELECT status::text, posted_balance, held_credits, version FROM credit_accounts WHERE org_id = ${orgId}`,
     ).resolves.toEqual([
-      { status: 'active', posted_balance: 100, held_credits: 0, version: 0 },
+      { status: 'active', posted_balance: 40, held_credits: 0, version: 0 },
     ]);
     await expect(
       client`
@@ -569,12 +583,12 @@ describe('standalone source provisioning PostgreSQL contract', () => {
     ).resolves.toEqual([
       {
         type: 'free_grant',
-        quantity: 100,
+        quantity: 40,
         actor_id: userId,
         reason: 'signup_auto_activation',
         idempotency_key: `standalone-free-grant:${orgId}:v1`,
         posted_balance_before: 0,
-        posted_balance_after: 100,
+        posted_balance_after: 40,
       },
     ]);
 

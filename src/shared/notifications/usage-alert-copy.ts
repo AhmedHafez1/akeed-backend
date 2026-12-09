@@ -1,6 +1,7 @@
 import type {
   CapacityAction,
-  UsageAlertLevel,
+  CreditAlertLevel,
+  PlanUsageAlertLevel,
 } from '../billing/usage-alert.policy';
 import type { UsagePools } from '../billing/usage-pools';
 
@@ -22,7 +23,7 @@ export const USAGE_ALERT_LANGUAGES = [
 export type UsageAlertLanguage = (typeof USAGE_ALERT_LANGUAGES)[number];
 
 export interface UsageAlertFacts {
-  level: UsageAlertLevel;
+  level: PlanUsageAlertLevel | CreditAlertLevel;
   storeName: string | null;
   /** Plan alerts: confirmations used and included this period. */
   used?: number;
@@ -48,7 +49,7 @@ export interface UsageAlertEmail {
 }
 
 interface Copy {
-  subject: Record<UsageAlertLevel, string>;
+  subject: Record<PlanUsageAlertLevel | CreditAlertLevel, string>;
   greeting: (store: string | null) => string;
   usage: (used: number, limit: number) => string;
   poolsIntro: string;
@@ -243,7 +244,43 @@ export function usageAlertLanguage(
     : 'ar';
 }
 
-const RTL_LANGUAGES: readonly UsageAlertLanguage[] = ['ar', 'ur'];
+/** Sentences other alert emails share with this one, so they read alike. */
+export function sharedAlertCopy(language: UsageAlertLanguage) {
+  const copy = COPY[language];
+  return {
+    pausedSubject: copy.subject['100'],
+    greeting: copy.greeting,
+    blocked: copy.blocked,
+    upgrade: copy.upgrade,
+    orWaitReset: copy.orWaitReset,
+    open: copy.open,
+  };
+}
+
+export const RTL_ALERT_LANGUAGES: readonly UsageAlertLanguage[] = ['ar', 'ur'];
+
+/** Paragraphs as plain text and as HTML, with the dashboard link last. */
+export function renderAlertEmail(
+  language: UsageAlertLanguage,
+  subject: string,
+  lines: string[],
+  dashboardUrl: string | null,
+): UsageAlertEmail {
+  const open = COPY[language].open;
+  const text = [
+    ...lines,
+    ...(dashboardUrl ? [`${open}: ${dashboardUrl}`] : []),
+  ].join('\n\n');
+  const dir = RTL_ALERT_LANGUAGES.includes(language) ? 'rtl' : 'ltr';
+  const paragraphs = lines.map((line) => `<p>${escapeHtml(line)}</p>`);
+  if (dashboardUrl) {
+    paragraphs.push(
+      `<p><a href="${escapeHtml(dashboardUrl)}">${escapeHtml(open)}</a></p>`,
+    );
+  }
+  const html = `<div dir="${dir}" lang="${language}">${paragraphs.join('')}</div>`;
+  return { subject, text, html };
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -282,17 +319,10 @@ export function buildUsageAlertEmail(
     if (facts.resetDate) lines.push(copy.orWaitReset(facts.resetDate));
   }
 
-  const text = [
-    ...lines,
-    ...(facts.dashboardUrl ? [`${copy.open}: ${facts.dashboardUrl}`] : []),
-  ].join('\n\n');
-  const dir = RTL_LANGUAGES.includes(language) ? 'rtl' : 'ltr';
-  const paragraphs = lines.map((line) => `<p>${escapeHtml(line)}</p>`);
-  if (facts.dashboardUrl) {
-    paragraphs.push(
-      `<p><a href="${escapeHtml(facts.dashboardUrl)}">${escapeHtml(copy.open)}</a></p>`,
-    );
-  }
-  const html = `<div dir="${dir}" lang="${language}">${paragraphs.join('')}</div>`;
-  return { subject: copy.subject[facts.level], text, html };
+  return renderAlertEmail(
+    language,
+    copy.subject[facts.level],
+    lines,
+    facts.dashboardUrl,
+  );
 }

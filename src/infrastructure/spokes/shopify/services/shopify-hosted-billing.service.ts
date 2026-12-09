@@ -1,3 +1,4 @@
+import { SHOPIFY_OVERAGE_EVENT_HANDLE } from '../../../../shared/config/shopify-overage.config';
 import {
   Injectable,
   Logger,
@@ -171,6 +172,7 @@ export class ShopifyHostedBillingService {
               planHandle: null,
               planId: null,
               status: 'cancelled',
+              usageMetered: false,
               cycleStartAt: null,
               cycleEndAt: null,
               observedAt,
@@ -259,6 +261,9 @@ export class ShopifyHostedBillingService {
           pendingPlanHandle: subscription.pendingUpdate?.planHandle ?? null,
           pendingAt: subscription.pendingUpdate ? cycleEndAt : null,
           cancelAt: subscription.cancelAtEndOfCycle ? cycleEndAt : null,
+          usageMetered: subscription.usageHandles.includes(
+            SHOPIFY_OVERAGE_EVENT_HANDLE,
+          ),
         },
       );
       if (!saved) return 'unavailable';

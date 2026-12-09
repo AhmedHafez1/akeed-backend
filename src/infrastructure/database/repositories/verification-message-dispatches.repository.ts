@@ -740,6 +740,7 @@ export class VerificationMessageDispatchesRepository {
           // Reserved before the successor row exists: a plan whose fallbacks
           // use the Akeed pool only (Scale) can refuse, and a refusal must
           // leave no successor that would block the fallback next period.
+          const fallbackDispatchId = randomUUID();
           const reservation = params.billingExempt
             ? null
             : await this.accounting.periodic.reserve(
@@ -749,6 +750,8 @@ export class VerificationMessageDispatchesRepository {
                   id: params.integrationId,
                   senderKind: 'akeed_system',
                   chargeRule: 'fallback',
+                  dispatchId: fallbackDispatchId,
+                  store: source,
                 },
                 entitlement,
                 now,
@@ -768,6 +771,7 @@ export class VerificationMessageDispatchesRepository {
           const [fresh] = await tx
             .insert(verificationMessageDispatches)
             .values({
+              id: fallbackDispatchId,
               orgId: params.orgId,
               integrationId: params.integrationId,
               verificationId: params.verificationId,
@@ -1057,7 +1061,7 @@ export class VerificationMessageDispatchesRepository {
           dispatch,
         );
         let billing: {
-          billingPool?: 'akeed' | 'own_number';
+          billingPool?: 'akeed' | 'own_number' | 'overage';
           billingCost?: number;
         } = {};
         if (!dispatch.usageReserved) {
@@ -1068,6 +1072,8 @@ export class VerificationMessageDispatchesRepository {
               id: params.integrationId,
               senderKind: senderColumns.senderKind ?? dispatch.senderKind,
               chargeRule: params.chargeRule,
+              dispatchId: dispatch.id,
+              store: source,
             },
             entitlement,
             now,
@@ -2494,6 +2500,8 @@ export class VerificationMessageDispatchesRepository {
           !(isServiceDispatchKind(dispatch.kind) && dispatch.failedAt);
         if (restoreReleasedUsage) {
           await this.accounting.periodic.restore(tx, dispatch, params.sentAt);
+        } else if (dispatch.accountingMode !== 'prepaid_credit') {
+          await this.accounting.periodic.settle(tx, dispatch, params.sentAt);
         }
         // The verification gets the template in the same statement as the
         // message id, so the two always describe the same message.
@@ -2972,13 +2980,16 @@ export class VerificationMessageDispatchesRepository {
       }
     }
     if (status === 'failed') {
-      if (dispatch.accountingMode !== 'prepaid_credit')
+      // The customer already received the message, so a later failure
+      // refunds nothing: the allowance or extra message stays used.
+      const reachedCustomer = !!(dispatch.deliveredAt || dispatch.readAt);
+      if (dispatch.accountingMode !== 'prepaid_credit' && !reachedCustomer)
         await this.accounting.periodic.release(tx, dispatch, occurredAt);
       await tx
         .update(verificationMessageDispatches)
         .set({
           failedAt: dispatch.failedAt ?? occurredAt,
-          usageReserved: false,
+          ...(reachedCustomer ? {} : { usageReserved: false }),
           updatedAt: occurredAt,
         })
         .where(eq(verificationMessageDispatches.id, dispatch.id));

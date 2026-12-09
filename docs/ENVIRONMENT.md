@@ -158,6 +158,10 @@ A store whose refresh Shopify refuses is marked `reauth_required` and makes no m
   - `SHOPIFY_PARTNER_ID`: numeric Partner Dashboard account ID from the Partner Dashboard URL. `SHOPIFY_PARTNER_APP_GID`: the app identifier in `gid://shopify/App/1234` format.
   - `SHOPIFY_PARTNER_API_ACCESS_TOKEN`: backend-only Partner API client token with Manage apps permission. Configure it together with both Partner IDs for subscription reads. The Partner API client is pinned to `2026-10` independently of `SHOPIFY_API_VERSION`.
   - `SHOPIFY_APP_HANDLE`: the app handle used in Shopify's hosted plan selection link (the part after `/apps/` in the Shopify Admin URL, not the App Store listing slug). All four values above are required in `hosted` mode.
+  - `SHOPIFY_OVERAGE_ENABLED`: `false` (default) or `true`. Turns on extra messages past the included allowance, billed through the `extra-message` usage meter on the Shopify plans. Off, no store can reserve an extra message.
+  - `SHOPIFY_OVERAGE_PILOT_SHOPS`: the shops that may use extra messages while `SHOPIFY_OVERAGE_ENABLED=true`, as comma-separated `*.myshopify.com` domains, or `*` for every shop. Empty means none.
+  - `SHOPIFY_OVERAGE_REPORT_DELAY_MINUTES`: how long a sent extra message waits before it is reported to Shopify (default `30`, at most `240`), so a late failure usually arrives first and nothing has to be reversed. A message sent within 15 minutes of the end of the store's Shopify billing cycle is reported sooner, so it lands in that cycle.
+  - `SHOPIFY_APP_EVENTS_API_VERSION`: the Shopify App Events API version that extra messages are reported to (default `2026-10`). Reports authenticate with `SHOPIFY_API_KEY` and `SHOPIFY_API_SECRET` through Shopify's client-credentials token.
   - `POST /api/onboarding/billing` requires `planId` and maps to built-in plans:
     - `starter`: free, 40 WhatsApp confirmations (60 for stores that claimed it before the allowance change) (no Shopify charge, onboarding auto-completes; one-time claim per store and per merchant WhatsApp number).
     - `lite`: `$3.99`/month, 150 messages in low-cost countries, 120 by default, and 60 in Kuwait.

@@ -51,6 +51,7 @@ function subscription(
 ): ShopifyPartnerSubscription {
   return {
     planHandle: 'lite',
+    usageHandles: [],
     billingPeriod: 'EVERY_30_DAYS',
     legacySubscriptionId: null,
     currentBillingCycle: {
@@ -228,6 +229,7 @@ describe('ShopifyHostedBillingService', () => {
           cancelAtEndOfCycle: true,
           pendingUpdate: {
             planHandle: 'lite',
+            usageHandles: [],
             billingPeriod: 'EVERY_30_DAYS',
             legacySubscriptionId: null,
           },
@@ -248,6 +250,42 @@ describe('ShopifyHostedBillingService', () => {
         }),
       );
       expect(capacity.request).not.toHaveBeenCalled();
+    });
+
+    it('records the extra-message meter without starting a new paid period', async () => {
+      const { service, repo, capacity } = setup({
+        remote: subscription({
+          planHandle: 'pro',
+          usageHandles: ['extra-message'],
+        }),
+      });
+      await service.refresh(
+        store({ billingPlanId: 'pro', shopifyHostedBilling: true }),
+      );
+      expect(repo.applyShopifyHostedSubscription).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          planId: 'pro',
+          transition: 'preserve',
+          usageMetered: true,
+        }),
+      );
+      expect(capacity.request).not.toHaveBeenCalled();
+    });
+
+    it('records a subscription without the meter, or with another one, as unmetered', async () => {
+      for (const usageHandles of [[], ['other-meter']]) {
+        const { service, repo } = setup({
+          remote: subscription({ planHandle: 'pro', usageHandles }),
+        });
+        await service.refresh(
+          store({ billingPlanId: 'pro', shopifyHostedBilling: true }),
+        );
+        expect(repo.applyShopifyHostedSubscription).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ usageMetered: false }),
+        );
+      }
     });
 
     it('keeps a frozen plan frozen on a plain read and applies the webhook status', async () => {

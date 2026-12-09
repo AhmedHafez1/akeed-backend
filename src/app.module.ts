@@ -1,4 +1,6 @@
 import { SENDER_RESOLVER_PORT } from './shared/ports/sender-resolver.port';
+import { EXTRA_MESSAGES_PORT } from './shared/ports/extra-messages.port';
+import { ShopifyExtraMessages } from './infrastructure/spokes/shopify/extra-messages/shopify-extra-messages';
 import { SenderResolverService } from './modules/whatsapp-sender/sender-resolver.service';
 import { ShopifyOrderEligibilityStrategy } from './infrastructure/spokes/shopify/services/shopify-order-eligibility.strategy';
 import { StandaloneOrderEligibilityStrategy } from './infrastructure/spokes/standalone/services/standalone-order-eligibility.strategy';
@@ -152,6 +154,10 @@ const billingModule = BillingModule.register({
         },
         { provide: MESSAGING_PORT, useExisting: WhatsAppService },
         { provide: SENDER_RESOLVER_PORT, useExisting: SenderResolverService },
+        {
+          provide: EXTRA_MESSAGES_PORT,
+          useExisting: ShopifyExtraMessages,
+        },
         ResendEmailAdapter,
         { provide: EMAIL_PORT, useExisting: ResendEmailAdapter },
         TemplateRegistryService,

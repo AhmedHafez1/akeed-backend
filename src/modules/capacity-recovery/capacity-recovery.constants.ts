@@ -46,6 +46,7 @@ export type CapacityRecoveryTrigger =
   | 'credit_purchase'
   | 'plan_activated'
   | 'subscription_active'
+  | 'overage_enabled'
   | 'sweep'
   | 'continuation';
 

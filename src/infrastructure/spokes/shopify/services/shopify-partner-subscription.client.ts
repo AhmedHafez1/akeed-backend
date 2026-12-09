@@ -38,10 +38,36 @@ const ACTIVE_SUBSCRIPTION_QUERY = `
   }
 `;
 
+// Separate from the subscription query on purpose: a change in the usage
+// fields can only break reconciliation, never the plan and status read.
+const METER_USAGE_QUERY = `
+  query AkeedMeterUsage($appId: ID!, $shopId: ID!) {
+    activeSubscription(appId: $appId, shopId: $shopId) {
+      app { id }
+      shop { id }
+      currentBillingCycle { startTime endTime }
+      items {
+        handle
+        usage { quantity cost { amount currencyCode } }
+      }
+    }
+  }
+`;
+
 export type ShopifyPartnerBillingPeriod = 'EVERY_30_DAYS' | 'ANNUAL';
+
+/** A usage meter's totals for the subscription's current billing cycle. */
+export interface ShopifyPartnerMeterUsage {
+  currentBillingCycle: { startTime: Date; endTime: Date } | null;
+  /** Null when the subscription has no item with this event handle. */
+  quantity: number | null;
+  cost: { amount: string; currencyCode: string } | null;
+}
 
 export interface ShopifyPartnerPendingUpdate {
   planHandle: string | null;
+  /** Event handles of the usage meters (tiered-price items). */
+  usageHandles: string[];
   billingPeriod: ShopifyPartnerBillingPeriod;
   legacySubscriptionId: string | null;
 }
@@ -94,10 +120,14 @@ function readDate(value: unknown): Date {
   return date;
 }
 
-function readRecurringHandle(value: unknown): string | null {
+function readItems(value: unknown): {
+  planHandle: string | null;
+  usageHandles: string[];
+} {
   if (!Array.isArray(value)) invalidResponse();
 
   const recurringHandles: Array<string | null> = [];
+  const usageHandles: string[] = [];
   for (const raw of value as unknown[]) {
     const { handle, price } = readObject(raw);
     if (
@@ -109,13 +139,15 @@ function readRecurringHandle(value: unknown): string | null {
     const { __typename: priceType } = readObject(price);
     if (priceType === 'FlatRatePrice') {
       recurringHandles.push(handle);
-    } else if (priceType !== 'TieredPrice') {
+    } else if (priceType === 'TieredPrice') {
+      if (typeof handle === 'string') usageHandles.push(handle);
+    } else {
       invalidResponse();
     }
   }
 
   if (recurringHandles.length > 1) invalidResponse();
-  return recurringHandles[0] ?? null;
+  return { planHandle: recurringHandles[0] ?? null, usageHandles };
 }
 
 function readTerms(
@@ -135,7 +167,7 @@ function readTerms(
   return {
     billingPeriod,
     legacySubscriptionId,
-    planHandle: readRecurringHandle(value.items),
+    ...readItems(value.items),
   };
 }
 
@@ -203,6 +235,66 @@ function decodeSubscription(
   };
 }
 
+function decodeMeterUsage(
+  response: unknown,
+  appGid: string,
+  shopGid: string,
+  eventHandle: string,
+): ShopifyPartnerMeterUsage | null {
+  const envelope = readObject(response);
+  if ('errors' in envelope) {
+    if (!Array.isArray(envelope.errors) || envelope.errors.length === 0)
+      invalidResponse();
+    throw new ShopifyPartnerSubscriptionError(
+      envelope.errors.some(isRateLimitError) ? 'rate_limited' : 'graphql_error',
+    );
+  }
+  const { activeSubscription } = readObject(envelope.data);
+  if (activeSubscription === null) return null;
+  const subscription = readObject(activeSubscription);
+  if (
+    readObject(subscription.app).id !== appGid ||
+    readObject(subscription.shop).id !== shopGid ||
+    !Array.isArray(subscription.items)
+  )
+    invalidResponse();
+  const cycle =
+    subscription.currentBillingCycle === null
+      ? null
+      : readObject(subscription.currentBillingCycle);
+  const meter = (subscription.items as unknown[])
+    .map(readObject)
+    .find((item) => item.handle === eventHandle);
+  if (!meter || meter.usage === null || meter.usage === undefined)
+    return {
+      currentBillingCycle: cycle && {
+        startTime: readDate(cycle.startTime),
+        endTime: readDate(cycle.endTime),
+      },
+      quantity: null,
+      cost: null,
+    };
+  const usage = readObject(meter.usage);
+  const cost = readObject(usage.cost);
+  if (
+    typeof usage.quantity !== 'number' ||
+    !Number.isFinite(usage.quantity) ||
+    typeof cost.amount !== 'string' ||
+    !/^-?\d+(?:\.\d+)?$/.test(cost.amount) ||
+    typeof cost.currencyCode !== 'string' ||
+    !/^[A-Z]{3}$/.test(cost.currencyCode)
+  )
+    invalidResponse();
+  return {
+    currentBillingCycle: cycle && {
+      startTime: readDate(cycle.startTime),
+      endTime: readDate(cycle.endTime),
+    },
+    quantity: usage.quantity,
+    cost: { amount: cost.amount, currencyCode: cost.currencyCode },
+  };
+}
+
 @Injectable()
 export class ShopifyPartnerSubscriptionClient {
   private requestTimes: number[] = [];
@@ -217,6 +309,26 @@ export class ShopifyPartnerSubscriptionClient {
   async getActiveSubscription(
     shopGid: string,
   ): Promise<ShopifyPartnerSubscription | null> {
+    return this.query(ACTIVE_SUBSCRIPTION_QUERY, shopGid, (data, appGid) =>
+      decodeSubscription(data, appGid, shopGid),
+    );
+  }
+
+  /** Usage of one meter (by event handle) in the current Shopify cycle. */
+  async getMeterUsage(
+    shopGid: string,
+    eventHandle: string,
+  ): Promise<ShopifyPartnerMeterUsage | null> {
+    return this.query(METER_USAGE_QUERY, shopGid, (data, appGid) =>
+      decodeMeterUsage(data, appGid, shopGid, eventHandle),
+    );
+  }
+
+  private async query<T>(
+    query: string,
+    shopGid: string,
+    decode: (data: unknown, appGid: string) => T,
+  ): Promise<T> {
     const { partner } = getShopifyAppPricingConfig(this.config);
     if (!partner) throw new ShopifyPartnerSubscriptionError('not_configured');
     if (!SHOP_GID.test(shopGid))
@@ -229,7 +341,7 @@ export class ShopifyPartnerSubscriptionClient {
           .post<unknown>(
             `https://partners.shopify.com/${partner.partnerId}/api/${API_VERSION}/graphql.json`,
             {
-              query: ACTIVE_SUBSCRIPTION_QUERY,
+              query,
               variables: { appId: partner.appGid, shopId: shopGid },
             },
             {
@@ -245,7 +357,7 @@ export class ShopifyPartnerSubscriptionClient {
           )
           .pipe(timeout(REQUEST_TIMEOUT_MS)),
       );
-      return decodeSubscription(data, partner.appGid, shopGid);
+      return decode(data, partner.appGid);
     } catch (error) {
       if (
         (isAxiosError(error) && error.response?.status === 429) ||

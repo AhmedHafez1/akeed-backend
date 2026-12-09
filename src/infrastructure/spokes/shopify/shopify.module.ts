@@ -1,3 +1,4 @@
+import { ShopifyExtraMessages } from './extra-messages/shopify-extra-messages';
 import { Module } from '@nestjs/common';
 import { CapacityRecoveryQueueModule } from '../../../modules/capacity-recovery/capacity-recovery-queue.module';
 import { BullModule } from '@nestjs/bullmq';
@@ -28,6 +29,11 @@ import { SHOPIFY_OFFLINE_CREDENTIALS_QUEUE } from './offline-credentials/shopify
 import { ShopifyOfflineCredentialsProcessor } from './offline-credentials/shopify-offline-credentials.processor';
 import { ShopifyOfflineCredentialsScheduler } from './offline-credentials/shopify-offline-credentials.scheduler';
 import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-offline-credentials.service';
+import { SHOPIFY_USAGE_REPORTING_QUEUE } from './usage-reporting/shopify-usage-reporting.constants';
+import { ShopifyAppEventsClient } from './usage-reporting/shopify-app-events.client';
+import { ShopifyUsageReportingProcessor } from './usage-reporting/shopify-usage-reporting.processor';
+import { ShopifyUsageReportingScheduler } from './usage-reporting/shopify-usage-reporting.scheduler';
+import { ShopifyUsageReportingService } from './usage-reporting/shopify-usage-reporting.service';
 
 @Module({
   imports: [
@@ -40,6 +46,7 @@ import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-
     BullModule.registerQueue({ name: SHOPIFY_SUBSCRIPTION_SYNC_QUEUE }),
     BullModule.registerQueue({ name: SHOPIFY_UNINSTALL_RETENTION_QUEUE }),
     BullModule.registerQueue({ name: SHOPIFY_OFFLINE_CREDENTIALS_QUEUE }),
+    BullModule.registerQueue({ name: SHOPIFY_USAGE_REPORTING_QUEUE }),
   ],
   controllers: [ShopifyController, ShopifyAuthController],
   providers: [
@@ -52,6 +59,11 @@ import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-
     ShopifySubscriptionSyncService,
     ShopifyHostedBillingService,
     ShopifyPartnerSubscriptionClient,
+    ShopifyAppEventsClient,
+    ShopifyUsageReportingService,
+    ShopifyExtraMessages,
+    ShopifyUsageReportingProcessor,
+    ShopifyUsageReportingScheduler,
     ShopifySubscriptionSyncProcessor,
     ShopifySubscriptionSyncScheduler,
     ShopifyUninstallRetentionService,
@@ -65,6 +77,7 @@ import { ShopifyOfflineCredentialsService } from './offline-credentials/shopify-
     ShopifyCommerceModule,
     ShopifyAuthService,
     ShopifyHostedBillingService,
+    ShopifyExtraMessages,
   ],
 })
 export class ShopifyModule {}

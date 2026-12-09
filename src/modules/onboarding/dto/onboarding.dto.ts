@@ -486,6 +486,11 @@ export interface OnboardingBillingPlanDto {
   features: PlanFeature[];
   /** Own-number messages are shown as unlimited (Pro and Scale). */
   ownNumberUnlimited: boolean;
+  /**
+   * The price of one extra message past the allowance, in USD micro-dollars,
+   * on a Shopify plan that has one. Shown on plan cards before checkout.
+   */
+  extraMessageRateMicros?: number;
 }
 
 export interface OnboardingBillingPlansResponseDto {

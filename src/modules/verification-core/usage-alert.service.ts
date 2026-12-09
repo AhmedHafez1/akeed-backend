@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import { UsageAlertsRepository } from '../../infrastructure/database/repositories/usage-alerts.repository';
@@ -21,6 +21,10 @@ import {
   usageAlertLanguage,
   type UsageAlertFacts,
 } from '../../shared/notifications/usage-alert-copy';
+import {
+  EXTRA_MESSAGES_PORT,
+  type ExtraMessagesPort,
+} from '../../shared/ports/extra-messages.port';
 import { toDisplayedBalance } from '../../shared/billing/merchant-credits';
 import { EMAIL_PORT, type EmailPort } from '../../shared/ports/email.port';
 import { readStandaloneCreditBillingConfig } from '../../shared/config/standalone-credit-billing.config';
@@ -61,6 +65,9 @@ export class UsageAlertService {
     private readonly alerts: UsageAlertsRepository,
     private readonly config: ConfigService,
     @Inject(EMAIL_PORT) private readonly email: EmailPort,
+    @Optional()
+    @Inject(EXTRA_MESSAGES_PORT)
+    private readonly extraMessages?: ExtraMessagesPort,
   ) {}
 
   async evaluateOrg(orgId: string): Promise<void> {
@@ -113,6 +120,18 @@ export class UsageAlertService {
       planUsageCycleKey(entitlement.planId, entitlement.periodStart),
     );
     if (!alert) return;
+    if (
+      alert.level === '100' &&
+      (await this.extraMessages?.continuesPastPlanLimit(
+        { id: source.id, orgId: source.orgId },
+        entitlement.planId,
+      ))
+    ) {
+      // Orders keep confirming as extra messages, so "paused" would be wrong.
+      await this.alerts.markEmail(alert.id, 'skipped', 'extra_messages');
+      this.log(alert, source, 'skipped', 'extra_messages');
+      return;
+    }
     await this.deliver(alert, source, {
       level: alert.level,
       storeName: source.storeName ?? null,

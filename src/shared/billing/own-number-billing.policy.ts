@@ -20,7 +20,8 @@
 
 export type SenderKind = 'akeed_system' | 'merchant_own';
 export type ChargeRule = 'standard' | 'fallback';
-export type BillingPool = 'credits' | 'akeed' | 'own_number';
+/** `overage`: a Shopify extra message past the Akeed-number allowance. */
+export type BillingPool = 'credits' | 'akeed' | 'own_number' | 'overage';
 
 /** Displayed credits an Akeed-number send costs on prepaid. */
 export const AKEED_SEND_DISPLAYED_COST = 2;

@@ -64,6 +64,7 @@ describe('ShopifyPartnerSubscriptionClient', () => {
 
     await expect(client.getActiveSubscription(SHOP_GID)).resolves.toEqual({
       planHandle: 'lite',
+      usageHandles: ['future_usage'],
       billingPeriod: 'EVERY_30_DAYS',
       legacySubscriptionId: LEGACY_GID,
       cancelAtEndOfCycle: true,
@@ -74,6 +75,7 @@ describe('ShopifyPartnerSubscriptionClient', () => {
       trialEndsAt: null,
       pendingUpdate: {
         planHandle: 'starter',
+        usageHandles: [],
         billingPeriod: 'EVERY_30_DAYS',
         legacySubscriptionId: null,
       },
@@ -224,5 +226,75 @@ describe('ShopifyPartnerSubscriptionClient', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  describe('getMeterUsage', () => {
+    const usageSubscription = (items: unknown[]) => ({
+      data: {
+        activeSubscription: {
+          app: { id: APP_GID },
+          shop: { id: SHOP_GID },
+          currentBillingCycle: {
+            startTime: '2026-12-01T00:00:00Z',
+            endTime: '2026-12-31T00:00:00Z',
+          },
+          items,
+        },
+      },
+    });
+
+    it('reads the meter usage for the current cycle', async () => {
+      const { client, post } = makeClient(
+        usageSubscription([
+          { handle: 'pro', usage: null },
+          {
+            handle: 'extra-message',
+            usage: {
+              quantity: 12,
+              cost: { amount: '0.3', currencyCode: 'USD' },
+            },
+          },
+        ]),
+      );
+      await expect(
+        client.getMeterUsage(SHOP_GID, 'extra-message'),
+      ).resolves.toEqual({
+        currentBillingCycle: {
+          startTime: new Date('2026-12-01T00:00:00Z'),
+          endTime: new Date('2026-12-31T00:00:00Z'),
+        },
+        quantity: 12,
+        cost: { amount: '0.3', currencyCode: 'USD' },
+      });
+      expect(
+        (post.mock.calls[0] as [string, { query: string }])[1].query,
+      ).toContain('AkeedMeterUsage');
+    });
+
+    it('reports no quantity when the subscription has no such meter', async () => {
+      const { client } = makeClient(
+        usageSubscription([{ handle: 'pro', usage: null }]),
+      );
+      await expect(
+        client.getMeterUsage(SHOP_GID, 'extra-message'),
+      ).resolves.toMatchObject({ quantity: null, cost: null });
+    });
+
+    it('rejects a malformed usage amount', async () => {
+      const { client } = makeClient(
+        usageSubscription([
+          {
+            handle: 'extra-message',
+            usage: {
+              quantity: 1,
+              cost: { amount: '1e3', currencyCode: 'USD' },
+            },
+          },
+        ]),
+      );
+      await expect(
+        client.getMeterUsage(SHOP_GID, 'extra-message'),
+      ).rejects.toMatchObject({ reason: 'invalid_response' });
+    });
   });
 });
