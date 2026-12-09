@@ -56,7 +56,8 @@ describe('extra-message caps', () => {
     ['pro', 25_000_000, null],
     ['pro', 100_000_000, null],
     ['pro', 100_010_000, 'above_max'],
-    ['pro', 20_000, 'below_rate'],
+    ['pro', 990_000, 'below_minimum'],
+    ['lite', 1_000_000, null],
     ['pro', 25_005_000, 'not_whole_cents'],
     ['starter', 5_000_000, 'plan_without_overage'],
   ])('validates %s cap %i as %s', (planId, cap, expected) => {

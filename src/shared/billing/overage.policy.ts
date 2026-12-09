@@ -30,6 +30,9 @@ export type ShopifyOverageReportStatus =
 export const MICROS_PER_USD = 1_000_000;
 const MICROS_PER_CENT = 10_000;
 
+/** The lowest cap a merchant can set, on every plan. */
+export const OVERAGE_CAP_MIN_MICROS = MICROS_PER_USD;
+
 export interface OverageCapLimits {
   defaultMicros: number;
   maxMicros: number;
@@ -57,12 +60,12 @@ export function overageCapLimits(
 export type OverageCapRejection =
   | 'plan_without_overage'
   | 'not_whole_cents'
-  | 'below_rate'
+  | 'below_minimum'
   | 'above_max';
 
 /**
  * Whether a merchant may set `capMicros` on `planId`: whole cents, enough for
- * at least one extra message, and no more than the plan's maximum.
+ * at least the minimum, and no more than the plan's maximum.
  */
 export function validateOverageCap(
   planId: string | null | undefined,
@@ -74,7 +77,8 @@ export function validateOverageCap(
   if (!limits || rate === null) return 'plan_without_overage';
   if (!Number.isSafeInteger(capMicros) || capMicros % MICROS_PER_CENT !== 0)
     return 'not_whole_cents';
-  if (capMicros < rate) return 'below_rate';
+  if (capMicros < Math.max(OVERAGE_CAP_MIN_MICROS, rate))
+    return 'below_minimum';
   if (capMicros > limits.maxMicros) return 'above_max';
   return null;
 }
