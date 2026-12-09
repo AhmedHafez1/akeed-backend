@@ -1,3 +1,4 @@
+import { ShopifyExtraMessageAlerts } from './extra-messages/shopify-extra-message-alerts';
 import { Module } from '@nestjs/common';
 import { CapacityRecoveryQueueModule } from '../../../modules/capacity-recovery/capacity-recovery-queue.module';
 import { BullModule } from '@nestjs/bullmq';
@@ -60,6 +61,7 @@ import { ShopifyUsageReportingService } from './usage-reporting/shopify-usage-re
     ShopifyPartnerSubscriptionClient,
     ShopifyAppEventsClient,
     ShopifyUsageReportingService,
+    ShopifyExtraMessageAlerts,
     ShopifyUsageReportingProcessor,
     ShopifyUsageReportingScheduler,
     ShopifySubscriptionSyncProcessor,
@@ -75,6 +77,7 @@ import { ShopifyUsageReportingService } from './usage-reporting/shopify-usage-re
     ShopifyCommerceModule,
     ShopifyAuthService,
     ShopifyHostedBillingService,
+    ShopifyExtraMessageAlerts,
   ],
 })
 export class ShopifyModule {}

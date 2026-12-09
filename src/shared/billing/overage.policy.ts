@@ -3,6 +3,7 @@ import {
   resolveOverageRateMicros,
   type CountryAllowancePlanId,
 } from './basic-allowance-countries';
+import type { OverageAlertLevel } from './usage-alert.policy';
 
 /**
  * Extra messages for Shopify stores: Akeed-number messages past the included
@@ -164,6 +165,68 @@ export function overageReversalKey(chargeId: string): string {
 export function formatMicrosAsUsd(micros: number): string {
   const cents = Math.floor((micros + MICROS_PER_CENT / 2) / MICROS_PER_CENT);
   return (cents / 100).toFixed(2);
+}
+
+/** A per-message rate in USD: 25000 micros reads 0.025, 40000 reads 0.04. */
+export function formatUsdRate(micros: number): string {
+  const fixed = (micros / MICROS_PER_USD).toFixed(3);
+  return fixed.endsWith('0') ? fixed.slice(0, -1) : fixed;
+}
+
+export type ExtraMessageAlertLevel = OverageAlertLevel;
+
+/** Why a store that is offered extra messages cannot use them right now. */
+export type ExtraMessagePause = 'off' | 'rate_raised';
+
+/**
+ * Which extra-message alerts a store has reached this Akeed period, lowest
+ * first, and whether they speak for the plan's 100% alert. They do whenever
+ * the store can use extra messages or could by switching them on: its orders
+ * keep confirming, or the merchant is told how to make them. A store on a
+ * plan or subscription without them keeps the plan's own 100% alert.
+ */
+export function extraMessageAlertLevels(input: {
+  /** The rollout includes the store and its plan has a rate. */
+  offered: boolean;
+  /** Active App Pricing subscription, not in a free trial. */
+  subscriptionActive: boolean;
+  /** Shopify shows the meter: without it, switching on changes nothing. */
+  metered: boolean;
+  enabled: boolean;
+  rateMicros: number;
+  consentedRateMicros: number | null;
+  capMicros: number | null;
+  allowanceUsedUp: boolean;
+  periodCount: number;
+  periodMicros: number;
+}): {
+  replacesPlanLimit: boolean;
+  levels: ExtraMessageAlertLevel[];
+  pause: ExtraMessagePause | null;
+} {
+  if (!input.offered || !input.subscriptionActive || !input.metered)
+    return { replacesPlanLimit: false, levels: [], pause: null };
+  const pause: ExtraMessagePause | null =
+    !input.enabled || input.capMicros === null
+      ? 'off'
+      : input.consentedRateMicros === null ||
+          input.rateMicros > input.consentedRateMicros
+        ? 'rate_raised'
+        : null;
+  if (pause)
+    return {
+      replacesPlanLimit: true,
+      levels: input.allowanceUsedUp ? ['not_authorized'] : [],
+      pause,
+    };
+  const cap = input.capMicros!;
+  const levels: ExtraMessageAlertLevel[] = [];
+  if (input.periodCount > 0) levels.push('started');
+  if (input.periodCount > 0 && input.periodMicros * 10 >= cap * 9)
+    levels.push('cap_near');
+  if (input.periodCount > 0 && input.periodMicros + input.rateMicros > cap)
+    levels.push('cap_reached');
+  return { replacesPlanLimit: true, levels, pause: null };
 }
 
 /** What the overage gate reads from the store's integration row. */

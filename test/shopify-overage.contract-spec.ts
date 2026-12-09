@@ -8,6 +8,7 @@ import { PeriodicPlanAccounting } from '../src/infrastructure/database/repositor
 import { UsageAccountingRouter } from '../src/infrastructure/database/repositories/usage-accounting.router';
 import { VerificationMessageDispatchesRepository } from '../src/infrastructure/database/repositories/verification-message-dispatches.repository';
 import { ShopifyOverageReportsRepository } from '../src/infrastructure/database/repositories/shopify-overage-reports.repository';
+import { UsageAlertsRepository } from '../src/infrastructure/database/repositories/usage-alerts.repository';
 import { ShopifyOverageAuthorizationsRepository } from '../src/infrastructure/database/repositories/shopify-overage-authorizations.repository';
 import { ShopifyUsageReportingService } from '../src/infrastructure/spokes/shopify/usage-reporting/shopify-usage-reporting.service';
 import type { ShopifyAppEventsClient } from '../src/infrastructure/spokes/shopify/usage-reporting/shopify-app-events.client';
@@ -919,5 +920,34 @@ describe('extra-message settings', () => {
     expect(new Date(row!.promptDismissedAt!).toISOString()).toBe(
       '2026-12-09T10:00:00.000Z',
     );
+  });
+});
+
+describe('extra-message alerts', () => {
+  it('records each level once per store and period, and refuses an unknown level', async () => {
+    const fixture = await store();
+    const alerts = new UsageAlertsRepository(h.db as never);
+    const claim = (level: 'started' | 'cap_near', cycleKey = '2026-12-01') =>
+      alerts.claim({
+        orgId: fixture.orgId,
+        integrationId: fixture.integrationId,
+        kind: 'overage',
+        level,
+        cycleKey,
+      });
+
+    expect(await claim('started')).toEqual(expect.any(String));
+    expect(await claim('started')).toBeNull();
+    expect(await claim('cap_near')).toEqual(expect.any(String));
+    expect(await claim('started', '2026-12-31')).toEqual(expect.any(String));
+    await expect(
+      alerts.claim({
+        orgId: fixture.orgId,
+        integrationId: fixture.integrationId,
+        kind: 'overage',
+        level: '80',
+        cycleKey: '2026-12-01',
+      }),
+    ).rejects.toThrow();
   });
 });
