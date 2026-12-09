@@ -208,8 +208,9 @@ export class ShopifyUsageReportingService {
 
   /**
    * Compares, per store, the extra messages Akeed reported in the store's
-   * current Shopify cycle with the meter usage Shopify shows. A mismatch is
-   * logged for staff; nothing is corrected automatically.
+   * current Shopify cycle with the meter usage Shopify shows. Each result is
+   * kept for the admin dashboard and a mismatch is also logged; nothing is
+   * corrected automatically.
    */
   async reconcile(): Promise<ShopifyUsageReconcileSummary> {
     const summary: ShopifyUsageReconcileSummary = {
@@ -237,6 +238,11 @@ export class ShopifyUsageReportingService {
           summary.skipped += 1;
           continue;
         }
+        await this.reports.recordReconciliation(target, {
+          expectedQuantity: target.expectedQuantity,
+          shopifyQuantity: usage.quantity,
+          at: new Date(),
+        });
         if (Math.abs(usage.quantity - target.expectedQuantity) < 1e-6) {
           summary.matched += 1;
           continue;

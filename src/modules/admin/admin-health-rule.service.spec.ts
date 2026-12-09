@@ -34,6 +34,8 @@ const columns: AdminHealthColumns = {
   uninstallPlanPaid: sql`uninstall_plan_paid`,
   uninstallWasActive: sql`uninstall_was_active`,
   hasPreviousInstall: sql`has_previous_install`,
+  overageReportsStuck: sql`overage_reports_stuck`,
+  overageCountDiffers: sql`overage_count_differs`,
 };
 
 function render(env: Record<string, string> = {}) {
@@ -65,6 +67,7 @@ describe('AdminHealthRuleService', () => {
       'usage_critical',
       'failed_verification_rate',
       'webhook_failures',
+      'extra_messages_billing',
       'reinstalled_without_plan',
       'subscription_blocked',
       'credits_exhausted',
@@ -79,6 +82,7 @@ describe('AdminHealthRuleService', () => {
       'usage_attention',
       'failed_verification_rate',
       'webhook_failures',
+      'extra_messages_billing',
       'auto_confirmation_disabled',
       'credits_low',
       'template_unavailable',
@@ -116,14 +120,14 @@ describe('AdminHealthRuleService', () => {
     const signalCases = /::text END/g;
     const gatedCases = /CASE WHEN uninstalled_at IS NULL AND \(/g;
 
-    expect(count(critical.sql, signalCases)).toBe(12);
-    expect(count(critical.sql, gatedCases)).toBe(11);
+    expect(count(critical.sql, signalCases)).toBe(13);
+    expect(count(critical.sql, gatedCases)).toBe(12);
     expect(critical.sql).toMatch(
       /^array_remove\(ARRAY\[CASE WHEN NOT \(uninstalled_at IS NULL\) AND COALESCE\(uninstall_plan_paid AND uninstall_was_active, false\) THEN/,
     );
 
-    expect(count(attention.sql, signalCases)).toBe(11);
-    expect(count(attention.sql, gatedCases)).toBe(10);
+    expect(count(attention.sql, signalCases)).toBe(12);
+    expect(count(attention.sql, gatedCases)).toBe(11);
     expect(attention.sql).toMatch(
       /^array_remove\(ARRAY\[CASE WHEN NOT \(uninstalled_at IS NULL\) AND NOT COALESCE\(uninstall_plan_paid AND uninstall_was_active, false\) THEN/,
     );

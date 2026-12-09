@@ -40,6 +40,10 @@ export interface AdminHealthColumns {
   uninstallWasActive: SQL;
   /** The current installation follows an earlier, uninstalled one. */
   hasPreviousInstall: SQL;
+  /** Extra-message reports to Shopify failed or are long overdue. */
+  overageReportsStuck: SQL;
+  /** Shopify's meter usage differed from Akeed's count at the last check. */
+  overageCountDiffers: SQL;
 }
 
 /**
@@ -56,6 +60,7 @@ export const ADMIN_HEALTH_SIGNALS = [
   'usage_attention',
   'failed_verification_rate',
   'webhook_failures',
+  'extra_messages_billing',
   'reinstalled_without_plan',
   'subscription_blocked',
   'credits_exhausted',
@@ -168,6 +173,7 @@ export class AdminHealthRuleService {
           [usageCritical, 'usage_critical'],
           [failureCritical, 'failed_verification_rate'],
           [webhookCritical, 'webhook_failures'],
+          [columns.overageReportsStuck, 'extra_messages_billing'],
           [reinstalledWithoutPlan, 'reinstalled_without_plan'],
           [
             sql`${subscriptionBlocked} AND NOT (${reinstalledWithoutPlan})`,
@@ -207,6 +213,10 @@ export class AdminHealthRuleService {
           [
             sql`${webhookAttention} AND NOT (${webhookCritical})`,
             'webhook_failures',
+          ],
+          [
+            sql`${columns.overageCountDiffers} AND NOT (${columns.overageReportsStuck})`,
+            'extra_messages_billing',
           ],
           [sql`NOT ${columns.autoEnabled}`, 'auto_confirmation_disabled'],
           [creditsLow, 'credits_low'],

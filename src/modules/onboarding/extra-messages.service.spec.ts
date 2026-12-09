@@ -128,6 +128,10 @@ describe('ExtraMessagesService', () => {
     ['outside the pilot list', { pilot: 'other.myshopify.com' }],
     ['on Starter', { store: { billingPlanId: 'starter' } }],
     ['on the legacy Billing API', { store: { shopifyHostedBilling: false } }],
+    [
+      'whose subscription predates the meter',
+      { store: { shopifyHostedUsageMetered: false } },
+    ],
     ['uninstalled', { store: { isActive: false } }],
     ['standalone', { store: { platformType: 'standalone' } }],
   ])('offers nothing to a store %s and refuses changes', async (_n, opts) => {

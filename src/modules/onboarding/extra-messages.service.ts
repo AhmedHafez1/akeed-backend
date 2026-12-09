@@ -168,12 +168,18 @@ export class ExtraMessagesService {
     return this.view(store);
   }
 
-  /** The plan's per-message rate when the store is offered extra messages. */
+  /**
+   * The plan's per-message rate when the store is offered extra messages.
+   * Only subscriptions that Shopify shows with the extra-message meter are
+   * offered: one started before the meter keeps today's plan until the
+   * merchant picks a plan again.
+   */
   private offeredRate(store: IntegrationRecord): number | null {
     if (
       store.platformType !== 'shopify' ||
       store.isActive === false ||
       !store.shopifyHostedBilling ||
+      !store.shopifyHostedUsageMetered ||
       !isShopifyOverageOpenFor(
         getShopifyOverageConfig(this.config),
         store.platformStoreUrl,

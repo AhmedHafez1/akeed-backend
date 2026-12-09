@@ -3,7 +3,11 @@ import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { and, asc, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import * as schema from '../index';
 import { DRIZZLE } from '../database.provider';
-import { integrations, shopifyOverageCharges } from '../schema';
+import {
+  integrations,
+  shopifyOverageAuthorizations,
+  shopifyOverageCharges,
+} from '../schema';
 import type { ShopifyOverageReportStatus } from '../../../shared/billing/overage.policy';
 
 export interface ClaimedOverageReport {
@@ -189,5 +193,28 @@ export class ShopifyOverageReportsRepository {
         cycleEndAt: row.cycleEndAt!,
         expectedQuantity: row.reported - row.reversed,
       }));
+  }
+
+  /**
+   * Keeps the latest comparison with Shopify's meter usage on the store's
+   * extra-message settings, where the admin dashboard reads it.
+   */
+  async recordReconciliation(
+    target: Pick<OverageReconciliationTarget, 'integrationId' | 'orgId'>,
+    result: { expectedQuantity: number; shopifyQuantity: number; at: Date },
+  ): Promise<void> {
+    await this.db
+      .update(shopifyOverageAuthorizations)
+      .set({
+        reconciledAt: result.at.toISOString(),
+        reconcileExpectedQuantity: result.expectedQuantity,
+        reconcileShopifyQuantity: result.shopifyQuantity,
+      })
+      .where(
+        and(
+          eq(shopifyOverageAuthorizations.integrationId, target.integrationId),
+          eq(shopifyOverageAuthorizations.orgId, target.orgId),
+        ),
+      );
   }
 }
