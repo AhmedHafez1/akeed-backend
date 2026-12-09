@@ -62,6 +62,7 @@ import { TipsCampaignsRepository } from './repositories/tips-campaigns.repositor
 import { MetaWebhookEventsRepository } from './repositories/meta-webhook-events.repository';
 import { CustomerMessagesRepository } from './repositories/customer-messages.repository';
 import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-reports.repository';
+import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-overage-authorizations.repository';
 
 @Module({
   imports: [ConfigModule],
@@ -124,9 +125,11 @@ import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-
     TipsCampaignsRepository,
     MetaWebhookEventsRepository,
     ShopifyOverageReportsRepository,
+    ShopifyOverageAuthorizationsRepository,
   ],
   exports: [
     ShopifyOverageReportsRepository,
+    ShopifyOverageAuthorizationsRepository,
     CreditUsageRepository,
     WhatsappSenderReadRepository,
     WhatsappSenderAlertsRepository,

@@ -8,6 +8,7 @@ import { PeriodicPlanAccounting } from '../src/infrastructure/database/repositor
 import { UsageAccountingRouter } from '../src/infrastructure/database/repositories/usage-accounting.router';
 import { VerificationMessageDispatchesRepository } from '../src/infrastructure/database/repositories/verification-message-dispatches.repository';
 import { ShopifyOverageReportsRepository } from '../src/infrastructure/database/repositories/shopify-overage-reports.repository';
+import { ShopifyOverageAuthorizationsRepository } from '../src/infrastructure/database/repositories/shopify-overage-authorizations.repository';
 import { ShopifyUsageReportingService } from '../src/infrastructure/spokes/shopify/usage-reporting/shopify-usage-reporting.service';
 import type { ShopifyAppEventsClient } from '../src/infrastructure/spokes/shopify/usage-reporting/shopify-app-events.client';
 import type { ShopifyPartnerSubscriptionClient } from '../src/infrastructure/spokes/shopify/services/shopify-partner-subscription.client';
@@ -811,5 +812,112 @@ describe('extra-message reporting to Shopify', () => {
       .spyOn(reports, 'reconciliationTargets')
       .mockResolvedValueOnce([target!]);
     expect(await off.service.reconcile()).toMatchObject({ mismatched: 1 });
+  });
+});
+
+describe('extra-message settings', () => {
+  const settings = () =>
+    new ShopifyOverageAuthorizationsRepository(h.db as never);
+  const consent = (at: string) => ({
+    capMicros: 40_000_000,
+    rateMicros: 25_000,
+    userId: randomUUID(),
+    at,
+  });
+
+  it('records consent, keeps it when switched off, and records it again', async () => {
+    const fixture = await store();
+    const scope = {
+      integrationId: fixture.integrationId,
+      orgId: fixture.orgId,
+    };
+    const first = consent('2026-12-09T10:00:00.000Z');
+    await settings().enable(scope, first);
+    expect(await settings().find(scope)).toMatchObject({
+      status: 'on',
+      capMicros: 40_000_000,
+      consentedRateMicros: 25_000,
+      consentedByUserId: first.userId,
+    });
+
+    const offBy = randomUUID();
+    await settings().disable(scope, {
+      userId: offBy,
+      at: '2026-12-09T11:00:00.000Z',
+    });
+    expect(await settings().find(scope)).toMatchObject({
+      status: 'off',
+      capMicros: 40_000_000,
+      disabledByUserId: offBy,
+    });
+
+    await settings().enable(scope, {
+      ...consent('2026-12-09T12:00:00.000Z'),
+      capMicros: 10_000_000,
+    });
+    expect(await settings().find(scope)).toMatchObject({
+      status: 'on',
+      capMicros: 10_000_000,
+      disabledAt: null,
+    });
+  });
+
+  it('never reads or changes a store through another organization', async () => {
+    const fixture = await store();
+    const other = await h.merchant(0, 'shopify');
+    const scope = {
+      integrationId: fixture.integrationId,
+      orgId: fixture.orgId,
+    };
+    await settings().enable(scope, consent('2026-12-09T10:00:00.000Z'));
+    const foreign = {
+      integrationId: fixture.integrationId,
+      orgId: other.orgId,
+    };
+
+    expect(await settings().find(foreign)).toBeNull();
+    await settings().disable(foreign, {
+      userId: randomUUID(),
+      at: '2026-12-09T11:00:00.000Z',
+    });
+    await settings().enable(foreign, {
+      ...consent('2026-12-09T11:00:00.000Z'),
+      capMicros: 1_000_000,
+    });
+    await settings().dismissPrompt(foreign, '2026-12-09T11:00:00.000Z');
+    expect(await settings().find(scope)).toMatchObject({
+      status: 'on',
+      capMicros: 40_000_000,
+      promptDismissedAt: null,
+    });
+    expect(await settings().periodUsage(foreign, '2026-12-01')).toEqual({
+      consumed: 0,
+      micros: 0,
+    });
+  });
+
+  it('refuses a new row that pairs a store with another organization', async () => {
+    const fixture = await store();
+    const other = await h.merchant(0, 'shopify');
+    await expect(
+      settings().dismissPrompt(
+        { integrationId: fixture.integrationId, orgId: other.orgId },
+        '2026-12-09T11:00:00.000Z',
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('remembers a dismissed offer without switching anything on', async () => {
+    const fixture = await store();
+    const scope = {
+      integrationId: fixture.integrationId,
+      orgId: fixture.orgId,
+    };
+    await settings().dismissPrompt(scope, '2026-12-09T10:00:00.000Z');
+    const row = await settings().find(scope);
+    expect(row).toMatchObject({ status: 'off', capMicros: null });
+    expect(new Date(row!.promptDismissedAt!).toISOString()).toBe(
+      '2026-12-09T10:00:00.000Z',
+    );
   });
 });
