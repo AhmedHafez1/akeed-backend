@@ -8,8 +8,7 @@ import {
   decideOverageCharge,
   effectiveOverageCapMicros,
   overageStoreState,
-  extraMessageAlertLevels,
-  formatUsdRate,
+  continuesPastPlanLimit,
   formatMicrosAsUsd,
   overageReportKey,
   overageReversalKey,
@@ -263,81 +262,25 @@ describe('overageStoreState', () => {
   });
 });
 
-describe('formatUsdRate', () => {
-  it.each([
-    [25_000, '0.025'],
-    [40_000, '0.04'],
-    [20_000, '0.02'],
-    [30_000, '0.03'],
-  ])('shows %i micros as %s', (micros, text) => {
-    expect(formatUsdRate(micros)).toBe(text);
-  });
-});
-
-describe('extraMessageAlertLevels', () => {
+describe('continuesPastPlanLimit', () => {
   const on = {
-    offered: true,
     subscriptionActive: true,
-    metered: true,
-    enabled: true,
+    authorized: true,
     rateMicros: 25_000,
     consentedRateMicros: 25_000,
-    capMicros: 1_000_000,
-    allowanceUsedUp: true,
-    periodCount: 0,
-    periodMicros: 0,
   };
 
-  it('stays quiet before the first extra message, but speaks for the plan limit', () => {
-    expect(extraMessageAlertLevels(on)).toEqual({
-      replacesPlanLimit: true,
-      levels: [],
-      pause: null,
-    });
+  it('carries on past the plan when switched on at the agreed rate', () => {
+    expect(continuesPastPlanLimit(on)).toBe(true);
+    expect(continuesPastPlanLimit({ ...on, rateMicros: 20_000 })).toBe(true);
   });
 
   it.each([
-    [1, 25_000, ['started']],
-    [36, 900_000, ['started', 'cap_near']],
-    [39, 975_000, ['started', 'cap_near']],
-    [40, 1_000_000, ['started', 'cap_near', 'cap_reached']],
-  ])('after %i extra messages reaches %j', (count, micros, levels) => {
-    expect(
-      extraMessageAlertLevels({
-        ...on,
-        periodCount: count,
-        periodMicros: micros,
-      }).levels,
-    ).toEqual(levels);
-  });
-
-  it('invites a store that has not switched on, only once its allowance is used', () => {
-    const off = { ...on, enabled: false, capMicros: null };
-    expect(extraMessageAlertLevels(off)).toEqual({
-      replacesPlanLimit: true,
-      levels: ['not_authorized'],
-      pause: 'off',
-    });
-    expect(
-      extraMessageAlertLevels({ ...off, allowanceUsedUp: false }).levels,
-    ).toEqual([]);
-  });
-
-  it('asks again when the rate rose above the agreed one', () => {
-    expect(
-      extraMessageAlertLevels({ ...on, rateMicros: 40_000 }),
-    ).toMatchObject({ levels: ['not_authorized'], pause: 'rate_raised' });
-  });
-
-  it.each([
-    ['not offered', { offered: false }],
+    ['switched off or without the meter', { authorized: false }],
     ['in a trial or inactive', { subscriptionActive: false }],
-    ['without the Shopify meter', { metered: false }],
-  ])('leaves the plan alerts alone when %s', (_name, override) => {
-    expect(extraMessageAlertLevels({ ...on, ...override })).toEqual({
-      replacesPlanLimit: false,
-      levels: [],
-      pause: null,
-    });
+    ['above the agreed rate', { rateMicros: 40_000 }],
+    ['with no agreed rate', { consentedRateMicros: null }],
+  ])('stops at the plan limit when %s', (_name, override) => {
+    expect(continuesPastPlanLimit({ ...on, ...override })).toBe(false);
   });
 });

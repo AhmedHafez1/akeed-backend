@@ -8,19 +8,10 @@ import { isBillingStatusActive } from '../utils/billing.util';
  * are told to do about it. Pure rules: the service claims and sends.
  */
 
-export type UsageAlertKind = 'plan_usage' | 'credit_balance' | 'overage';
+export type UsageAlertKind = 'plan_usage' | 'credit_balance';
 export type PlanUsageAlertLevel = '80' | '95' | '100';
 export type CreditAlertLevel = 'low' | 'depleted';
-/** Extra messages past the plan allowance, billed by the store platform. */
-export type OverageAlertLevel =
-  | 'started'
-  | 'cap_near'
-  | 'cap_reached'
-  | 'not_authorized';
-export type UsageAlertLevel =
-  | PlanUsageAlertLevel
-  | CreditAlertLevel
-  | OverageAlertLevel;
+export type UsageAlertLevel = PlanUsageAlertLevel | CreditAlertLevel;
 export type UsageAlertEmailStatus = 'pending' | 'sent' | 'skipped' | 'failed';
 
 /** What unblocks sending: a bigger plan, more credits, or the next period. */

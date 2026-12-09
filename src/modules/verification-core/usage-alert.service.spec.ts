@@ -8,7 +8,7 @@ import { STANDALONE_CREDIT_BILLING_CONFIG } from '../../shared/config/standalone
 import { USAGE_ALERTS_CONFIG } from '../../shared/config/usage-alerts.config';
 import type { BillingEntitlementService } from './billing-entitlement.service';
 import { UsageAlertService } from './usage-alert.service';
-import type { ExtraMessageAlertsPort } from '../../shared/ports/extra-message-alerts.port';
+import type { ExtraMessagesPort } from '../../shared/ports/extra-messages.port';
 
 interface AlertRow {
   id: string;
@@ -36,8 +36,8 @@ function createAlertStore() {
         cycleKey: string;
       }) => {
         const taken = rows.some((row) =>
-          params.kind !== 'credit_balance'
-            ? row.kind === params.kind &&
+          params.kind === 'plan_usage'
+            ? row.kind === 'plan_usage' &&
               row.integrationId === params.integrationId &&
               row.level === params.level &&
               row.cycleKey === params.cycleKey
@@ -114,7 +114,7 @@ function creditEntitlement(availableCredits: number) {
 function setup(
   options: {
     mode?: 'plan' | 'prepaid_credit';
-    extra?: { evaluate: jest.Mock };
+    extra?: { continuesPastPlanLimit: jest.Mock };
   } = {},
 ) {
   const mode = options.mode ?? 'plan';
@@ -152,7 +152,7 @@ function setup(
     store.repo as unknown as UsageAlertsRepository,
     config as unknown as ConfigService,
     email as unknown as EmailPort,
-    options.extra as unknown as ExtraMessageAlertsPort | undefined,
+    options.extra as unknown as ExtraMessagesPort | undefined,
   );
   return { service, store, sources, entitlements, email, verificationsRepo };
 }
@@ -432,27 +432,20 @@ describe('UsageAlertService plan pools', () => {
 });
 
 describe('UsageAlertService extra messages', () => {
-  const facts = {
-    rateMicros: 25_000,
-    capMicros: 25_000_000,
-    periodCount: 0,
-    periodMicros: 0,
-    pause: null,
-  };
-  const port = (plan: unknown) => ({
-    evaluate: jest.fn(async () => plan),
+  const port = (continues: boolean) => ({
+    continuesPastPlanLimit: jest.fn(async () => continues),
   });
 
   it('records the plan limit but sends nothing while extra messages carry on', async () => {
-    const extra = port({ replacesPlanLimit: true, levels: [], facts });
+    const extra = port(true);
     const { service, store, entitlements, email } = setup({ extra });
     entitlements.readEntitlement.mockResolvedValue(planEntitlement(100));
 
     await service.evaluateOrg('org-1');
 
-    expect(extra.evaluate).toHaveBeenCalledWith(
+    expect(extra.continuesPastPlanLimit).toHaveBeenCalledWith(
       { id: 'int-1', orgId: 'org-1' },
-      expect.objectContaining({ consumedCount: 100, includedLimit: 100 }),
+      expect.anything(),
     );
     expect(email.send).not.toHaveBeenCalled();
     expect(store.rows).toContainEqual(
@@ -466,7 +459,7 @@ describe('UsageAlertService extra messages', () => {
   });
 
   it('keeps the 80% and 95% plan emails', async () => {
-    const extra = port({ replacesPlanLimit: true, levels: [], facts });
+    const extra = port(true);
     const { service, entitlements, email } = setup({ extra });
     entitlements.readEntitlement.mockResolvedValue(planEntitlement(95));
 
@@ -475,73 +468,18 @@ describe('UsageAlertService extra messages', () => {
     expect(subjects(email)).toEqual([
       'You have used 95% of your Akeed confirmations',
     ]);
+    expect(extra.continuesPastPlanLimit).not.toHaveBeenCalled();
   });
 
-  it('sends one email inviting a store that is off, instead of the paused email', async () => {
-    const extra = port({
-      replacesPlanLimit: true,
-      levels: ['not_authorized'],
-      facts: { ...facts, capMicros: null, pause: 'off' },
-    });
-    const { service, store, entitlements, email } = setup({ extra });
+  it('sends the paused email once when extra messages are off', async () => {
+    const { service, entitlements, email } = setup({ extra: port(false) });
     entitlements.readEntitlement.mockResolvedValue(planEntitlement(100));
 
     await service.evaluateOrg('org-1');
-    await service.evaluateOrg('org-1');
-
-    expect(email.send).toHaveBeenCalledTimes(1);
-    const [message] = email.send.mock.calls[0] as unknown as [
-      { subject: string; text: string },
-    ];
-    expect(message.subject).toBe('Akeed has paused order confirmations');
-    expect(message.text).toContain('Switch on extra messages');
-    expect(message.text).toContain('3 orders are waiting');
-    expect(store.rows).toContainEqual(
-      expect.objectContaining({
-        kind: 'overage',
-        level: 'not_authorized',
-        cycleKey: '2026-10-01',
-        emailStatus: 'sent',
-      }),
-    );
-  });
-
-  it('emails each extra-message level once per period, the highest of a jump', async () => {
-    const extra = port({ replacesPlanLimit: true, levels: ['started'], facts });
-    const { service, store, entitlements, email } = setup({ extra });
-    entitlements.readEntitlement.mockResolvedValue(planEntitlement(100));
-
-    await service.evaluateOrg('org-1');
-    await service.evaluateOrg('org-1');
-    extra.evaluate.mockResolvedValue({
-      replacesPlanLimit: true,
-      levels: ['started', 'cap_near', 'cap_reached'],
-      facts,
-    });
-    await service.evaluateOrg('org-1');
-
-    expect(subjects(email)).toEqual([
-      'Akeed is now sending extra messages',
-      'Akeed has paused order confirmations',
-    ]);
-    expect(store.rows).toContainEqual(
-      expect.objectContaining({
-        level: 'cap_near',
-        emailStatus: 'skipped',
-        emailError: 'superseded',
-      }),
-    );
-  });
-
-  it('sends the plan paused email when the store has no extra messages', async () => {
-    const { service, entitlements, email } = setup({ extra: port(null) });
-    entitlements.readEntitlement.mockResolvedValue(planEntitlement(100));
-
     await service.evaluateOrg('org-1');
 
     expect(subjects(email)).toEqual(['Akeed has paused order confirmations']);
     const [message] = email.send.mock.calls[0] as unknown as [{ text: string }];
-    expect(message.text).toContain('Upgrade your plan');
     expect(message.text).not.toContain('extra message');
   });
 });

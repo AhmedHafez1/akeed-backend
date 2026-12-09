@@ -13,23 +13,18 @@ import {
   planUsageCycleKey,
   recoveredCreditLevels,
   reportedUsagePools,
-  TOP_BILLING_PLAN_ID,
   type UsageAlertKind,
   type UsageAlertLevel,
 } from '../../shared/billing/usage-alert.policy';
 import {
   buildUsageAlertEmail,
   usageAlertLanguage,
-  type UsageAlertEmail,
   type UsageAlertFacts,
-  type UsageAlertLanguage,
 } from '../../shared/notifications/usage-alert-copy';
-import { buildExtraMessageAlertEmail } from '../../shared/notifications/extra-message-alert-copy';
 import {
-  EXTRA_MESSAGE_ALERTS_PORT,
-  type ExtraMessageAlertsPort,
-} from '../../shared/ports/extra-message-alerts.port';
-import type { ExtraMessageAlertLevel } from '../../shared/billing/overage.policy';
+  EXTRA_MESSAGES_PORT,
+  type ExtraMessagesPort,
+} from '../../shared/ports/extra-messages.port';
 import { toDisplayedBalance } from '../../shared/billing/merchant-credits';
 import { EMAIL_PORT, type EmailPort } from '../../shared/ports/email.port';
 import { readStandaloneCreditBillingConfig } from '../../shared/config/standalone-credit-billing.config';
@@ -71,8 +66,8 @@ export class UsageAlertService {
     private readonly config: ConfigService,
     @Inject(EMAIL_PORT) private readonly email: EmailPort,
     @Optional()
-    @Inject(EXTRA_MESSAGE_ALERTS_PORT)
-    private readonly extraMessages?: ExtraMessageAlertsPort,
+    @Inject(EXTRA_MESSAGES_PORT)
+    private readonly extraMessages?: ExtraMessagesPort,
   ) {}
 
   async evaluateOrg(orgId: string): Promise<void> {
@@ -118,67 +113,36 @@ export class UsageAlertService {
       entitlement.consumedCount,
       entitlement.includedLimit,
     );
-    const cycleKey = planUsageCycleKey(
-      entitlement.planId,
-      entitlement.periodStart,
-    );
-    const extra = await this.extraMessages?.evaluate(
-      { id: source.id, orgId: source.orgId },
-      {
-        planId: entitlement.planId,
-        periodStart: entitlement.periodStart,
-        consumedCount: entitlement.consumedCount,
-        includedLimit: entitlement.includedLimit,
-      },
-    );
     const alert = await this.claimHighest(
       source,
       'plan_usage',
       levels,
-      cycleKey,
+      planUsageCycleKey(entitlement.planId, entitlement.periodStart),
     );
-    if (alert?.level === '100' && extra?.replacesPlanLimit) {
-      // Orders keep confirming as extra messages, or the extra-message alert
-      // says how to make them; "paused" would be wrong or a second email.
+    if (!alert) return;
+    if (
+      alert.level === '100' &&
+      (await this.extraMessages?.continuesPastPlanLimit(
+        { id: source.id, orgId: source.orgId },
+        entitlement.planId,
+      ))
+    ) {
+      // Orders keep confirming as extra messages, so "paused" would be wrong.
       await this.alerts.markEmail(alert.id, 'skipped', 'extra_messages');
       this.log(alert, source, 'skipped', 'extra_messages');
-    } else if (alert) {
-      const facts: UsageAlertFacts = {
-        level: alert.level as UsageAlertFacts['level'],
-        storeName: source.storeName ?? null,
-        used: entitlement.consumedCount,
-        limit: entitlement.includedLimit,
-        pools: reportedUsagePools(entitlement),
-        blockedCount: await blocked(),
-        action: capacityAction({ mode: 'plan', planId: entitlement.planId }),
-        resetDate: entitlement.periodEnd,
-        dashboardUrl: this.dashboardUrl(),
-      };
-      await this.deliver(alert, source, (language) =>
-        buildUsageAlertEmail(language, facts),
-      );
+      return;
     }
-    if (!extra) return;
-    const extraAlert = await this.claimHighest(
-      source,
-      'overage',
-      extra.levels,
-      cycleKey,
-    );
-    if (!extraAlert) return;
-    const blockedCount = await blocked();
-    await this.deliver(extraAlert, source, (language) =>
-      buildExtraMessageAlertEmail(language, {
-        ...extra.facts,
-        level: extraAlert.level as ExtraMessageAlertLevel,
-        storeName: source.storeName ?? null,
-        limit: entitlement.includedLimit,
-        blockedCount,
-        canUpgrade: entitlement.planId !== TOP_BILLING_PLAN_ID,
-        resetDate: entitlement.periodEnd,
-        dashboardUrl: this.dashboardUrl(),
-      }),
-    );
+    await this.deliver(alert, source, {
+      level: alert.level,
+      storeName: source.storeName ?? null,
+      used: entitlement.consumedCount,
+      limit: entitlement.includedLimit,
+      pools: reportedUsagePools(entitlement),
+      blockedCount: await blocked(),
+      action: capacityAction({ mode: 'plan', planId: entitlement.planId }),
+      resetDate: entitlement.periodEnd,
+      dashboardUrl: this.dashboardUrl(),
+    });
   }
 
   private async evaluateCredits(
@@ -220,8 +184,8 @@ export class UsageAlertService {
       CREDIT_ALERT_CYCLE_KEY,
     );
     if (!alert) return;
-    const facts: UsageAlertFacts = {
-      level: alert.level as UsageAlertFacts['level'],
+    await this.deliver(alert, source, {
+      level: alert.level,
       storeName: source.storeName ?? null,
       availableCredits: toDisplayedBalance(
         credits.availableCredits,
@@ -231,10 +195,7 @@ export class UsageAlertService {
       action: 'recharge',
       resetDate: null,
       dashboardUrl: this.dashboardUrl(),
-    };
-    await this.deliver(alert, source, (language) =>
-      buildUsageAlertEmail(language, facts),
-    );
+    });
   }
 
   /**
@@ -269,7 +230,7 @@ export class UsageAlertService {
   private async deliver(
     alert: ClaimedAlert,
     source: IntegrationRecord,
-    build: (language: UsageAlertLanguage) => UsageAlertEmail,
+    facts: UsageAlertFacts,
   ): Promise<void> {
     // A store that reported its own email (Shopify's shop email) is written
     // to there; otherwise the owner's sign-in email, which a store-created
@@ -282,7 +243,10 @@ export class UsageAlertService {
       this.log(alert, source, 'skipped', 'no_recipient');
       return;
     }
-    const message = build(usageAlertLanguage(source.defaultLanguage));
+    const message = buildUsageAlertEmail(
+      usageAlertLanguage(source.defaultLanguage),
+      facts,
+    );
     const result = await this.email.send({
       to: recipient,
       ...message,
