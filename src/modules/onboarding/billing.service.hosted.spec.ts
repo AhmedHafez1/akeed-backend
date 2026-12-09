@@ -142,7 +142,7 @@ describe('BillingService — Shopify App Pricing checkout', () => {
       expect(mocks.hostedBilling.startCheckout).not.toHaveBeenCalled();
     });
 
-    it('refuses a new plan while paid-through days remain in hosted mode', async () => {
+    it("opens Shopify's plan page while paid-through days remain, for the same plan too", async () => {
       const mocks = createMocks('hosted');
       await expect(
         mocks.service.initiateBilling(
@@ -151,11 +151,10 @@ describe('BillingService — Shopify App Pricing checkout', () => {
             billingStatus: 'paid_through',
             paidThroughAt: '2026-12-20T00:00:00.000Z',
           }) as any,
-          'basic',
+          'pro',
         ),
-      ).rejects.toMatchObject({
-        response: { code: 'SHOPIFY_PAID_THROUGH_ACTIVE' },
-      });
+      ).resolves.toEqual({ confirmationUrl: HOSTED_URL });
+      expect(mocks.hostedBilling.startCheckout).toHaveBeenCalledTimes(1);
     });
 
     it('answers 503 for paid checkout while paused', async () => {

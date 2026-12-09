@@ -202,6 +202,33 @@ describe('Shopify App Pricing billing PostgreSQL contract', () => {
     expect(second.shopifyHostedPendingPlanHandle).toBe('starter');
   });
 
+  it('starts a new period on the same plan chosen during paid-through days', async () => {
+    const store = await insertStore({
+      billing_plan_id: 'business',
+      billing_status: 'paid_through',
+      billing_activated_at: '2026-09-13T22:28:12.348Z',
+      paid_through_at: '2026-12-12T22:28:12.348Z',
+    });
+
+    await expect(
+      repo.applyShopifyHostedSubscription(store, {
+        ...LITE_UPDATE,
+        planHandle: 'business',
+        planId: 'business',
+      }),
+    ).resolves.toBe(true);
+
+    const saved = (await repo.findById(store.id))!;
+    expect(saved).toMatchObject({
+      billingPlanId: 'business',
+      billingStatus: 'active',
+      paidThroughAt: null,
+    });
+    expect(new Date(saved.billingActivatedAt!).toISOString()).toBe(
+      LITE_UPDATE.cycleStartAt,
+    );
+  });
+
   it('keeps the activation, and so a Pro allowance floor, when a legacy Pro subscriber moves to hosted pricing', async () => {
     const store = await insertStore({
       billing_plan_id: 'pro',
