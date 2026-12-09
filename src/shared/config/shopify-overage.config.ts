@@ -2,6 +2,9 @@ import type { ConfigService } from '@nestjs/config';
 
 export const SHOPIFY_OVERAGE_CONFIG = 'shopifyOverage';
 
+/** The usage meter's event handle on every paid Shopify plan. */
+export const SHOPIFY_OVERAGE_EVENT_HANDLE = 'extra-message';
+
 /**
  * Shopify extra messages (overage). Off by default; when on, only the shops in
  * the pilot list can use it, unless the list is exactly `*`.
@@ -15,10 +18,14 @@ export interface ShopifyOverageConfig {
    * late "failed" status usually arrives first and nothing has to be reversed.
    */
   reportDelayMs: number;
+  /** App Events API version, such as `2026-10`. */
+  appEventsApiVersion: string;
 }
 
 const SHOP_DOMAIN = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
 const DEFAULT_REPORT_DELAY_MINUTES = 30;
+const DEFAULT_APP_EVENTS_API_VERSION = '2026-10';
+const API_VERSION = /^(?:\d{4}-\d{2}|unstable)$/;
 
 export function parseShopifyOverageConfig(
   config: Record<string, unknown>,
@@ -55,7 +62,19 @@ export function parseShopifyOverageConfig(
       'SHOPIFY_OVERAGE_REPORT_DELAY_MINUTES must be a whole number from 0 to 240.',
     );
 
-  return { enabled, pilotShops, reportDelayMs: delayMinutes * 60_000 };
+  const appEventsApiVersion =
+    read('SHOPIFY_APP_EVENTS_API_VERSION') || DEFAULT_APP_EVENTS_API_VERSION;
+  if (!API_VERSION.test(appEventsApiVersion))
+    throw new Error(
+      'SHOPIFY_APP_EVENTS_API_VERSION must look like 2026-10 or be unstable.',
+    );
+
+  return {
+    enabled,
+    pilotShops,
+    reportDelayMs: delayMinutes * 60_000,
+    appEventsApiVersion,
+  };
 }
 
 export function getShopifyOverageConfig(

@@ -8,6 +8,7 @@ describe('Shopify overage config', () => {
     const config = parseShopifyOverageConfig({});
     expect(config.enabled).toBe(false);
     expect(config.reportDelayMs).toBe(30 * 60_000);
+    expect(config.appEventsApiVersion).toBe('2026-10');
     expect(isShopifyOverageOpenFor(config, 'a.myshopify.com')).toBe(false);
   });
 
@@ -47,6 +48,7 @@ describe('Shopify overage config', () => {
     [{ SHOPIFY_OVERAGE_PILOT_SHOPS: 'shop.com' }],
     [{ SHOPIFY_OVERAGE_REPORT_DELAY_MINUTES: '-1' }],
     [{ SHOPIFY_OVERAGE_REPORT_DELAY_MINUTES: '241' }],
+    [{ SHOPIFY_APP_EVENTS_API_VERSION: '2026/10' }],
   ])('rejects %o at boot', (values) => {
     expect(() => parseShopifyOverageConfig(values)).toThrow();
   });
