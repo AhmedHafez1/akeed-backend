@@ -199,6 +199,28 @@ describe('ShopifyHostedBillingService', () => {
       expect(capacity.request).toHaveBeenCalledWith('org-1', 'plan_activated');
     });
 
+    it('starts a new paid period when the same plan is chosen during paid-through days', async () => {
+      const { service, repo, capacity } = setup({
+        remote: subscription({ planHandle: 'business' }),
+      });
+      await service.refresh(
+        store({
+          billingPlanId: 'business',
+          billingStatus: 'paid_through',
+          paidThroughAt: '2026-12-12T22:28:12.348Z',
+        }),
+      );
+      expect(repo.applyShopifyHostedSubscription).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          planId: 'business',
+          status: 'active',
+          transition: 'plan_change',
+        }),
+      );
+      expect(capacity.request).toHaveBeenCalledWith('org-1', 'plan_activated');
+    });
+
     it('preserves the period of the same live plan and records a waiting downgrade and cancel date', async () => {
       const { service, repo, capacity } = setup({
         remote: subscription({

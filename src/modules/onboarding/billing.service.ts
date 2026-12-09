@@ -222,12 +222,6 @@ export class BillingService {
     }
     const billingPlan = this.billingConfig.resolvePlan(planId);
     const mode = this.checkoutMode(integration);
-    if (mode === 'hosted' && this.isInPaidThrough(integration)) {
-      throw new BadRequestException({
-        code: 'SHOPIFY_PAID_THROUGH_ACTIVE',
-        message: 'Your existing paid period must end before you select a plan.',
-      });
-    }
     if (mode === 'hosted' && options.renew) {
       throw new BadRequestException({
         code: 'SHOPIFY_EARLY_RENEWAL_UNAVAILABLE',

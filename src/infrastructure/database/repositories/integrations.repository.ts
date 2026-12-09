@@ -283,11 +283,18 @@ export class IntegrationsRepository {
     const { observedAt, planHandle, planId, status } = update;
     const hasPlan = planHandle !== null && planId !== null;
     const active = isBillingStatusActive(status);
+    // The same plan starts a new period only when the store had no paid
+    // subscription: paid-through days or a lapsed plan. A live subscriber
+    // keeps its anchor, and with it any grandfathered allowance.
+    const resumesPaidPlan =
+      current.billingStatus === PAID_THROUGH_BILLING_STATUS ||
+      (!isBillingStatusActive(current.billingStatus, current.paidThroughAt) &&
+        current.billingStatus !== 'frozen');
     const startsNewPlan =
       hasPlan &&
       active &&
       update.transition === 'plan_change' &&
-      planId !== current.billingPlanId;
+      (planId !== current.billingPlanId || resumesPaidPlan);
     if (!hasPlan && !current.shopifyHostedBilling) return false;
     if (
       !hasPlan &&
