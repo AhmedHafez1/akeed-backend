@@ -165,12 +165,15 @@ export interface OverageStore {
   paidThroughAt: string | null;
   shopifyHostedBilling: boolean;
   shopifyHostedUsageMetered: boolean;
+  /** Shopify bills no usage during a free trial: it has no billing cycle. */
+  shopifyHostedTrialEndsAt: string | null;
 }
 
 /**
  * The store-side half of `decideOverageCharge`. Extra messages need an
  * installed Shopify store whose App Pricing subscription is active (not
- * paid-through, frozen, cancelled or pending) and lists the usage meter, plus
+ * paid-through, frozen, cancelled, pending or in its free trial) and lists the
+ * usage meter, plus
  * the merchant's own switch with a cap. Legacy Billing API stores have no
  * meter, so they stay on today's limit until their move to App Pricing.
  */
@@ -180,6 +183,7 @@ export function overageStoreState(
     status: ShopifyOverageAuthorizationStatus;
     capMicros: number | null;
   } | null,
+  now: Date = new Date(),
 ): {
   authorized: boolean;
   subscriptionActive: boolean;
@@ -190,7 +194,11 @@ export function overageStoreState(
     store.isActive !== false &&
     store.shopifyHostedBilling &&
     store.billingStatus?.trim().toLowerCase() === 'active' &&
-    !store.paidThroughAt;
+    !store.paidThroughAt &&
+    !(
+      store.shopifyHostedTrialEndsAt &&
+      new Date(store.shopifyHostedTrialEndsAt).getTime() > now.getTime()
+    );
   const authorized =
     authorization?.status === 'on' &&
     authorization.capMicros !== null &&

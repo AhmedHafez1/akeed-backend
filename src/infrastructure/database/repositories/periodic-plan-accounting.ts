@@ -263,7 +263,11 @@ export class PeriodicPlanAccounting {
         ),
       )
       .for('share');
-    const state = overageStoreState(store, authorization ?? null);
+    const state = overageStoreState(
+      store,
+      authorization ?? null,
+      new Date(now),
+    );
     const decision = decideOverageCharge({
       planId: entitlement.planId,
       country: resolveAllowanceCountry(store),

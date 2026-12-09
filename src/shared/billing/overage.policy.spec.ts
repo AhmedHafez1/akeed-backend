@@ -168,6 +168,7 @@ describe('overageStoreState', () => {
     paidThroughAt: null,
     shopifyHostedBilling: true,
     shopifyHostedUsageMetered: true,
+    shopifyHostedTrialEndsAt: null,
   };
   const on = { status: 'on' as const, capMicros: 25_000_000 };
 
@@ -190,10 +191,24 @@ describe('overageStoreState', () => {
     ['legacy Billing API', { shopifyHostedBilling: false }],
     ['standalone', { platformType: 'standalone' }],
     ['uninstalled', { isActive: false }],
+    [
+      'in its Shopify free trial',
+      { shopifyHostedTrialEndsAt: '2999-01-01T00:00:00Z' },
+    ],
   ])('treats a %s store as inactive', (_name, override) => {
     expect(
       overageStoreState({ ...store, ...override }, on).subscriptionActive,
     ).toBe(false);
+  });
+
+  it('allows extra messages once the trial has ended', () => {
+    expect(
+      overageStoreState(
+        { ...store, shopifyHostedTrialEndsAt: '2026-12-01T00:00:00Z' },
+        on,
+        new Date('2026-12-09T00:00:00Z'),
+      ).subscriptionActive,
+    ).toBe(true);
   });
 
   it('needs the meter on the subscription and the merchant switch', () => {

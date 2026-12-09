@@ -496,6 +496,22 @@ describe('extra-message reservation', () => {
     });
   });
 
+  it('keeps the limit during a Shopify free trial', async () => {
+    const fixture = await exhaustedProStore();
+    await h.db
+      .update(tables.integrations)
+      .set({
+        shopifyHostedTrialEndsAt: new Date(
+          Date.now() + 86_400_000,
+        ).toISOString(),
+      })
+      .where(eq(tables.integrations.id, fixture.integrationId));
+    expect((await claimOne(fixture)).result).toMatchObject({
+      outcome: 'blocked',
+      reason: 'plan_limit_reached',
+    });
+  });
+
   it('keeps the limit for a store outside the rollout', async () => {
     // The same database, with the switch off.
     const off = new VerificationMessageDispatchesRepository(
