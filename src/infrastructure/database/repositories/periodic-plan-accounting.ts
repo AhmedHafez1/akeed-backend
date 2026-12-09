@@ -254,6 +254,7 @@ export class PeriodicPlanAccounting {
       .select({
         status: shopifyOverageAuthorizations.status,
         capMicros: shopifyOverageAuthorizations.capMicros,
+        consentedRateMicros: shopifyOverageAuthorizations.consentedRateMicros,
       })
       .from(shopifyOverageAuthorizations)
       .where(

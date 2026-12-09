@@ -18,6 +18,7 @@ const ready = {
   available: true,
   authorized: true,
   subscriptionActive: true,
+  consentedRateMicros: 40_000,
   periodOverageMicros: 0,
 };
 
@@ -112,6 +113,27 @@ describe('decideOverageCharge', () => {
     ).toEqual({ allowed: false, reason });
   });
 
+  it('pauses after a downgrade raises the rate above the agreed one', () => {
+    const pro = { ...ready, country: 'EG', capMicros: 10_000_000 };
+    expect(
+      decideOverageCharge({
+        ...pro,
+        planId: 'lite',
+        consentedRateMicros: 25_000,
+      }),
+    ).toEqual({ allowed: false, reason: 'rate_not_consented' });
+    expect(
+      decideOverageCharge({
+        ...pro,
+        planId: 'business',
+        consentedRateMicros: 25_000,
+      }),
+    ).toEqual({ allowed: true, rateMicros: 20_000 });
+    expect(
+      decideOverageCharge({ ...pro, planId: 'pro', consentedRateMicros: null }),
+    ).toEqual({ allowed: false, reason: 'rate_not_consented' });
+  });
+
   it('applies a downgraded plan maximum to an older, higher cap', () => {
     expect(
       decideOverageCharge({
@@ -170,13 +192,18 @@ describe('overageStoreState', () => {
     shopifyHostedUsageMetered: true,
     shopifyHostedTrialEndsAt: null,
   };
-  const on = { status: 'on' as const, capMicros: 25_000_000 };
+  const on = {
+    status: 'on' as const,
+    capMicros: 25_000_000,
+    consentedRateMicros: 25_000,
+  };
 
   it('authorizes an active App Pricing store with the meter and the switch on', () => {
     expect(overageStoreState(store, on)).toEqual({
       authorized: true,
       subscriptionActive: true,
       capMicros: 25_000_000,
+      consentedRateMicros: 25_000,
     });
   });
 
@@ -215,9 +242,9 @@ describe('overageStoreState', () => {
     expect(
       overageStoreState({ ...store, shopifyHostedUsageMetered: false }, on),
     ).toMatchObject({ authorized: false, capMicros: null });
-    expect(
-      overageStoreState(store, { status: 'off', capMicros: 25_000_000 }),
-    ).toMatchObject({ authorized: false });
+    expect(overageStoreState(store, { ...on, status: 'off' })).toMatchObject({
+      authorized: false,
+    });
     expect(overageStoreState(store, null)).toMatchObject({ authorized: false });
   });
 

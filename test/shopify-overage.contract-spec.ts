@@ -496,6 +496,31 @@ describe('extra-message reservation', () => {
     });
   });
 
+  it('pauses extra messages when a downgrade raises the rate above the agreed one', async () => {
+    const fixture = await exhaustedProStore();
+    await h.db
+      .update(tables.integrations)
+      .set({ billingPlanId: 'lite' })
+      .where(eq(tables.integrations.id, fixture.integrationId));
+    expect((await claimOne(fixture)).result).toMatchObject({
+      outcome: 'blocked',
+      reason: 'plan_limit_reached',
+    });
+
+    await h.db
+      .update(tables.shopifyOverageAuthorizations)
+      .set({ consentedRateMicros: 40_000 })
+      .where(
+        eq(
+          tables.shopifyOverageAuthorizations.integrationId,
+          fixture.integrationId,
+        ),
+      );
+    expect((await claimOne(fixture)).dispatch).toMatchObject({
+      billingPool: 'overage',
+    });
+  });
+
   it('keeps the limit during a Shopify free trial', async () => {
     const fixture = await exhaustedProStore();
     await h.db

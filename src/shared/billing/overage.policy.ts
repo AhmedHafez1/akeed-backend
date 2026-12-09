@@ -100,6 +100,8 @@ export type OverageRefusal =
   | 'unavailable'
   | 'plan_without_overage'
   | 'not_authorized'
+  /** The plan's rate is above the one the merchant agreed to (a downgrade). */
+  | 'rate_not_consented'
   | 'subscription_inactive'
   | 'cap_reached';
 
@@ -122,6 +124,8 @@ export function decideOverageCharge(input: {
   /** An active Shopify subscription: not paid-through, frozen or pending. */
   subscriptionActive: boolean;
   capMicros: number | null;
+  /** The per-message rate the merchant agreed to when switching on. */
+  consentedRateMicros: number | null;
   /** Reserved and settled extra-message charges in this Akeed period. */
   periodOverageMicros: number;
 }): OverageDecision {
@@ -131,6 +135,11 @@ export function decideOverageCharge(input: {
     return { allowed: false, reason: 'plan_without_overage' };
   if (!input.authorized || input.capMicros === null)
     return { allowed: false, reason: 'not_authorized' };
+  if (
+    input.consentedRateMicros === null ||
+    rateMicros > input.consentedRateMicros
+  )
+    return { allowed: false, reason: 'rate_not_consented' };
   if (!input.subscriptionActive)
     return { allowed: false, reason: 'subscription_inactive' };
   const cap = effectiveOverageCapMicros(input.planId, input.capMicros);
@@ -182,12 +191,14 @@ export function overageStoreState(
   authorization: {
     status: ShopifyOverageAuthorizationStatus;
     capMicros: number | null;
+    consentedRateMicros: number | null;
   } | null,
   now: Date = new Date(),
 ): {
   authorized: boolean;
   subscriptionActive: boolean;
   capMicros: number | null;
+  consentedRateMicros: number | null;
 } {
   const subscriptionActive =
     store.platformType === 'shopify' &&
@@ -207,5 +218,6 @@ export function overageStoreState(
     authorized,
     subscriptionActive,
     capMicros: authorized ? authorization.capMicros : null,
+    consentedRateMicros: authorized ? authorization.consentedRateMicros : null,
   };
 }
