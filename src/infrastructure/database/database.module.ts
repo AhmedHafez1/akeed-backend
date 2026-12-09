@@ -61,6 +61,7 @@ import { PlanRequiredNoticesRepository } from './repositories/plan-required-noti
 import { TipsCampaignsRepository } from './repositories/tips-campaigns.repository';
 import { MetaWebhookEventsRepository } from './repositories/meta-webhook-events.repository';
 import { CustomerMessagesRepository } from './repositories/customer-messages.repository';
+import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-reports.repository';
 
 @Module({
   imports: [ConfigModule],
@@ -122,8 +123,10 @@ import { CustomerMessagesRepository } from './repositories/customer-messages.rep
     PlanRequiredNoticesRepository,
     TipsCampaignsRepository,
     MetaWebhookEventsRepository,
+    ShopifyOverageReportsRepository,
   ],
   exports: [
+    ShopifyOverageReportsRepository,
     CreditUsageRepository,
     WhatsappSenderReadRepository,
     WhatsappSenderAlertsRepository,

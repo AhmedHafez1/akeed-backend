@@ -7,6 +7,10 @@ import { standaloneCreditBillingConfigService } from './contracts/standalone-cre
 import { PeriodicPlanAccounting } from '../src/infrastructure/database/repositories/periodic-plan-accounting';
 import { UsageAccountingRouter } from '../src/infrastructure/database/repositories/usage-accounting.router';
 import { VerificationMessageDispatchesRepository } from '../src/infrastructure/database/repositories/verification-message-dispatches.repository';
+import { ShopifyOverageReportsRepository } from '../src/infrastructure/database/repositories/shopify-overage-reports.repository';
+import { ShopifyUsageReportingService } from '../src/infrastructure/spokes/shopify/usage-reporting/shopify-usage-reporting.service';
+import type { ShopifyAppEventsClient } from '../src/infrastructure/spokes/shopify/usage-reporting/shopify-app-events.client';
+import type { ShopifyPartnerSubscriptionClient } from '../src/infrastructure/spokes/shopify/services/shopify-partner-subscription.client';
 import * as tables from '../src/infrastructure/database/schema';
 import {
   overageReportKey,
@@ -529,5 +533,242 @@ describe('extra-message reservation', () => {
       );
     expect(after.billingActivatedAt).toBe(before.billingActivatedAt);
     expect(after.billingPlanId).toBe('pro');
+  });
+});
+
+describe('extra-message reporting to Shopify', () => {
+  const cycleStartAt = new Date(Date.now() - 5 * 86_400_000).toISOString();
+  const cycleEndAt = new Date(Date.now() + 20 * 86_400_000).toISOString();
+  const shopGid = 'gid://shopify/Shop/777';
+  const reports = new ShopifyOverageReportsRepository(h.db as never);
+
+  function reporting(
+    send: (event: { idempotencyKey: string; value: 1 | -1 }) => unknown,
+    meterQuantity?: number,
+  ) {
+    const events = { send: jest.fn(send) };
+    const partner = {
+      getMeterUsage: jest.fn(() =>
+        Promise.resolve({
+          currentBillingCycle: {
+            startTime: new Date(cycleStartAt),
+            endTime: new Date(cycleEndAt),
+          },
+          quantity: meterQuantity ?? 0,
+          cost: { amount: '0.0', currencyCode: 'USD' },
+        }),
+      ),
+    };
+    return {
+      events,
+      partner,
+      service: new ShopifyUsageReportingService(
+        reports,
+        events as unknown as ShopifyAppEventsClient,
+        partner as unknown as ShopifyPartnerSubscriptionClient,
+      ),
+    };
+  }
+
+  const accepted = () =>
+    Promise.resolve({ outcome: 'accepted', replay: false });
+
+  beforeEach(async () => {
+    // Other tests leave charges behind; only this test's charges are due.
+    await h.client.unsafe(
+      `UPDATE shopify_overage_charges SET report_due_at = now() + interval '30 days' WHERE report_status IN ('pending', 'reversal_pending')`,
+    );
+  });
+
+  /** A settled extra message on a store whose Shopify cycle is known. */
+  async function settledCharge() {
+    const fixture = await exhaustedProStore();
+    await h.db
+      .update(tables.integrations)
+      .set({
+        shopifyShopGid: shopGid,
+        shopifyHostedCycleStartAt: cycleStartAt,
+        shopifyHostedCycleEndAt: cycleEndAt,
+      })
+      .where(eq(tables.integrations.id, fixture.integrationId));
+    const { dispatch } = await claimOne(fixture);
+    await h.acceptance(dispatch!);
+    const [charge] = await chargesFor(dispatch!.id);
+    await setCharge(charge.id, {
+      reportDueAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    return { fixture, dispatch: dispatch!, chargeId: charge.id };
+  }
+
+  async function chargeById(id: string) {
+    const [row] = await h.db
+      .select()
+      .from(tables.shopifyOverageCharges)
+      .where(eq(tables.shopifyOverageCharges.id, id));
+    return row;
+  }
+
+  it('reports a due charge once, at its send time', async () => {
+    const { chargeId } = await settledCharge();
+    const { service, events } = reporting(accepted);
+    expect(await service.reportDue()).toMatchObject({
+      claimed: 1,
+      reported: 1,
+    });
+    expect(await service.reportDue()).toMatchObject({ claimed: 0 });
+    const charge = await chargeById(chargeId);
+    expect(charge).toMatchObject({
+      reportStatus: 'reported',
+      reportAttempts: 1,
+      reportDueAt: null,
+    });
+    expect(events.send).toHaveBeenCalledWith({
+      shopGid,
+      idempotencyKey: charge.reportKey,
+      value: 1,
+      timestamp: new Date(charge.settledAt!).toISOString(),
+    });
+  });
+
+  it('gives concurrent workers different charges and leases what they take', async () => {
+    await settledCharge();
+    await settledCharge();
+    const now = new Date();
+    const [a, b] = await Promise.all([
+      reports.claimDue(now, 300_000, 1),
+      reports.claimDue(now, 300_000, 1),
+    ]);
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(1);
+    expect(a[0].id).not.toBe(b[0].id);
+    expect(await reports.claimDue(now, 300_000, 10)).toHaveLength(0);
+    const after = await reports.claimDue(
+      new Date(now.getTime() + 301_000),
+      300_000,
+      10,
+    );
+    expect(after.map((row) => row.reportAttempts)).toEqual([2, 2]);
+  });
+
+  it('backs off after a refusal it can retry', async () => {
+    const { chargeId } = await settledCharge();
+    const { service } = reporting(() =>
+      Promise.resolve({ outcome: 'retry', code: 'rate_limited' }),
+    );
+    const before = Date.now();
+    expect(await service.reportDue()).toMatchObject({ retried: 1 });
+    const charge = await chargeById(chargeId);
+    expect(charge).toMatchObject({
+      reportStatus: 'pending',
+      reportErrorCode: 'rate_limited',
+    });
+    expect(new Date(charge.reportDueAt!).getTime()).toBeGreaterThanOrEqual(
+      before + 55_000,
+    );
+  });
+
+  it('absorbs a charge from a Shopify cycle that already closed', async () => {
+    const { chargeId, fixture } = await settledCharge();
+    await h.db
+      .update(tables.integrations)
+      .set({ shopifyHostedCycleStartAt: new Date().toISOString() })
+      .where(eq(tables.integrations.id, fixture.integrationId));
+    const { service, events } = reporting(accepted);
+    expect(await service.reportDue()).toMatchObject({ absorbed: 1 });
+    expect(events.send).not.toHaveBeenCalled();
+    expect(await chargeById(chargeId)).toMatchObject({
+      reportStatus: 'absorbed',
+      reportErrorCode: 'period_closed',
+    });
+  });
+
+  it('reverses a reported charge whose send failed later', async () => {
+    const { chargeId, dispatch } = await settledCharge();
+    const { service, events } = reporting(accepted);
+    await service.reportDue();
+    await h.dispatches.recordProviderStatus(
+      dispatch.id,
+      'failed',
+      new Date().toISOString(),
+    );
+    expect(await service.reportDue()).toMatchObject({ reversed: 1 });
+    const charge = await chargeById(chargeId);
+    expect(charge).toMatchObject({
+      status: 'released',
+      reportStatus: 'reversed',
+    });
+    expect(
+      events.send.mock.calls.map(([e]) => [e.idempotencyKey, e.value]),
+    ).toEqual([
+      [charge.reportKey, 1],
+      [charge.reversalKey, -1],
+    ]);
+  });
+
+  it('re-sends an unanswered report before reversing it', async () => {
+    const { chargeId, dispatch } = await settledCharge();
+    const failing = reporting(() =>
+      Promise.resolve({ outcome: 'retry', code: 'network' }),
+    );
+    await failing.service.reportDue();
+    await h.dispatches.recordProviderStatus(
+      dispatch.id,
+      'failed',
+      new Date().toISOString(),
+    );
+    expect(await chargeById(chargeId)).toMatchObject({
+      reportStatus: 'reversal_pending',
+    });
+    const { service, events } = reporting(accepted);
+    expect(await service.reportDue()).toMatchObject({ reversed: 1 });
+    const charge = await chargeById(chargeId);
+    expect(
+      events.send.mock.calls.map(([e]) => [e.idempotencyKey, e.value]),
+    ).toEqual([
+      [charge.reportKey, 1],
+      [charge.reversalKey, -1],
+    ]);
+    expect(charge.reportedAt).not.toBeNull();
+  });
+
+  it('turns a report into a reversal when the send fails while it is in flight', async () => {
+    const { chargeId, dispatch } = await settledCharge();
+    const { service } = reporting(async () => {
+      await h.dispatches.recordProviderStatus(
+        dispatch.id,
+        'failed',
+        new Date().toISOString(),
+      );
+      return { outcome: 'accepted', replay: false };
+    });
+    expect(await service.reportDue()).toMatchObject({ superseded: 1 });
+    expect(await chargeById(chargeId)).toMatchObject({
+      status: 'released',
+      reportStatus: 'reversal_pending',
+    });
+    const next = reporting(accepted);
+    expect(await next.service.reportDue()).toMatchObject({ reversed: 1 });
+  });
+
+  it('compares reported extra messages with Shopify meter usage', async () => {
+    const { fixture } = await settledCharge();
+    await reporting(accepted).service.reportDue();
+    const target = (await reports.reconciliationTargets()).find(
+      (row) => row.integrationId === fixture.integrationId,
+    );
+    expect(target).toMatchObject({ expectedQuantity: 1, shopGid });
+    const matching = reporting(accepted, 1);
+    jest
+      .spyOn(reports, 'reconciliationTargets')
+      .mockResolvedValueOnce([target!]);
+    expect(await matching.service.reconcile()).toMatchObject({
+      checked: 1,
+      matched: 1,
+    });
+    const off = reporting(accepted, 2);
+    jest
+      .spyOn(reports, 'reconciliationTargets')
+      .mockResolvedValueOnce([target!]);
+    expect(await off.service.reconcile()).toMatchObject({ mismatched: 1 });
   });
 });

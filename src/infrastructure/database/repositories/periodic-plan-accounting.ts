@@ -69,8 +69,29 @@ function units(cost: number) {
   return sql.raw(String(cost));
 }
 
-function addMs(at: string, ms: number): string {
-  return new Date(new Date(at).getTime() + ms).toISOString();
+/** A send this close to the end of the Shopify cycle is reported early. */
+const CYCLE_END_MARGIN_MS = 15 * 60_000;
+
+/**
+ * When a settled extra message is reported: after the delay, so a late
+ * failure usually arrives first, but before the store's Shopify cycle ends,
+ * because Shopify bills an event only inside the cycle it belongs to.
+ */
+export function overageReportDueAt(
+  sentAt: string,
+  delayMs: number,
+  cycleEndAt: string | null | undefined,
+): string {
+  const due = new Date(sentAt).getTime() + delayMs;
+  const cycleEnd = cycleEndAt ? new Date(cycleEndAt).getTime() : NaN;
+  if (!Number.isFinite(cycleEnd) || cycleEnd <= new Date(sentAt).getTime())
+    return new Date(due).toISOString();
+  return new Date(
+    Math.max(
+      new Date(sentAt).getTime(),
+      Math.min(due, cycleEnd - CYCLE_END_MARGIN_MS),
+    ),
+  ).toISOString();
 }
 
 @Injectable()
@@ -336,20 +357,22 @@ export class PeriodicPlanAccounting {
    */
   async settle(
     tx: CreditTransaction,
-    dispatch: Pick<DispatchRecord, 'id' | 'billingPool'>,
+    dispatch: Pick<DispatchRecord, 'id' | 'integrationId' | 'billingPool'>,
     sentAt: string,
   ): Promise<void> {
     if (dispatch.billingPool !== 'overage') return;
+    const reportDueAt = await this.reportDueAt(
+      tx,
+      dispatch.integrationId,
+      sentAt,
+    );
     await tx
       .update(shopifyOverageCharges)
       .set({
         status: 'settled',
         settledAt: sentAt,
         reportStatus: 'pending',
-        reportDueAt: addMs(
-          sentAt,
-          getShopifyOverageConfig(this.config).reportDelayMs,
-        ),
+        reportDueAt,
         updatedAt: sentAt,
       })
       .where(
@@ -358,6 +381,22 @@ export class PeriodicPlanAccounting {
           eq(shopifyOverageCharges.status, 'reserved'),
         ),
       );
+  }
+
+  private async reportDueAt(
+    tx: CreditTransaction,
+    integrationId: string,
+    at: string,
+  ): Promise<string> {
+    const [store] = await tx
+      .select({ cycleEndAt: integrations.shopifyHostedCycleEndAt })
+      .from(integrations)
+      .where(eq(integrations.id, integrationId));
+    return overageReportDueAt(
+      at,
+      getShopifyOverageConfig(this.config).reportDelayMs,
+      store?.cycleEndAt,
+    );
   }
 
   async release(
@@ -409,7 +448,12 @@ export class PeriodicPlanAccounting {
       .for('update');
     if (!charge)
       throw new Error('Extra-message charge missing while refunding dispatch');
-    const reported = charge.reportStatus === 'reported';
+    // A report that was attempted may have reached Shopify even without an
+    // answer, so it is reversed too; the reversal re-sends the original
+    // first, which Shopify ignores if it already has it.
+    const reported =
+      charge.reportStatus === 'reported' ||
+      (charge.reportStatus === 'pending' && charge.reportAttempts > 0);
     await tx
       .update(shopifyOverageCharges)
       .set({
@@ -498,9 +542,10 @@ export class PeriodicPlanAccounting {
       status: 'settled',
       settledAt: occurredAt,
       reportStatus: 'pending',
-      reportDueAt: addMs(
+      reportDueAt: await this.reportDueAt(
+        tx,
+        previous.integrationId,
         occurredAt,
-        getShopifyOverageConfig(this.config).reportDelayMs,
       ),
       reportKey: overageReportKey(chargeId),
       reversalKey: overageReversalKey(chargeId),
