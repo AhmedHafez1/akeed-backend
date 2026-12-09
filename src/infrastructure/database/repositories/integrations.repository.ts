@@ -59,6 +59,8 @@ export interface ShopifyHostedSubscriptionUpdate {
   pendingPlanHandle?: string | null;
   pendingAt?: string | null;
   cancelAt?: string | null;
+  /** The subscription lists the extra-message usage meter. */
+  usageMetered?: boolean;
 }
 
 const metadataWithoutRenewal = sql`COALESCE(${integrations.metadata}, '{}'::jsonb) - ${RENEWAL_CHECKOUT_METADATA_KEY}::text`;
@@ -315,6 +317,9 @@ export class IntegrationsRepository {
         shopifyHostedPendingPlanHandle: update.pendingPlanHandle ?? null,
         shopifyHostedPendingAt: update.pendingAt ?? null,
         shopifyHostedCancelAt: update.cancelAt ?? null,
+        ...(update.usageMetered === undefined
+          ? {}
+          : { shopifyHostedUsageMetered: update.usageMetered }),
         billingPlanId: hasPlan && active ? planId : current.billingPlanId,
         billingStatus: status,
         billingStatusUpdatedAt: observedAt,

@@ -66,6 +66,8 @@ export interface ShopifyPartnerMeterUsage {
 
 export interface ShopifyPartnerPendingUpdate {
   planHandle: string | null;
+  /** Event handles of the usage meters (tiered-price items). */
+  usageHandles: string[];
   billingPeriod: ShopifyPartnerBillingPeriod;
   legacySubscriptionId: string | null;
 }
@@ -118,10 +120,14 @@ function readDate(value: unknown): Date {
   return date;
 }
 
-function readRecurringHandle(value: unknown): string | null {
+function readItems(value: unknown): {
+  planHandle: string | null;
+  usageHandles: string[];
+} {
   if (!Array.isArray(value)) invalidResponse();
 
   const recurringHandles: Array<string | null> = [];
+  const usageHandles: string[] = [];
   for (const raw of value as unknown[]) {
     const { handle, price } = readObject(raw);
     if (
@@ -133,13 +139,15 @@ function readRecurringHandle(value: unknown): string | null {
     const { __typename: priceType } = readObject(price);
     if (priceType === 'FlatRatePrice') {
       recurringHandles.push(handle);
-    } else if (priceType !== 'TieredPrice') {
+    } else if (priceType === 'TieredPrice') {
+      if (typeof handle === 'string') usageHandles.push(handle);
+    } else {
       invalidResponse();
     }
   }
 
   if (recurringHandles.length > 1) invalidResponse();
-  return recurringHandles[0] ?? null;
+  return { planHandle: recurringHandles[0] ?? null, usageHandles };
 }
 
 function readTerms(
@@ -159,7 +167,7 @@ function readTerms(
   return {
     billingPeriod,
     legacySubscriptionId,
-    planHandle: readRecurringHandle(value.items),
+    ...readItems(value.items),
   };
 }
 

@@ -223,6 +223,41 @@ describe('Shopify App Pricing billing PostgreSQL contract', () => {
     );
   });
 
+  it('records the extra-message meter and clears it, never moving the activation', async () => {
+    const store = await insertStore({
+      billing_plan_id: 'pro',
+      billing_activated_at: '2026-11-01T00:00:00.000Z',
+    });
+    const pro = { ...LITE_UPDATE, planHandle: 'pro', planId: 'pro' as const };
+
+    await repo.applyShopifyHostedSubscription(store, {
+      ...pro,
+      usageMetered: true,
+    });
+    const metered = (await repo.findById(store.id))!;
+    expect(metered.shopifyHostedUsageMetered).toBe(true);
+
+    await repo.applyShopifyHostedSubscription(metered, {
+      ...pro,
+      observedAt: '2026-12-05T10:00:00.000Z',
+      transition: 'preserve',
+    });
+    const untouched = (await repo.findById(store.id))!;
+    expect(untouched.shopifyHostedUsageMetered).toBe(true);
+
+    await repo.applyShopifyHostedSubscription(untouched, {
+      ...pro,
+      observedAt: '2026-12-06T10:00:00.000Z',
+      transition: 'plan_change',
+      usageMetered: false,
+    });
+    const cleared = (await repo.findById(store.id))!;
+    expect(cleared.shopifyHostedUsageMetered).toBe(false);
+    expect(new Date(cleared.billingActivatedAt!).toISOString()).toBe(
+      '2026-11-01T00:00:00.000Z',
+    );
+  });
+
   it('refuses an observation older than the stored one or from a changed row', async () => {
     const store = await insertStore();
     await repo.applyShopifyHostedSubscription(store, LITE_UPDATE);
