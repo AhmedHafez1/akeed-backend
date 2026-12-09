@@ -2980,13 +2980,16 @@ export class VerificationMessageDispatchesRepository {
       }
     }
     if (status === 'failed') {
-      if (dispatch.accountingMode !== 'prepaid_credit')
+      // The customer already received the message, so a later failure
+      // refunds nothing: the allowance or extra message stays used.
+      const reachedCustomer = !!(dispatch.deliveredAt || dispatch.readAt);
+      if (dispatch.accountingMode !== 'prepaid_credit' && !reachedCustomer)
         await this.accounting.periodic.release(tx, dispatch, occurredAt);
       await tx
         .update(verificationMessageDispatches)
         .set({
           failedAt: dispatch.failedAt ?? occurredAt,
-          usageReserved: false,
+          ...(reachedCustomer ? {} : { usageReserved: false }),
           updatedAt: occurredAt,
         })
         .where(eq(verificationMessageDispatches.id, dispatch.id));

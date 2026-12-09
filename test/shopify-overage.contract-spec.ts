@@ -427,6 +427,52 @@ describe('extra-message reservation', () => {
     ]);
   });
 
+  it('refunds nothing when a failure arrives after delivery', async () => {
+    const fixture = await exhaustedProStore();
+    const { dispatch } = await claimOne(fixture);
+    await h.acceptance(dispatch!);
+    await h.dispatches.recordProviderStatus(
+      dispatch!.id,
+      'delivered',
+      new Date().toISOString(),
+    );
+    await h.dispatches.recordProviderStatus(
+      dispatch!.id,
+      'failed',
+      new Date(Date.now() + 1000).toISOString(),
+    );
+    expect(await chargesFor(dispatch!.id)).toEqual([
+      expect.objectContaining({ status: 'settled', reportStatus: 'pending' }),
+    ]);
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      overageConsumed: 1,
+      overageMicros: 25_000,
+    });
+  });
+
+  it('refunds nothing from the allowance when a failure arrives after delivery', async () => {
+    const fixture = await store();
+    const { dispatch } = await claimOne(fixture);
+    await h.acceptance(dispatch!);
+    await h.dispatches.recordProviderStatus(
+      dispatch!.id,
+      'delivered',
+      new Date().toISOString(),
+    );
+    await h.dispatches.recordProviderStatus(
+      dispatch!.id,
+      'failed',
+      new Date(Date.now() + 1000).toISOString(),
+    );
+    const [usage] = await h.db
+      .select()
+      .from(tables.integrationMonthlyUsage)
+      .where(
+        eq(tables.integrationMonthlyUsage.integrationId, fixture.integrationId),
+      );
+    expect(usage.consumedCount).toBe(1);
+  });
+
   it('releases a send without a message id and charges it again if it was accepted', async () => {
     const fixture = await exhaustedProStore();
     const { dispatch } = await claimOne(fixture);
