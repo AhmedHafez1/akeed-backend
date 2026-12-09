@@ -241,6 +241,23 @@ export class ShopifyHostedBillingService {
             (!newPaidPeriod && integration.billingStatus === 'frozen'
               ? 'frozen'
               : 'active'));
+      const usageMetered = subscription.usageHandles.includes(
+        SHOPIFY_OVERAGE_EVENT_HANDLE,
+      );
+      if (handle !== 'starter' && !usageMetered) {
+        // Extra messages stay off until Shopify lists the meter; the handles it
+        // did list tell a renamed meter from one missing on the subscription.
+        this.logger.log(
+          buildBackendLog(ShopifyHostedBillingService.name, {
+            action: 'shopify-hosted-meter-missing',
+            outcome: 'skipped',
+            orgId: integration.orgId,
+            integrationId: integration.id,
+            planHandle: handle,
+            usageHandles: subscription.usageHandles,
+          }),
+        );
+      }
       const allowanceCountryCode = resolveAllowanceCountry(integration);
       const saved = await this.integrationsRepo.applyShopifyHostedSubscription(
         { ...integration, shopifyShopGid: shopGid },
@@ -261,9 +278,7 @@ export class ShopifyHostedBillingService {
           pendingPlanHandle: subscription.pendingUpdate?.planHandle ?? null,
           pendingAt: subscription.pendingUpdate ? cycleEndAt : null,
           cancelAt: subscription.cancelAtEndOfCycle ? cycleEndAt : null,
-          usageMetered: subscription.usageHandles.includes(
-            SHOPIFY_OVERAGE_EVENT_HANDLE,
-          ),
+          usageMetered,
         },
       );
       if (!saved) return 'unavailable';

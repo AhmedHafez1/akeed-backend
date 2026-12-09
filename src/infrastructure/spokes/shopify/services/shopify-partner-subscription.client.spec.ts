@@ -57,6 +57,31 @@ function makeClient(body: unknown, configured = true) {
 }
 
 describe('ShopifyPartnerSubscriptionClient', () => {
+  it('reads a flat-rate extra-message meter as a meter, not a second plan', async () => {
+    const { client } = makeClient({
+      data: {
+        activeSubscription: {
+          ...liteSubscription,
+          items: [
+            recurringItem('basic'),
+            {
+              handle: 'extra-message',
+              price: { __typename: 'FlatRatePrice', amount: '0.03' },
+            },
+          ],
+          pendingUpdate: null,
+        },
+      },
+    });
+
+    await expect(client.getActiveSubscription(SHOP_GID)).resolves.toEqual(
+      expect.objectContaining({
+        planHandle: 'basic',
+        usageHandles: ['extra-message'],
+      }),
+    );
+  });
+
   it('keeps the effective term separate from a scheduled update and binds the app and shop GIDs', async () => {
     const { client, post } = makeClient({
       data: { activeSubscription: liteSubscription },

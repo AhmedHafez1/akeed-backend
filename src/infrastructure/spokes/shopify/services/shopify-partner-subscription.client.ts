@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { isAxiosError } from 'axios';
 import { firstValueFrom, timeout } from 'rxjs';
 import { getShopifyAppPricingConfig } from '../../../../shared/config/shopify-app-pricing.config';
+import { SHOPIFY_OVERAGE_EVENT_HANDLE } from '../../../../shared/config/shopify-overage.config';
 
 const API_VERSION = '2026-10';
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -137,7 +138,11 @@ function readItems(value: unknown): {
       invalidResponse();
     }
     const { __typename: priceType } = readObject(price);
-    if (priceType === 'FlatRatePrice') {
+    // A meter priced at a flat rate per unit comes back as a FlatRatePrice,
+    // like the plan's own charge, so Akeed's meter is known by its handle.
+    if (handle === SHOPIFY_OVERAGE_EVENT_HANDLE) {
+      usageHandles.push(handle);
+    } else if (priceType === 'FlatRatePrice') {
       recurringHandles.push(handle);
     } else if (priceType === 'TieredPrice') {
       if (typeof handle === 'string') usageHandles.push(handle);
