@@ -61,6 +61,10 @@ import {
   SHOPIFY_APP_PRICING_CONFIG,
   parseShopifyAppPricingConfig,
 } from './shopify-app-pricing.config';
+import {
+  SHOPIFY_OVERAGE_CONFIG,
+  parseShopifyOverageConfig,
+} from './shopify-overage.config';
 
 /**
  * Fail-fast validation of the environment the app cannot work without.
@@ -202,5 +206,6 @@ export function validateEnv(
     [WHATSAPP_OWN_NUMBER_CONFIG]: parseWhatsappOwnNumberConfig(config),
     [DATABASE_RESILIENCE_CONFIG]: parseDatabaseResilienceConfig(config),
     [SHOPIFY_APP_PRICING_CONFIG]: parseShopifyAppPricingConfig(config),
+    [SHOPIFY_OVERAGE_CONFIG]: parseShopifyOverageConfig(config),
   };
 }
