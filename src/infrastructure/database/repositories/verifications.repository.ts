@@ -58,6 +58,7 @@ import {
   classifyDeliveryFailure,
   normalizeDeliveryErrorCode,
 } from '../../../shared/verification/delivery-failure.policy';
+import { deletedStoreConfirmationsSum } from './deleted-store-totals.sql';
 
 /** Statuses a merchant may confirm by hand: a message went out, no answer yet. */
 export const MANUALLY_CONFIRMABLE_STATUSES: VerificationStatus[] = [
@@ -697,7 +698,8 @@ export class VerificationsRepository {
   async countCustomerConfirmedProductionOrders(): Promise<number> {
     const [row] = await this.db
       .select({
-        count: sql<number>`count(DISTINCT ${verifications.orderId})::int`,
+        // Stores whose data was deleted still count.
+        count: sql<number>`(count(DISTINCT ${verifications.orderId}) + ${deletedStoreConfirmationsSum})::int`,
       })
       .from(verifications)
       .innerJoin(orders, eq(verifications.orderId, orders.id))

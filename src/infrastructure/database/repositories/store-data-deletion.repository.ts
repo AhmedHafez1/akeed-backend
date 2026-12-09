@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
+import { recordDeletedStoreOrderTotals } from './deleted-store-totals.sql';
 
 /**
  * The store whose data is removed. `platform` + `storeDomain` are the source
@@ -265,6 +266,12 @@ export class StoreDataDeletionRepository {
       // verification_auto_cancellations (+ events), verification_change_requests
       // (+ events, effects), verification_shipping_notifications and
       // customer_messages linked to the verification.
+      // The public order totals keep the store's orders after this.
+      await tx.execute(
+        recordDeletedStoreOrderTotals(
+          sql`SELECT o.id FROM orders o WHERE ${ownedBy('o')}`,
+        ),
+      );
       const verifications = await count(
         tx,
         sql`DELETE FROM verifications WHERE id IN (${storeVerifications}) RETURNING 1`,

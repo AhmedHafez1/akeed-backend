@@ -6778,3 +6778,25 @@ export const depositReceiptRoutingPrompts = pgTable(
   },
   () => [depositServicePolicy('Service role manages deposit routing prompts')],
 ).enableRLS();
+
+/**
+ * Order totals of stores whose data was deleted, so public counts never drop
+ * when a store leaves. Counts only, with no store or customer identifiers.
+ */
+export const deletedStoreOrderTotals = pgTable(
+  'deleted_store_order_totals',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    ordersCount: integer('orders_count').notNull(),
+    confirmedCount: integer('confirmed_count').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    check(
+      'deleted_store_order_totals_counts_check',
+      sql`${table.ordersCount} >= 0 AND ${table.confirmedCount} >= 0`,
+    ),
+  ],
+);
