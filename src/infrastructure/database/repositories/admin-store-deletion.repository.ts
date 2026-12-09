@@ -3,6 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '../index';
 import { DRIZZLE } from '../database.provider';
+import { recordDeletedStoreOrderTotals } from './deleted-store-totals.sql';
 
 /**
  * The facts that decide whether a store may be deleted, as columns over an
@@ -108,6 +109,7 @@ export class AdminStoreDeletionRepository {
       const storeVerifications = sql`SELECT id FROM verifications WHERE order_id IN (${storeOrders})`;
       const storeDispatches = sql`SELECT id FROM verification_message_dispatches WHERE org_id = ${org} OR integration_id = ${params.integrationId}`;
       for (const statement of [
+        recordDeletedStoreOrderTotals(storeOrders),
         sql`DELETE FROM webhook_events WHERE org_id = ${org} OR integration_id = ${params.integrationId} OR order_id IN (${storeOrders})`,
         sql`DELETE FROM verification_service_messages WHERE dispatch_id IN (${storeDispatches})`,
         sql`DELETE FROM credit_reservations WHERE org_id = ${org}`,

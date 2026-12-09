@@ -31,6 +31,7 @@ import {
 import { SYNTHETIC_TEST_ORDER_ID_PREFIX } from '../../../shared/commerce/synthetic-order';
 import { phoneRegion } from '../../../shared/services/phone.service';
 import type { CurrentOrderDetails } from '../../../shared/ports/current-order-source.port';
+import { deletedStoreOrdersSum } from './deleted-store-totals.sql';
 
 function storedOrderTotal(
   value: string | null | undefined,
@@ -217,9 +218,12 @@ export class OrdersRepository {
   constructor(@Inject(DRIZZLE) private db: PostgresJsDatabase<typeof schema>) {}
 
   /** Public aggregate of real orders across all sources and outcomes. */
+  /** Real orders, including those of stores whose data was deleted. */
   async countProductionOrders(): Promise<number> {
     const [row] = await this.db
-      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .select({
+        count: sql<number>`count(*) + ${deletedStoreOrdersSum}`.mapWith(Number),
+      })
       .from(orders)
       .where(
         and(

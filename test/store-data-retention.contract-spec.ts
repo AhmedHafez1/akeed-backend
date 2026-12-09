@@ -544,6 +544,43 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
   });
 
   describe('deleteStoreData', () => {
+    it("keeps a deleted store's real orders and confirmations in the public totals", async () => {
+      const target = await seedStore('tally');
+      const real = `integration_id = '${target.integrationId}' AND NOT is_test AND external_order_id NOT LIKE 'akeed-test-%'`;
+      await client.unsafe(
+        `UPDATE "${namespace}".orders SET is_test = false WHERE integration_id = '${target.integrationId}'`,
+      );
+      await client.unsafe(
+        `UPDATE "${namespace}".verifications SET confirmed_at = now(), confirmation_source = NULL
+          WHERE order_id IN (SELECT id FROM "${namespace}".orders WHERE integration_id = '${target.integrationId}')`,
+      );
+      const realOrders = await countWhere('orders', real);
+      expect(realOrders).toBeGreaterThan(0);
+      const totals = async () => {
+        const [row] = await client.unsafe<
+          { orders: number; confirmed: number }[]
+        >(
+          `SELECT COALESCE(sum(orders_count), 0)::int AS orders, COALESCE(sum(confirmed_count), 0)::int AS confirmed
+             FROM "${namespace}".deleted_store_order_totals`,
+        );
+        return row;
+      };
+      const before = await totals();
+
+      await deletion.deleteStoreData(target, { scope: 'organization' });
+      expect(await totals()).toEqual({
+        orders: before.orders + realOrders,
+        confirmed: before.confirmed + realOrders,
+      });
+
+      // A rerun finds no orders and records nothing more.
+      await deletion.deleteStoreData(target, { scope: 'organization' });
+      expect(await totals()).toEqual({
+        orders: before.orders + realOrders,
+        confirmed: before.confirmed + realOrders,
+      });
+    });
+
     it('removes every row of the store, linked or not, and leaves another store untouched', async () => {
       const target = await seedStore('alpha');
       const other = await seedStore('bravo');

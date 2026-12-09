@@ -25,6 +25,7 @@ beforeAll(async () => {
     tables.billingReconciliationAttempts,
     tables.billingReconciliationFindings,
     tables.paymentPurchases,
+    tables.deletedStoreOrderTotals,
   ];
   for (const table of needed) {
     const name = (table as unknown as Record<symbol, string>)[
