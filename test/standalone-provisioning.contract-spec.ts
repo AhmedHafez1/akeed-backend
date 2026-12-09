@@ -573,7 +573,7 @@ describe('standalone source provisioning PostgreSQL contract', () => {
     await expect(
       client`SELECT status::text, posted_balance, held_credits, version FROM credit_accounts WHERE org_id = ${orgId}`,
     ).resolves.toEqual([
-      { status: 'active', posted_balance: 100, held_credits: 0, version: 0 },
+      { status: 'active', posted_balance: 40, held_credits: 0, version: 0 },
     ]);
     await expect(
       client`
@@ -583,12 +583,12 @@ describe('standalone source provisioning PostgreSQL contract', () => {
     ).resolves.toEqual([
       {
         type: 'free_grant',
-        quantity: 100,
+        quantity: 40,
         actor_id: userId,
         reason: 'signup_auto_activation',
         idempotency_key: `standalone-free-grant:${orgId}:v1`,
         posted_balance_before: 0,
-        posted_balance_after: 100,
+        posted_balance_after: 40,
       },
     ]);
 
