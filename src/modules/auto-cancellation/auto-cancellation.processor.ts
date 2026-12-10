@@ -7,9 +7,11 @@ import {
   AUTO_CANCELLATION_EXECUTE_JOB,
   AUTO_CANCELLATION_QUEUE,
   AUTO_CANCELLATION_SWEEP_JOB,
+  CUSTOMER_CANCELLATION_JOB,
   type AutoCancellationJobPayload,
 } from './auto-cancellation.constants';
 import { AutoCancellationService } from './auto-cancellation.service';
+import { CustomerCancellationService } from './customer-cancellation.service';
 
 /**
  * The worker on the `auto-cancellation` queue. A job that throws is retried
@@ -21,7 +23,10 @@ import { AutoCancellationService } from './auto-cancellation.service';
 export class AutoCancellationProcessor extends WorkerHost {
   private readonly logger = new Logger(AutoCancellationProcessor.name);
 
-  constructor(private readonly autoCancellation: AutoCancellationService) {
+  constructor(
+    private readonly autoCancellation: AutoCancellationService,
+    private readonly customerCancellation: CustomerCancellationService,
+  ) {
     super();
   }
 
@@ -38,7 +43,15 @@ export class AutoCancellationProcessor extends WorkerHost {
         );
         return;
       case AUTO_CANCELLATION_SWEEP_JOB:
-        await this.autoCancellation.sweep();
+        await Promise.all([
+          this.autoCancellation.sweep(),
+          this.customerCancellation.sweep(),
+        ]);
+        return;
+      case CUSTOMER_CANCELLATION_JOB:
+        await this.customerCancellation.process(
+          (job.data as AutoCancellationJobPayload).autoCancellationId,
+        );
         return;
       default:
         this.logger.warn(

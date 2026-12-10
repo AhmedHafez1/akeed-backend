@@ -70,7 +70,7 @@ function textPayload(
 // Mocks
 // ---------------------------------------------------------------------------
 
-function createMocks() {
+function createMocks(customerPhone?: string) {
   const verificationsRepo = {
     findById: jest.fn(),
     findByWaMessageId: jest.fn().mockResolvedValue(undefined),
@@ -87,12 +87,27 @@ function createMocks() {
       .fn()
       .mockResolvedValue({ outcome: 'verification' }),
     recordProviderStatus: jest.fn(),
+    findByProviderMessageId: jest.fn(),
   };
 
   const service = new WhatsAppWebhookService(
     verificationsRepo as any,
     verificationHub as any,
     messageDispatches as any,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    customerPhone
+      ? ({
+          findReplyTargetById: jest.fn().mockResolvedValue({
+            orgId: 'org-1',
+            customerPhone,
+          }),
+        } as never)
+      : undefined,
   );
 
   return { service, verificationsRepo, verificationHub, messageDispatches };
@@ -103,6 +118,58 @@ function createMocks() {
 // ---------------------------------------------------------------------------
 
 describe('WhatsAppWebhookService', () => {
+  it.each([
+    ['button', '201000000001', 'phone-1', 1, true],
+    ['text', '201000000001', 'phone-1', 1, true],
+    ['text', '201000000002', 'phone-1', 1, false],
+    ['text', '201000000001', 'other-sender', 1, false],
+    ['text', '201000000001', 'phone-1', 0, false],
+  ] as const)(
+    'checks Shopify cancellation binding for %s from %s on %s in cycle %s',
+    async (type, from, phoneNumberId, dispatchCycle, allowed) => {
+      const { service, verificationsRepo, messageDispatches } =
+        createMocks('+201000000001');
+      verificationsRepo.findById.mockResolvedValue({
+        id: 'v1',
+        orgId: 'org-1',
+        confirmationCycle: 1,
+        waMessageId: 'outbound',
+      });
+      messageDispatches.findByProviderMessageId.mockResolvedValue({
+        verificationId: 'v1',
+        orgId: 'org-1',
+        confirmationCycle: dispatchCycle,
+        senderPhoneNumberId: 'phone-1',
+        senderKind: 'akeed_system',
+        kind: 'initial',
+        state: 'accepted',
+      });
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      await service.processIncomingOrThrow(
+        wrap({
+          messages: [
+            {
+              id: 'inbound',
+              timestamp,
+              from,
+              type,
+              ...(type === 'button'
+                ? { button: { payload: 'cancel_v1' } }
+                : { text: { body: 'Cancel' }, context: { id: 'outbound' } }),
+            },
+          ],
+        }),
+        {
+          receivingPhoneNumberId: phoneNumberId,
+          replyBindings: { inbound: 'v1' },
+        },
+      );
+      expect(verificationsRepo.updateStatus).toHaveBeenCalledTimes(1);
+      const args = verificationsRepo.updateStatus.mock.calls[0] as unknown[];
+      expect(args[8]).toBe(allowed ? true : undefined);
+    },
+  );
+
   // ---- Status updates (delivered / read / failed) ----
 
   describe('status updates', () => {

@@ -44,6 +44,7 @@ import {
 } from '../../../shared/verification/change-request.policy';
 import type { CustomerReplyIntent } from '../../../shared/verification/customer-reply-intent';
 import { isTerminalStatus } from '../../../shared/verification/verification-lifecycle';
+import { queueCustomerCancellationInTx } from './customer-cancellations.repository';
 import { customerRecipientHash } from '../../../shared/messaging/change-request-messaging';
 import { buildVerificationLifecyclePayload } from './verifications.repository';
 import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
@@ -811,6 +812,8 @@ export class VerificationChangeRequestsRepository {
           verificationId: verification.id,
           intent: input.intent,
         });
+      if (input.intent === 'canceled')
+        await queueCustomerCancellationInTx(tx, verification);
       const request = await lockOpenRequest(tx, verification.id);
       if (
         request &&

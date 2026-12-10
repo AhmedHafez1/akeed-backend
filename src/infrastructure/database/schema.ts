@@ -796,6 +796,15 @@ export const integrations = pgTable(
     // safety rule holds. Restock and customer notice apply where the store
     // lets Akeed choose them (Shopify).
     autoCancelEnabled: boolean('auto_cancel_enabled').default(false).notNull(),
+    customerCancellationMode: text('customer_cancellation_mode')
+      .$type<
+        import('../../shared/verification/customer-cancellation').CustomerCancellationMode
+      >()
+      .default('tag_order')
+      .notNull(),
+    customerCancellationRevision: integer('customer_cancellation_revision')
+      .default(0)
+      .notNull(),
     autoCancelRestock: boolean('auto_cancel_restock').default(true).notNull(),
     autoCancelNotifyCustomer: boolean('auto_cancel_notify_customer')
       .default(false)
@@ -4769,6 +4778,65 @@ export const verificationReplyEvents = pgTable(
  * verification: the unique key is what stops a second attempt, and the
  * status is claimed under a row lock before the store is asked.
  */
+export const verificationCustomerCancellations = pgTable(
+  'verification_customer_cancellations',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    integrationId: uuid('integration_id').notNull(),
+    orderId: uuid('order_id').notNull().unique(),
+    verificationId: uuid('verification_id').notNull(),
+    revision: integer().notNull(),
+    status: text()
+      .$type<
+        import('../../shared/verification/customer-cancellation').CustomerCancellationStatus
+      >()
+      .default('queued')
+      .notNull(),
+    reason: text(),
+    nextCheckAt: timestamp('next_check_at', {
+      withTimezone: true,
+      mode: 'string',
+    })
+      .defaultNow()
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+    submittedAt: timestamp('submitted_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.integrationId, table.orgId],
+      foreignColumns: [integrations.id, integrations.orgId],
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.orderId, table.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+    }).onDelete('cascade'),
+    index('verification_customer_cancellations_due_idx')
+      .on(table.nextCheckAt)
+      .where(sql`${table.status} IN ('queued', 'submitted')`),
+    index('verification_customer_cancellations_org_idx').on(
+      table.orgId,
+      table.verificationId,
+    ),
+    pgPolicy('Service role manages customer cancellations', {
+      for: 'all',
+      to: ['service_role'],
+      using: sql`true`,
+      withCheck: sql`true`,
+    }),
+  ],
+).enableRLS();
+
 export const verificationAutoCancellations = pgTable(
   'verification_auto_cancellations',
   {

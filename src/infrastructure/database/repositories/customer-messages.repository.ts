@@ -93,7 +93,7 @@ export class CustomerMessagesRepository {
     return rows[0];
   }
 
-  private async byId(id: string): Promise<ReplyTarget | undefined> {
+  async findReplyTargetById(id: string): Promise<ReplyTarget | undefined> {
     if (!UUID.test(id)) return undefined;
     const rows = await this.db.execute<ReplyTarget>(sql`
       SELECT v.id, v.org_id AS "orgId", v.order_id AS "orderId", o.customer_phone AS "customerPhone"
@@ -152,7 +152,9 @@ export class CustomerMessagesRepository {
     const button = resolveButtonPayload(
       message.button?.payload ?? message.interactive?.button_reply?.id ?? '',
     );
-    let target = button ? await this.byId(button.verificationId) : undefined;
+    let target = button
+      ? await this.findReplyTargetById(button.verificationId)
+      : undefined;
     const quoted = message.context?.id
       ? await this.findQuoted(message.context.id)
       : undefined;
@@ -165,7 +167,7 @@ export class CustomerMessagesRepository {
       return deny('foreign_verification');
     if (!target) target = quoted;
     if (saved?.verificationId && !target)
-      target = await this.byId(saved.verificationId);
+      target = await this.findReplyTargetById(saved.verificationId);
     if (target && !target.customerPhone) return deny('redacted_customer');
     const orgId = route.orgId ?? target?.orgId;
     if (saved && orgId !== saved.orgId) return deny('foreign_message_identity');

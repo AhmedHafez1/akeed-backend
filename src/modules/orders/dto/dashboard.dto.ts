@@ -131,6 +131,10 @@ type DepositSummaryDto = ReturnType<
 
 export interface VerificationListItemDto {
   deposit?: DepositSummaryDto;
+  customer_cancellation?: {
+    status: 'pending' | 'verified' | 'failed' | 'stopped';
+    reason: string | null;
+  } | null;
   capabilities: VerificationRowCapability[];
   cancellation_operation?: CommerceOutcomeOperationResult;
   /**

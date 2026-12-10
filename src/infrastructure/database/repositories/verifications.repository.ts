@@ -24,6 +24,8 @@ import type {
 } from '../../../shared/shipping/shipping-notification.types';
 import { DRIZZLE } from '../database.provider';
 import { insertOrderOutcomeWebhookEvent } from './outbound-webhook-outbox';
+import { queueCustomerCancellationInTx } from './customer-cancellations.repository';
+import { AUTO_CANCEL_COMMITTED_STATUSES } from '../../../shared/verification/auto-cancel.policy';
 import { openDepositForConfirmInTx } from './verification-deposits.repository';
 import type { DepositPlan } from '../../../shared/deposits/deposit-plan';
 import {
@@ -34,6 +36,7 @@ import {
   orderImportRows,
   orders,
   verificationShippingNotifications,
+  verificationAutoCancellations,
   webhookEvents,
 } from '../schema';
 import {
@@ -1117,6 +1120,7 @@ export class VerificationsRepository {
      * same transaction. Used only when it was computed for the expected cycle.
      */
     deposit?: DepositPlan,
+    trustedCustomerCancellation = false,
   ) {
     const now = new Date().toISOString();
     const eventTs = toIsoTimestamp(eventTimestamp);
@@ -1163,6 +1167,24 @@ export class VerificationsRepository {
         extraUpdates?.cancellationSource === 'customer');
     if (customerAnswer) {
       return await this.db.transaction(async (tx) => {
+        if (trustedCustomerCancellation && status === 'canceled') {
+          await tx
+            .select({ id: verifications.id })
+            .from(verifications)
+            .where(eq(verifications.id, id))
+            .for('update');
+          const [automatic] = await tx
+            .select({ status: verificationAutoCancellations.status })
+            .from(verificationAutoCancellations)
+            .where(eq(verificationAutoCancellations.verificationId, id));
+          if (
+            automatic &&
+            (AUTO_CANCEL_COMMITTED_STATUSES as readonly string[]).includes(
+              automatic.status,
+            )
+          )
+            return [];
+        }
         const rows = await this.statusUpdate(
           tx,
           id,
@@ -1183,6 +1205,8 @@ export class VerificationsRepository {
             verificationId: id,
             intent: status,
           });
+        if (rows[0] && trustedCustomerCancellation && status === 'canceled')
+          await queueCustomerCancellationInTx(tx, rows[0]);
         return rows;
       });
     }

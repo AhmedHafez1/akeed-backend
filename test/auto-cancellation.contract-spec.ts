@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { SQL } from 'drizzle-orm';
+import { eq, SQL } from 'drizzle-orm';
 import { getTableConfig, PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -10,6 +10,18 @@ import * as schema from '../src/infrastructure/database';
 import { VerificationAutoCancellationsRepository } from '../src/infrastructure/database/repositories/verification-auto-cancellations.repository';
 import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { AutoCancellationService } from '../src/modules/auto-cancellation/auto-cancellation.service';
+import { CustomerCancellationService } from '../src/modules/auto-cancellation/customer-cancellation.service';
+import {
+  CustomerCancellationsRepository,
+  queueCustomerCancellationInTx,
+} from '../src/infrastructure/database/repositories/customer-cancellations.repository';
+import { IntegrationsRepository } from '../src/infrastructure/database/repositories/integrations.repository';
+import { ConfigService } from '@nestjs/config';
+import type {
+  CommerceCancellationInspection,
+  CommerceOutcomeDispatchCommand,
+  CommerceOutcomeOperationResult,
+} from '../src/shared/commerce/commerce-outcome';
 
 /**
  * Automatic cancellation over PostgreSQL: the migration and its constraints,
@@ -200,6 +212,7 @@ beforeAll(async () => {
     tables.commerceOutcomeSyncs,
     // Read by the snapshot and the Needs action rule (migration 0092).
     tables.verificationChangeRequests,
+    tables.verificationShippingNotifications,
   ])
     await scaffold(table);
   // The new columns came from the scaffold; drop them so the migration adds
@@ -210,6 +223,9 @@ beforeAll(async () => {
   `);
   await migrate('0075_auto_cancel_unanswered.sql');
   await migrate('0075_auto_cancel_unanswered.sql');
+  await client.unsafe(`ALTER TABLE integrations DROP COLUMN customer_cancellation_mode,
+    DROP COLUMN customer_cancellation_revision;`);
+  await migrate('0123_customer_cancellations.sql');
 
   await db
     .insert(tables.organizations)
@@ -228,6 +244,185 @@ beforeAll(async () => {
 afterAll(async () => {
   await client`DROP SCHEMA IF EXISTS ${client(namespace)} CASCADE`;
   await client.end();
+});
+
+describe('customer-requested Shopify cancellation', () => {
+  const customerRepo = new CustomerCancellationsRepository(db as never);
+  const integrationsRepo = new IntegrationsRepository(
+    db as never,
+    new ConfigService(),
+  );
+  const preference = { orgId, acknowledgmentAvailable: false };
+
+  async function queue(verificationId: string) {
+    await db.transaction(async (tx) => {
+      const [verification] = await tx
+        .select()
+        .from(tables.verifications)
+        .where(eq(tables.verifications.id, verificationId))
+        .for('update');
+      await queueCustomerCancellationInTx(tx, verification);
+    });
+    return (
+      await customerRepo.findByVerificationIds(orgId, [verificationId])
+    )[0];
+  }
+
+  function worker() {
+    const inspectForCancellation = jest
+      .fn<
+        Promise<CommerceCancellationInspection>,
+        [CommerceOutcomeDispatchCommand]
+      >()
+      .mockResolvedValue({ state: 'cancellable' });
+    const dispatch = jest
+      .fn<
+        Promise<CommerceOutcomeOperationResult>,
+        [CommerceOutcomeDispatchCommand]
+      >()
+      .mockImplementation((command) =>
+        Promise.resolve(
+          command.action === 'customer_cancellation'
+            ? { status: 'applied' }
+            : { status: 'retryable_failure', errorCode: 'source_unavailable' },
+        ),
+      );
+    const producer = { enqueueCustomerCancellation: jest.fn() };
+    return {
+      process: new CustomerCancellationService(
+        customerRepo,
+        { inspectForCancellation, dispatch } as never,
+        producer as never,
+      ),
+      inspectForCancellation,
+      dispatch,
+    };
+  }
+
+  it('defaults to tagging and stores one request per order across concurrent replies', async () => {
+    const verificationId = await seedNoReply();
+    expect(await queue(verificationId)).toBeUndefined();
+    await integrationsRepo.updateById(
+      integrationId,
+      { customerCancellationMode: 'cancel_in_shopify' },
+      preference,
+    );
+    const rows = await Promise.all([
+      queue(verificationId),
+      queue(verificationId),
+    ]);
+    expect(rows[0].id).toBe(rows[1].id);
+    expect(
+      await customerRepo.findByVerificationIds(randomUUID(), [verificationId]),
+    ).toEqual([]);
+  });
+
+  it('submits once even after an uncertain response and verifies from the order', async () => {
+    await integrationsRepo.updateById(
+      integrationId,
+      { customerCancellationMode: 'cancel_in_shopify' },
+      preference,
+    );
+    const { id } = await queue(await seedNoReply());
+    const { process, dispatch, inspectForCancellation } = worker();
+    await Promise.all([process.process(id), process.process(id)]);
+    expect(
+      dispatch.mock.calls
+        .filter(([command]) => command.action === 'customer_store_cancellation')
+        .map(([command]) => command.cancellation),
+    ).toMatchObject([{ restock: true, notifyCustomer: false }]);
+    const pending = await customerRepo.findById(id);
+    expect(pending?.status).toBe('submitted');
+    if (!pending) throw new Error('Expected a submitted cancellation');
+    await customerRepo.advance(pending, { nextCheckAt: ago(1_000) });
+    inspectForCancellation.mockResolvedValue({ state: 'already_canceled' });
+    await process.process(id);
+    expect((await customerRepo.findById(id))?.status).toBe('verified');
+    expect(
+      dispatch.mock.calls.filter(
+        ([command]) => command.action === 'customer_store_cancellation',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each(['paid', 'fulfilled', 'not_cod'] as const)(
+    'keeps the tag and makes no cancellation for %s',
+    async (reason) => {
+      await integrationsRepo.updateById(
+        integrationId,
+        { customerCancellationMode: 'cancel_in_shopify' },
+        preference,
+      );
+      const { id } = await queue(await seedNoReply());
+      const { process, dispatch, inspectForCancellation } = worker();
+      inspectForCancellation.mockResolvedValue({
+        state: 'not_cancellable',
+        reason,
+      });
+      await process.process(id);
+      expect(dispatch.mock.calls.map(([command]) => command.action)).toEqual([
+        'customer_cancellation',
+      ]);
+      expect(await customerRepo.findById(id)).toMatchObject({
+        status: 'failed',
+        reason,
+      });
+    },
+  );
+
+  it('does not resume a stopped request after the merchant opts back in', async () => {
+    await integrationsRepo.updateById(
+      integrationId,
+      { customerCancellationMode: 'cancel_in_shopify' },
+      preference,
+    );
+    const { id } = await queue(await seedNoReply());
+    await integrationsRepo.updateById(
+      integrationId,
+      { customerCancellationMode: 'tag_order' },
+      preference,
+    );
+    await integrationsRepo.updateById(
+      integrationId,
+      { customerCancellationMode: 'cancel_in_shopify' },
+      preference,
+    );
+    const { process, dispatch } = worker();
+    await process.process(id);
+    expect(dispatch.mock.calls.map(([command]) => command.action)).toEqual([
+      'customer_cancellation',
+    ]);
+    expect(await customerRepo.findById(id)).toMatchObject({
+      status: 'stopped',
+      reason: 'setting_changed',
+    });
+  });
+
+  it('keeps the tag and shows a definitive Shopify rejection', async () => {
+    await integrationsRepo.updateById(
+      integrationId,
+      { customerCancellationMode: 'cancel_in_shopify' },
+      preference,
+    );
+    const { id } = await queue(await seedNoReply());
+    const { process, dispatch } = worker();
+    dispatch
+      .mockResolvedValueOnce({ status: 'applied' })
+      .mockResolvedValueOnce({
+        status: 'permanent_failure',
+        errorCode: 'remote_rejected',
+      });
+    await process.process(id);
+    await process.process(id);
+    expect(dispatch.mock.calls.map(([command]) => command.action)).toEqual([
+      'customer_cancellation',
+      'customer_store_cancellation',
+    ]);
+    expect(await customerRepo.findById(id)).toMatchObject({
+      status: 'failed',
+      reason: 'remote_rejected',
+    });
+  });
 });
 
 describe('auto-cancellation against PostgreSQL', () => {

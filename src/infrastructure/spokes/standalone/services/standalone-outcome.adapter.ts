@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
-  COMMERCE_OUTCOME_ACTIONS,
+  COMMON_COMMERCE_OUTCOME_ACTIONS,
   type CommerceCancellationInspection,
   type CommerceOutcomeAdapter,
   type CommerceOutcomeAdapterRequest,
@@ -14,7 +14,7 @@ import {
 @Injectable()
 export class StandaloneOutcomeAdapter implements CommerceOutcomeAdapter {
   readonly platformType = 'standalone';
-  readonly capabilities = new Set(COMMERCE_OUTCOME_ACTIONS);
+  readonly capabilities = new Set(COMMON_COMMERCE_OUTCOME_ACTIONS);
   readonly requiresActiveConnection = false;
 
   execute(

@@ -577,6 +577,12 @@ export class IntegrationsRepository {
     preference?: { orgId: string; acknowledgmentAvailable: boolean },
   ) {
     const nextUpdates = { ...updates };
+    const cancellationRevision =
+      nextUpdates.customerCancellationMode === 'tag_order'
+        ? {
+            customerCancellationRevision: sql`${integrations.customerCancellationRevision} + CASE WHEN ${integrations.customerCancellationMode} <> 'tag_order' THEN 1 ELSE 0 END`,
+          }
+        : {};
     // A completed checkout or a plan without a Shopify subscription can
     // no longer use the previous checkout as renewal evidence.
     if (
@@ -592,7 +598,11 @@ export class IntegrationsRepository {
       );
     }
 
-    if (preference && typeof nextUpdates.acknowledgmentEnabled === 'boolean') {
+    if (
+      preference &&
+      (typeof nextUpdates.acknowledgmentEnabled === 'boolean' ||
+        nextUpdates.customerCancellationMode !== undefined)
+    ) {
       const enabled = nextUpdates.acknowledgmentEnabled;
       // Determine consent time from the locked value, not a stale settings read.
       delete nextUpdates.acknowledgmentEnabledAt;
@@ -613,11 +623,14 @@ export class IntegrationsRepository {
           .update(integrations)
           .set({
             ...nextUpdates,
-            ...acknowledgmentPreferenceUpdates(
-              source.enabled,
-              enabled,
-              preference.acknowledgmentAvailable,
-            ),
+            ...(typeof enabled === 'boolean'
+              ? acknowledgmentPreferenceUpdates(
+                  source.enabled,
+                  enabled,
+                  preference.acknowledgmentAvailable,
+                )
+              : {}),
+            ...cancellationRevision,
             updatedAt: new Date().toISOString(),
           })
           .where(

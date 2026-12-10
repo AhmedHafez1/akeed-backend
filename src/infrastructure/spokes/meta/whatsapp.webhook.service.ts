@@ -250,6 +250,71 @@ export class WhatsAppWebhookService {
       : undefined;
   }
 
+  private async matchesCustomerCancellation(
+    message: WhatsAppMessageDto,
+    options: WebhookRunOptions,
+    verification: NonNullable<
+      Awaited<ReturnType<VerificationsRepository['findById']>>
+    >,
+  ): Promise<boolean> {
+    const phoneNumberId =
+      options.receivingSender?.phoneNumberId ?? options.receivingPhoneNumberId;
+    const timestamp = Number(message.timestamp);
+    if (
+      !this.customerMessages ||
+      !phoneNumberId ||
+      !message.id ||
+      !Number.isFinite(timestamp) ||
+      timestamp <= 0 ||
+      timestamp * 1000 > Date.now() + 60_000 ||
+      options.replyBindings?.[message.id] !== verification.id
+    )
+      return false;
+
+    const target = await this.customerMessages.findReplyTargetById(
+      verification.id,
+    );
+    const recipient = customerRecipientHash(message.from);
+    if (
+      !target?.customerPhone ||
+      target.orgId !== verification.orgId ||
+      !recipient
+    )
+      return false;
+    const context = message.context?.id ?? verification.waMessageId;
+    if (!context) return false;
+    const dispatch =
+      await this.messageDispatches.findByProviderMessageId(context);
+    if (!dispatch) {
+      return (
+        !options.receivingSender &&
+        context === verification.waMessageId &&
+        verification.confirmationCycle === LEGACY_CONFIRMATION_CYCLE &&
+        recipient === customerRecipientHash(target.customerPhone)
+      );
+    }
+    return (
+      dispatch.verificationId === verification.id &&
+      dispatch.orgId === target.orgId &&
+      dispatch.state === 'accepted' &&
+      (dispatch.kind === 'initial' || dispatch.kind === 'follow_up') &&
+      dispatch.confirmationCycle === verification.confirmationCycle &&
+      (dispatch.senderPhoneNumberId === phoneNumberId ||
+        (!dispatch.senderPhoneNumberId &&
+          !options.receivingSender &&
+          dispatch.senderKind === 'akeed_system')) &&
+      (options.receivingSender
+        ? dispatch.senderKind === 'merchant_own' &&
+          dispatch.senderConnectionId ===
+            options.receivingSender.connectionId &&
+          dispatch.senderConnectionGeneration ===
+            options.receivingSender.signupGeneration
+        : dispatch.senderKind === 'akeed_system') &&
+      recipient ===
+        (dispatch.recipientHash ?? customerRecipientHash(target.customerPhone))
+    );
+  }
+
   /**
    * A typed reply that quotes an open verification's message but
    * reads as no answer. The reply is stored without its text and one nudge
@@ -855,6 +920,18 @@ export class WhatsAppWebhookService {
         newStatus,
         existing?.orgId,
       );
+      const trustedCustomerCancellation =
+        newStatus === 'canceled' && existing
+          ? await this.matchesCustomerCancellation(message, options, existing)
+          : false;
+      const replyOptions: [
+        deposit?: DepositPlan,
+        trustedCancellation?: boolean,
+      ] = trustedCustomerCancellation
+        ? [undefined, true]
+        : deposit
+          ? [deposit]
+          : [];
       const rows = await this.verificationsRepo.updateStatus(
         verificationId,
         newStatus,
@@ -863,7 +940,7 @@ export class WhatsAppWebhookService {
         extraUpdates,
         undefined,
         existing?.confirmationCycle ?? LEGACY_CONFIRMATION_CYCLE,
-        ...(deposit ? [deposit] : []),
+        ...replyOptions,
       );
 
       // A retry finishes what the run before it left: the answer is saved, so

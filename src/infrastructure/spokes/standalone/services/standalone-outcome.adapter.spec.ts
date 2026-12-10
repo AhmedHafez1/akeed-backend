@@ -1,8 +1,8 @@
-import { COMMERCE_OUTCOME_ACTIONS } from '../../../../shared/commerce/commerce-outcome';
+import { COMMON_COMMERCE_OUTCOME_ACTIONS } from '../../../../shared/commerce/commerce-outcome';
 import { StandaloneOutcomeAdapter } from './standalone-outcome.adapter';
 
 describe('StandaloneOutcomeAdapter', () => {
-  it.each(COMMERCE_OUTCOME_ACTIONS)(
+  it.each(COMMON_COMMERCE_OUTCOME_ACTIONS)(
     'records %s locally without requiring an active commerce connection',
     async (action) => {
       const adapter = new StandaloneOutcomeAdapter();

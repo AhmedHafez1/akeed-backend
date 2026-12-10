@@ -282,6 +282,7 @@ export class ShopifyApiService {
       restock: true,
       notifyCustomer: false,
     },
+    timeoutMs?: number,
   ): Promise<{ jobId?: string }> {
     const orderGid = toOrderGid(externalOrderId);
 
@@ -298,6 +299,7 @@ export class ShopifyApiService {
           options.staffNote ??
           'Canceled by Akeed after no reply to COD verification.',
       },
+      timeoutMs,
     );
 
     throwIfGraphQLErrors(
@@ -328,11 +330,13 @@ export class ShopifyApiService {
   async getOrderCancellationState(
     integration: CommerceOutcomeConnection,
     externalOrderId: string,
+    timeoutMs?: number,
   ): Promise<ShopifyOrderCancellationState | null> {
     const response = await this.executeGraphql<OrderCancellationStateResponse>(
       integration,
       ORDER_CANCELLATION_STATE_QUERY,
       { id: toOrderGid(externalOrderId) },
+      timeoutMs,
     );
     throwIfGraphQLErrors(response.data.errors, 'Shopify order read errors');
     return response.data.data?.order ?? null;

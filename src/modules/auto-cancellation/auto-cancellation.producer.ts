@@ -10,6 +10,7 @@ import {
   AUTO_CANCELLATION_CONFIRM_JOB,
   AUTO_CANCELLATION_EXECUTE_JOB,
   AUTO_CANCELLATION_QUEUE,
+  CUSTOMER_CANCELLATION_JOB,
   autoCancellationJobId,
   type AutoCancellationJobPayload,
 } from './auto-cancellation.constants';
@@ -35,19 +36,30 @@ export class AutoCancellationProducer {
     await this.add(AUTO_CANCELLATION_CONFIRM_JOB, autoCancellationId, at);
   }
 
+  async enqueueCustomerCancellation(id: string, at: Date): Promise<void> {
+    await this.add(CUSTOMER_CANCELLATION_JOB, id, at);
+  }
+
   private async add(
     name: string,
     autoCancellationId: string,
     at: Date,
   ): Promise<void> {
-    const kind = name === AUTO_CANCELLATION_CONFIRM_JOB ? 'confirm' : 'execute';
+    const jobId =
+      name === CUSTOMER_CANCELLATION_JOB
+        ? `customer-cancel-${autoCancellationId}-${at.getTime()}`
+        : autoCancellationJobId(
+            autoCancellationId,
+            name === AUTO_CANCELLATION_CONFIRM_JOB ? 'confirm' : 'execute',
+            at,
+          );
     try {
       await this.queue.add(
         name,
         { autoCancellationId },
         {
           ...DEFAULT_QUEUE_JOB_OPTIONS,
-          jobId: autoCancellationJobId(autoCancellationId, kind, at),
+          jobId,
           delay: Math.max(0, at.getTime() - Date.now()),
         },
       );
