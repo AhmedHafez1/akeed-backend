@@ -109,6 +109,97 @@ describe('ShopifySubscriptionSyncService', () => {
     expect(summary).toMatchObject({ checked: 1, corrected: 0, held: 1 });
   });
 
+  it.each(['cancelled', 'canceled'])(
+    'holds a store already marked %s that Shopify bills through a newer subscription',
+    async (billingStatus) => {
+      const { service, integrationsRepo, billing } = setup([
+        makeStore({ billingStatus }),
+      ]);
+      billing.getAppSubscriptionStatus.mockResolvedValue({
+        id: SUB,
+        status: billingStatus.toUpperCase(),
+      });
+      billing.listActiveAppSubscriptions.mockResolvedValue([
+        { id: 'gid://shopify/AppSubscription/NEWER', status: 'ACTIVE' },
+      ]);
+
+      const summary = await service.reconcileAll();
+
+      expect(
+        integrationsRepo.reconcileShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
+      expect(summary).toMatchObject({
+        checked: 1,
+        held: 1,
+        unchanged: 0,
+        corrected: 0,
+      });
+    },
+  );
+
+  it.each([
+    ['has no active subscription', []],
+    [
+      'lists only the stored subscription',
+      [{ id: SUB, status: 'ACTIVE' as const }],
+    ],
+  ])(
+    'leaves a cancelled store unchanged when Shopify %s',
+    async (_case, active) => {
+      const { service, integrationsRepo, billing } = setup([
+        makeStore({ billingStatus: 'cancelled' }),
+      ]);
+      billing.getAppSubscriptionStatus.mockResolvedValue({
+        id: SUB,
+        status: 'CANCELLED',
+      });
+      billing.listActiveAppSubscriptions.mockResolvedValue(active);
+
+      const summary = await service.reconcileAll();
+
+      expect(
+        integrationsRepo.reconcileShopifySubscriptionStatus,
+      ).not.toHaveBeenCalled();
+      expect(summary).toMatchObject({ unchanged: 1, held: 0, corrected: 0 });
+    },
+  );
+
+  it('leaves a cancelled store unchanged when the replacement lookup returns 402', async () => {
+    const { service, integrationsRepo, billing } = setup([
+      makeStore({ billingStatus: 'cancelled' }),
+    ]);
+    billing.getAppSubscriptionStatus.mockResolvedValue({
+      id: SUB,
+      status: 'CANCELLED',
+    });
+    billing.listActiveAppSubscriptions.mockRejectedValue(PAYMENT_REQUIRED);
+
+    const summary = await service.reconcileAll();
+
+    expect(
+      integrationsRepo.reconcileShopifySubscriptionStatus,
+    ).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ unchanged: 1, held: 0, failed: 0 });
+  });
+
+  it('does not hold a cancelled store whose billing callback landed meanwhile', async () => {
+    const { service, integrationsRepo, billing } = setup([
+      makeStore({ billingStatus: 'cancelled' }),
+    ]);
+    billing.getAppSubscriptionStatus.mockResolvedValue({
+      id: SUB,
+      status: 'CANCELLED',
+    });
+    integrationsRepo.findByPlatformDomain.mockImplementation(() =>
+      makeStore({ shopifySubscriptionId: 'gid://shopify/AppSubscription/NEW' }),
+    );
+
+    const summary = await service.reconcileAll();
+
+    expect(billing.listActiveAppSubscriptions).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ ignored: 1, held: 0 });
+  });
+
   it('leaves a store untouched when its active subscriptions cannot be read', async () => {
     const { service, integrationsRepo, billing } = setup([makeStore()]);
     billing.getAppSubscriptionStatus.mockResolvedValue({

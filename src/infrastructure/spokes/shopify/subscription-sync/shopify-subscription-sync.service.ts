@@ -5,6 +5,7 @@ import {
   buildBackendLog,
   normalizeError,
 } from '../../../../shared/logging/backend-log.util';
+import { isSubscriptionCancellation } from '../../../../shared/billing/subscription-renewal.policy';
 import { IntegrationsRepository } from '../../../database/repositories/integrations.repository';
 import { ShopifyBillingAdapter } from '../services/shopify-billing.adapter';
 import { ShopifyBillingWebhookService } from '../services/shopify-billing-webhook.service';
@@ -127,7 +128,11 @@ export class ShopifySubscriptionSyncService {
           });
         let shopFrozen = remote === null;
         let remoteStatus = remote ? normalize(remote.status) : 'frozen';
-        if (!shopFrozen && remoteStatus === normalize(store.billingStatus)) {
+        const matches =
+          !shopFrozen && remoteStatus === normalize(store.billingStatus);
+        // A cancellation that matches can still hide a replacement, when the
+        // cancel webhook was saved and the billing callback never ran.
+        if (matches && !isSubscriptionCancellation(remoteStatus)) {
           summary.unchanged += 1;
           continue;
         }
@@ -182,6 +187,10 @@ export class ShopifySubscriptionSyncService {
             );
             continue;
           }
+        }
+        if (matches && !shopFrozen) {
+          summary.unchanged += 1;
+          continue;
         }
 
         const currentStatus = normalize(current.billingStatus);
