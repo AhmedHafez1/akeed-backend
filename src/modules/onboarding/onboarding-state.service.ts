@@ -229,6 +229,12 @@ export class OnboardingStateService {
     if (payload.autoCancelEnabled !== undefined) {
       updates.autoCancelEnabled = payload.autoCancelEnabled;
     }
+    if (
+      payload.customerCancellationMode !== undefined &&
+      integration.platformType === 'shopify'
+    ) {
+      updates.customerCancellationMode = payload.customerCancellationMode;
+    }
     if (payload.autoCancelRestock !== undefined) {
       updates.autoCancelRestock = payload.autoCancelRestock;
     }
@@ -402,7 +408,8 @@ export class OnboardingStateService {
     }
 
     const updated =
-      payload.acknowledgmentEnabled !== undefined
+      payload.acknowledgmentEnabled !== undefined ||
+      updates.customerCancellationMode !== undefined
         ? await this.integrationsRepo.updateById(integration.id, updates, {
             orgId: user.orgId,
             acknowledgmentAvailable: this.switches().acknowledgment,
@@ -777,6 +784,12 @@ export class OnboardingStateService {
       escalationDelayMinutes:
         integration.escalationDelayMinutes ?? DEFAULT_ESCALATION_DELAY_MINUTES,
       autoCancelEnabled: integration.autoCancelEnabled === true,
+      ...(integration.platformType === 'shopify'
+        ? {
+            customerCancellationMode:
+              integration.customerCancellationMode ?? 'tag_order',
+          }
+        : {}),
       autoCancelRestock: integration.autoCancelRestock !== false,
       autoCancelNotifyCustomer: integration.autoCancelNotifyCustomer === true,
       quietHoursEnabled:

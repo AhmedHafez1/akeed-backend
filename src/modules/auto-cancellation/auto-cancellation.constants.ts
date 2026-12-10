@@ -15,6 +15,7 @@ export const AUTO_CANCELLATION_QUEUE = 'auto-cancellation';
 
 export const AUTO_CANCELLATION_EXECUTE_JOB = 'auto_cancel.execute';
 export const AUTO_CANCELLATION_CONFIRM_JOB = 'auto_cancel.confirm';
+export const CUSTOMER_CANCELLATION_JOB = 'customer_cancel.process';
 export const AUTO_CANCELLATION_SWEEP_JOB = 'auto_cancel.sweep';
 export const AUTO_CANCELLATION_SWEEP_SCHEDULER = 'auto-cancellation-sweep';
 export const AUTO_CANCELLATION_SWEEP_EVERY_MS = 5 * 60_000;

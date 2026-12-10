@@ -21,6 +21,7 @@ import { TemplateMessageService } from '../template-registry/template-message.se
 import { UsageAlertService } from './usage-alert.service';
 import { CapacityRecoveryQueueModule } from '../capacity-recovery/capacity-recovery-queue.module';
 import { OutboundWebhookQueueModule } from '../outbound-webhooks/outbound-webhook-queue.module';
+import { AutoCancellationQueueModule } from '../auto-cancellation/auto-cancellation-queue.module';
 
 function extractProviderToken(provider: Provider): InjectionToken {
   if (typeof provider === 'function') {
@@ -43,6 +44,7 @@ export class VerificationCoreModule {
         VerificationAutomationQueueModule,
         CapacityRecoveryQueueModule,
         OutboundWebhookQueueModule,
+        AutoCancellationQueueModule,
         ...config.imports,
       ],
       providers: [

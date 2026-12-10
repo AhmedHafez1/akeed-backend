@@ -373,6 +373,7 @@ export interface ShopifyOrderCancellationState {
   closed: boolean;
   displayFinancialStatus: string | null;
   displayFulfillmentStatus: string | null;
+  paymentGatewayNames?: string[];
 }
 
 export type OrderCancellationStateResponse = GraphQLResponse<{
@@ -386,6 +387,7 @@ export const ORDER_CANCELLATION_STATE_QUERY = `
       closed
       displayFinancialStatus
       displayFulfillmentStatus
+      paymentGatewayNames
     }
   }
 `;

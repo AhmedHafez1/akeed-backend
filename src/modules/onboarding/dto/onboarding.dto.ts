@@ -8,6 +8,10 @@ import { BILLING_PLAN_IDS } from '../../../shared/billing/billing-plan';
 import type { BillingManagement } from '../../../shared/billing/entitlement';
 import type { SourceSetupDto } from '../../../shared/commerce/source-setup';
 import {
+  CUSTOMER_CANCELLATION_MODES,
+  type CustomerCancellationMode,
+} from '../../../shared/verification/customer-cancellation';
+import {
   IsArray,
   IsObject,
   IsBoolean,
@@ -185,6 +189,10 @@ export class UpdateOnboardingSettingsDto {
   @IsOptional()
   @IsBoolean()
   autoCancelEnabled?: boolean;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(CUSTOMER_CANCELLATION_MODES)
+  customerCancellationMode?: CustomerCancellationMode;
 
   /** Restock the items of an automatically canceled order (Shopify). */
   @IsOptional()
@@ -429,6 +437,7 @@ export interface OnboardingStateDto {
   escalationEnabled: boolean;
   escalationDelayMinutes: number;
   autoCancelEnabled: boolean;
+  customerCancellationMode?: CustomerCancellationMode;
   autoCancelRestock: boolean;
   autoCancelNotifyCustomer: boolean;
   quietHoursEnabled: boolean;

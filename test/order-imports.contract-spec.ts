@@ -301,6 +301,8 @@ describe('order imports PostgreSQL contract', () => {
       migration.startsWith('0116_') ||
       (migration.startsWith('0111_') &&
         !statement.includes('ALTER TABLE "orders"')) ||
+      (migration.startsWith('0123_') &&
+        !statement.includes('ALTER TABLE integrations')) ||
       migration.startsWith('0112_') ||
       migration.startsWith('0113_') ||
       migration.startsWith('0118_') ||
@@ -444,6 +446,7 @@ describe('order imports PostgreSQL contract', () => {
         '0114_lyd_order_totals.sql',
         '0115_lite_plan.sql',
         '0116_legacy_plan_features_backfill.sql',
+        '0123_customer_cancellations.sql',
       ]) {
         for (const statement of readFileSync(
           resolve(__dirname, '../drizzle', migration),

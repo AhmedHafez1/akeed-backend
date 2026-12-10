@@ -61,6 +61,10 @@ import { CommerceOutcomeRegistryService } from '../commerce-outcomes/commerce-ou
 import { CommerceOutcomeSyncsRepository } from '../../infrastructure/database/repositories/commerce-outcome-syncs.repository';
 import { VerificationAutoCancellationsRepository } from '../../infrastructure/database/repositories/verification-auto-cancellations.repository';
 import {
+  CustomerCancellationsRepository,
+  type CustomerCancellationRow,
+} from '../../infrastructure/database/repositories/customer-cancellations.repository';
+import {
   VerificationChangeRequestsRepository,
   type ChangeRequestEffectRow,
   type ChangeRequestRow,
@@ -355,6 +359,8 @@ export class VerificationsService {
     @Optional()
     private readonly config?: ConfigService,
     @Optional() private readonly deposits?: DepositWorkflowRepository,
+    @Optional()
+    private readonly customerCancellations?: CustomerCancellationsRepository,
   ) {}
 
   async listByOrg(
@@ -512,6 +518,7 @@ export class VerificationsService {
       changeRequestOf,
       shippingOf,
       deposits,
+      customerCancellations,
     ] = await Promise.all([
       this.outcomeSyncs?.findByCorrelationIds(orgId, verificationIds) ?? [],
       this.loadCustomerHistory(orgId, items),
@@ -520,7 +527,26 @@ export class VerificationsService {
       this.loadChangeRequests(orgId, verificationIds),
       this.loadShipping(orgId, verificationIds),
       this.deposits?.forList(orgId, verificationIds),
+      this.customerCancellations?.findByVerificationIds(
+        orgId,
+        verificationIds,
+      ) ?? Promise.resolve<CustomerCancellationRow[]>([]),
     ]);
+    const customerCancellationByVerification = new Map(
+      customerCancellations.map(
+        (row) =>
+          [
+            row.verificationId,
+            {
+              status:
+                row.status === 'queued' || row.status === 'submitted'
+                  ? ('pending' as const)
+                  : row.status,
+              reason: row.reason,
+            },
+          ] as const,
+      ),
+    );
     timings.enrichMs = Date.now() - enrichStartedAt;
     const autoCancelOf = (verificationId: string) =>
       autoCancelRows.find((row) => row.verificationId === verificationId);
@@ -603,6 +629,13 @@ export class VerificationsService {
           cancellation_source: isHeldRow(verification)
             ? null
             : (verification.cancellationSource ?? null),
+          ...(customerCancellationByVerification.has(verification.id)
+            ? {
+                customer_cancellation: customerCancellationByVerification.get(
+                  verification.id,
+                ),
+              }
+            : {}),
           canceled_in_store:
             verification.status === 'canceled' &&
             this.readCancellationOperation(verification.metadata) !== undefined,

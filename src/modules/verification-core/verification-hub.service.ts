@@ -12,6 +12,8 @@ import { CreditEligibilityService } from './credit-eligibility.service';
 import { AdminStoreLifecyclesRepository } from '../../infrastructure/database/repositories/admin-store-lifecycles.repository';
 import { VerificationAutomationProducer } from '../verification-automation/verification-automation.producer';
 import { OutboundWebhookProducer } from '../outbound-webhooks/outbound-webhook.producer';
+import { AutoCancellationProducer } from '../auto-cancellation/auto-cancellation.producer';
+import { CustomerCancellationsRepository } from '../../infrastructure/database/repositories/customer-cancellations.repository';
 import { adjustForQuietHours } from '../../shared/utils/quiet-hours.util';
 import { isSendFailureReason } from '../../shared/verification/verification-lifecycle';
 import { isCapacityBlockReason } from '../../shared/verification/capacity-block';
@@ -89,6 +91,10 @@ export class VerificationHubService {
     private readonly usageAlerts?: UsageAlertService,
     @Optional()
     private readonly outboundWebhooks?: OutboundWebhookProducer,
+    @Optional()
+    private readonly customerCancellations?: CustomerCancellationsRepository,
+    @Optional()
+    private readonly cancellationQueue?: AutoCancellationProducer,
   ) {}
 
   async handleNewOrder(
@@ -457,6 +463,22 @@ export class VerificationHubService {
         verification.orgId,
         options,
       );
+      if (
+        status === 'canceled' &&
+        this.customerCancellations &&
+        this.cancellationQueue
+      ) {
+        const [request] =
+          await this.customerCancellations.findByVerificationIds(
+            verification.orgId,
+            [verification.id],
+          );
+        if (request?.status === 'queued')
+          await this.cancellationQueue.enqueueCustomerCancellation(
+            request.id,
+            new Date(request.nextCheckAt),
+          );
+      }
     }
   }
 

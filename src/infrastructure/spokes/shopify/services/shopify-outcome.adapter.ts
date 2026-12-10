@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { isAxiosError } from 'axios';
+import { isCashOnDeliveryPaymentSignal } from '../../../../shared/commerce/payment-signals';
+import { isShopifyManualUnpaidCod } from './shopify-payment-signals';
 import {
   COMMERCE_OUTCOME_ACTIONS,
   type CommerceCancellationInspection,
@@ -179,22 +181,31 @@ export class ShopifyOutcomeAdapter implements CommerceOutcomeAdapter {
     }
     if (
       action === 'merchant_no_reply_cancellation' ||
-      action === 'automatic_no_reply_cancellation'
+      action === 'automatic_no_reply_cancellation' ||
+      action === 'customer_store_cancellation'
     ) {
-      const result = await this.shopify.cancelOrder(
-        connection,
-        externalOrderId,
-        'CUSTOMER',
-        action === 'automatic_no_reply_cancellation'
-          ? request.cancellation
-          : undefined,
-      );
-      return result.jobId
-        ? {
-            status: 'pending_provider_operation',
-            providerOperationId: result.jobId,
-          }
-        : { status: 'accepted_without_reference' };
+      try {
+        const result = await this.shopify.cancelOrder(
+          connection,
+          externalOrderId,
+          'CUSTOMER',
+          action === 'merchant_no_reply_cancellation'
+            ? undefined
+            : request.cancellation,
+          ...(action === 'customer_store_cancellation' ? [10_000] : []),
+        );
+        return result.jobId
+          ? {
+              status: 'pending_provider_operation',
+              providerOperationId: result.jobId,
+            }
+          : { status: 'accepted_without_reference' };
+      } catch (error: unknown) {
+        if (action !== 'customer_store_cancellation') throw error;
+        const result = classifyShopifyWriteError(error);
+        if (!result) throw error;
+        return result;
+      }
     }
     try {
       if (action === 'change_request_reconciliation') {
@@ -249,9 +260,29 @@ export class ShopifyOutcomeAdapter implements CommerceOutcomeAdapter {
     if (!connection.platformStoreUrl || !connection.accessToken) {
       return { state: 'permanent_failure', errorCode: 'connection_incomplete' };
     }
-    return classifyShopifyCancellationState(
-      await this.shopify.getOrderCancellationState(connection, externalOrderId),
+    const order = await this.shopify.getOrderCancellationState(
+      connection,
+      externalOrderId,
+      ...(request.action === 'customer_store_cancellation' ? [10_000] : []),
     );
+    const inspection = classifyShopifyCancellationState(order);
+    if (
+      request.action === 'customer_store_cancellation' &&
+      inspection.state === 'cancellable'
+    ) {
+      const gateways = order?.paymentGatewayNames ?? [];
+      const isCod =
+        gateways.length > 0 && gateways.every(isCashOnDeliveryPaymentSignal);
+      if (
+        !isCod &&
+        !isShopifyManualUnpaidCod({
+          payment_gateway_names: gateways,
+          financial_status: order?.displayFinancialStatus,
+        })
+      )
+        return { state: 'not_cancellable', reason: 'not_cod' };
+    }
+    return inspection;
   }
 
   async resolveOperation(

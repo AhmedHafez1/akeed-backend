@@ -93,6 +93,7 @@ defineCommerceOutcomeAdapterContract({
   expectedStatus: {
     customer_confirmation: 'applied',
     customer_cancellation: 'applied',
+    customer_store_cancellation: 'pending_provider_operation',
     merchant_no_reply_cancellation: 'pending_provider_operation',
     merchant_cancellation_tagging: 'applied',
     automatic_no_reply_tagging: 'applied',
@@ -123,6 +124,66 @@ defineCommerceOutcomeAdapterContract({
 });
 
 describe('Shopify outcome dispatch through the real GraphQL service', () => {
+  it.each([
+    [['Cash on Delivery (COD)'], 'cancellable'],
+    [['manual'], 'cancellable'],
+    [['Bank Deposit'], 'not_cancellable'],
+    [['COD', 'Shopify Payments'], 'not_cancellable'],
+    [[], 'not_cancellable'],
+  ])('checks live Shopify gateways %j', async (gateways, state) => {
+    const { api, order, post } = setup();
+    post.mockReturnValueOnce(
+      of({
+        data: {
+          data: {
+            order: {
+              closed: false,
+              cancelledAt: null,
+              displayFinancialStatus: 'PENDING',
+              displayFulfillmentStatus: 'UNFULFILLED',
+              paymentGatewayNames: gateways,
+            },
+          },
+        },
+      }),
+    );
+    const inspect = await new ShopifyOutcomeAdapter(api).inspectForCancellation(
+      {
+        connection: order.integration,
+        orgId: order.orgId,
+        integrationId: order.integrationId,
+        externalOrderId: order.externalOrderId,
+        correlationId: 'verification',
+        action: 'customer_store_cancellation',
+      },
+    );
+    expect(inspect.state).toBe(state);
+  });
+
+  it('sends Shopify a customer cancellation without refund or notification', async () => {
+    const { api, order, post } = setup();
+    await new ShopifyOutcomeAdapter(api).execute({
+      connection: order.integration,
+      orgId: order.orgId,
+      integrationId: order.integrationId,
+      externalOrderId: order.externalOrderId,
+      correlationId: 'verification',
+      action: 'customer_store_cancellation',
+      cancellation: {
+        restock: true,
+        notifyCustomer: false,
+        staffNote: 'Customer canceled.',
+      },
+    });
+    expect(post.mock.calls[0][1].variables).toEqual({
+      reason: 'CUSTOMER',
+      restock: true,
+      refund: false,
+      notifyCustomer: false,
+      orderId: 'gid://shopify/Order/12345',
+      staffNote: 'Customer canceled.',
+    });
+  });
   it.each([
     ['customer_confirmation', 'Akeed: Verified'],
     ['customer_cancellation', 'Akeed: Canceled'],

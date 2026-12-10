@@ -3,7 +3,7 @@ import { CommerceOutcomeSyncsRepository } from '../../infrastructure/database/re
 import { IntegrationsRepository } from '../../infrastructure/database/repositories/integrations.repository';
 import { WebhookEventsRepository } from '../../infrastructure/database/repositories/webhook-events.repository';
 import type { integrations } from '../../infrastructure/database/schema';
-import { COMMERCE_OUTCOME_ACTIONS } from '../../shared/commerce/commerce-outcome';
+import { COMMON_COMMERCE_OUTCOME_ACTIONS } from '../../shared/commerce/commerce-outcome';
 import {
   SOURCE_HEALTH_WINDOW_DAYS,
   SOURCE_SETUP_CONTRIBUTORS,
@@ -140,7 +140,7 @@ export class SourceSetupService {
       remoteSync: syncs,
       delivery: contribution?.delivery ?? null,
       // An inactive source writes nothing, whatever its adapter could do.
-      capabilities: COMMERCE_OUTCOME_ACTIONS.map((action) => ({
+      capabilities: COMMON_COMMERCE_OUTCOME_ACTIONS.map((action) => ({
         action,
         supported:
           active &&

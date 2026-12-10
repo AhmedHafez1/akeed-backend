@@ -1,6 +1,6 @@
 import type { PlatformType } from '../interfaces/commerce-source.interface';
 
-export const COMMERCE_OUTCOME_ACTIONS = [
+export const COMMON_COMMERCE_OUTCOME_ACTIONS = [
   'customer_confirmation',
   'customer_cancellation',
   'merchant_no_reply_cancellation',
@@ -11,6 +11,11 @@ export const COMMERCE_OUTCOME_ACTIONS = [
   'change_request_reconciliation',
 ] as const;
 
+export const CUSTOMER_STORE_CANCELLATION = 'customer_store_cancellation';
+export const COMMERCE_OUTCOME_ACTIONS = [
+  ...COMMON_COMMERCE_OUTCOME_ACTIONS,
+  CUSTOMER_STORE_CANCELLATION,
+] as const;
 export type CommerceOutcomeAction = (typeof COMMERCE_OUTCOME_ACTIONS)[number];
 
 /**
@@ -43,7 +48,7 @@ export interface CommerceOutcomeDispatchCommand {
    * or report a failure that isn't one.
    */
   skipIfSynced?: boolean;
-  /** Read by `automatic_no_reply_cancellation` only. */
+  /** Options for automatic and customer-requested store cancellation. */
   cancellation?: CommerceCancellationOptions;
 }
 
@@ -154,6 +159,7 @@ export interface CommerceOutcomeAdapter {
 /** Why the store says an order must not be canceled automatically. */
 export type CommerceNotCancellableReason =
   | 'paid'
+  | 'not_cod'
   | 'fulfilled'
   | 'fulfillment_in_progress'
   | 'status_not_writable'

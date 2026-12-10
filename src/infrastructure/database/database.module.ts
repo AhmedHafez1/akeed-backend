@@ -20,6 +20,7 @@ import { PaymentPurchasesRepository } from './repositories/payment-purchases.rep
 import { OrdersRepository } from './repositories/orders.repository';
 import { VerificationsRepository } from './repositories/verifications.repository';
 import { VerificationAutoCancellationsRepository } from './repositories/verification-auto-cancellations.repository';
+import { CustomerCancellationsRepository } from './repositories/customer-cancellations.repository';
 import { VerificationChangeRequestsRepository } from './repositories/verification-change-requests.repository';
 import { ShippingNotificationsRepository } from './repositories/shipping-notifications.repository';
 import { IntegrationsRepository } from './repositories/integrations.repository';
@@ -82,6 +83,7 @@ import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-o
     OrdersRepository,
     VerificationsRepository,
     VerificationAutoCancellationsRepository,
+    CustomerCancellationsRepository,
     VerificationChangeRequestsRepository,
     ShippingNotificationsRepository,
     IntegrationsRepository,
@@ -143,6 +145,7 @@ import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-o
     OrdersRepository,
     VerificationsRepository,
     VerificationAutoCancellationsRepository,
+    CustomerCancellationsRepository,
     VerificationChangeRequestsRepository,
     ShippingNotificationsRepository,
     IntegrationsRepository,

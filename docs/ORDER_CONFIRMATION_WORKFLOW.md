@@ -94,6 +94,12 @@ The dashboard overview and confirmations list return the same `capacity` summary
 
 **Limitation:** blocked-order recovery does not observe cancellations or fulfilments made in the store. An order cancelled there while it was blocked is still sent when capacity returns, unless it is past the age limit. That is why the limit is short. Only shipping notifications read store fulfilments, through Shopify `orders/updated` ([INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md](INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md#order-update-webhook-shipping-notifications)).
 
+### Customer cancellation in Shopify
+
+In Shopify settings, **When a customer cancels** defaults to **Tag the order**, which applies `Akeed: Canceled`. Stores that choose **Cancel in Shopify** also request cancellation when a customer's WhatsApp Cancel button or explicit reply is matched to the current order and Shopify shows that the COD order is still open, unpaid, and unfulfilled.
+
+Akeed requests restocking and sends no refund. Confirmations shows the customer reply separately from the Shopify result and displays **Canceled in Shopify** only when Shopify reports the order canceled. A failed cancellation keeps the tag and shows its reason. Akeed checks uncertain submissions without repeating the cancellation. Switching back to tagging stops requests that have yet to be submitted. **Auto-cancel unanswered orders** has its own setting.
+
 ### Automatic cancellation of unanswered orders
 
 A store may switch on `autoCancelEnabled` (off by default). An order that then reaches `no_reply` is canceled in its store, but only when the customer demonstrably had the chance to answer. The reason recorded is "No response after confirmation attempts" (`cancellation_source = automatic_no_reply`). It runs at the moment the order reaches `no_reply`, so the escalation delay is the deadline and there is no timing rule of its own; the escalation already waits for quiet hours to end. The switch needs `escalationEnabled`, and switching the escalation off switches it off too.
