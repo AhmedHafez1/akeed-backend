@@ -121,6 +121,9 @@ export class VerificationAutomationProcessor extends WorkerHost {
       return;
     switch (name as VerificationAutomationJobType) {
       case VerificationAutomationJobType.CHANGE_REQUEST_ACKNOWLEDGMENT_SWEEP:
+        // One cheap check instead of a claim per effect kind when idle.
+        if (this.changeEffects && !(await this.changeEffects.hasDueWork()))
+          return;
         // Notification recovery is independent even if customer messaging is unavailable.
         await this.changeEffects?.drain();
         await this.changeAcknowledgments?.drain();

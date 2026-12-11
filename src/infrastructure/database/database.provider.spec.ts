@@ -1,4 +1,5 @@
 import { buildPoolOptions, usesTransactionPooler } from './database.provider';
+import { PG_ARRAY_TYPES } from './pg-array-types';
 
 const TRANSACTION_POOLER =
   'postgresql://user:pass@aws-0-eu-west-1.pooler.supabase.com:6543/postgres';
@@ -23,6 +24,8 @@ describe('database pool options', () => {
       idle_timeout: 20,
       connect_timeout: 10,
       max_lifetime: 900,
+      fetch_types: false,
+      types: PG_ARRAY_TYPES,
     });
   });
 

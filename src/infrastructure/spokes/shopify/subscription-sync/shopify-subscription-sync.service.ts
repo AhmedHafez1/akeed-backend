@@ -68,10 +68,13 @@ export class ShopifySubscriptionSyncService {
     const hosted = this.hostedBilling;
     if (!hosted) return;
     const due = (
-      await this.integrationsRepo.findActiveShopifyHostedSubscriptions()
-    ).filter((store) => hosted.isSweepDue(store));
-    for (const [index, store] of due.entries()) {
+      await this.integrationsRepo.findActiveShopifyHostedSweepCandidates()
+    ).filter((candidate) => hosted.isSweepDue(candidate));
+    for (const [index, candidate] of due.entries()) {
       if (index > 0) await delay(HOSTED_SWEEP_SPACING_MS);
+      // The candidate read carries only the due-check columns.
+      const store = await this.integrationsRepo.findById(candidate.id);
+      if (!store?.isActive || store.platformType !== 'shopify') continue;
       await this.reconcileStores([store]);
     }
   }

@@ -557,7 +557,7 @@ describe('OrdersService manual verification lifecycle', () => {
         Boolean(reason?.startsWith('dispatch_terminal:')),
     };
     const orders = {
-      findById: jest.fn().mockResolvedValue(order),
+      findByIdWithHistory: jest.fn().mockResolvedValue(order),
       findDashboardOrderById: jest.fn().mockResolvedValue(dashboardOrder),
     };
     const integrations = {
@@ -754,8 +754,8 @@ describe('OrdersService manual verification lifecycle', () => {
     ).rejects.toMatchObject({
       response: { code: 'MANUAL_ORDER_RETRY_ROLE_REQUIRED' },
     });
-    orders.findById.mockResolvedValue({
-      ...(await orders.findById('order-1')),
+    orders.findByIdWithHistory.mockResolvedValue({
+      ...(await orders.findByIdWithHistory('order-1')),
       orgId: 'org-2',
     });
     await expect(

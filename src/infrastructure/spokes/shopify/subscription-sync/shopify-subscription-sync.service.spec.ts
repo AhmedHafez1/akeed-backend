@@ -457,7 +457,7 @@ describe('ShopifySubscriptionSyncService — Shopify App Pricing stores', () => 
     const store = makeStore();
     const integrationsRepo = {
       findById: jest.fn().mockResolvedValue(store),
-      findActiveShopifyHostedSubscriptions: jest
+      findActiveShopifyHostedSweepCandidates: jest
         .fn()
         .mockResolvedValue([store]),
       reconcileShopifySubscriptionStatus: jest.fn().mockResolvedValue(true),
@@ -528,9 +528,12 @@ describe('ShopifySubscriptionSyncService — hosted sweep', () => {
     };
     const service = new ShopifySubscriptionSyncService(
       {
-        findActiveShopifyHostedSubscriptions: jest
+        findActiveShopifyHostedSweepCandidates: jest
           .fn()
           .mockResolvedValue([due, fresh]),
+        findById: jest.fn((id: string) =>
+          Promise.resolve(id === 'due' ? due : fresh),
+        ),
       } as any,
       { getAppSubscriptionStatus: jest.fn() } as any,
       {} as any,
@@ -544,5 +547,31 @@ describe('ShopifySubscriptionSyncService — hosted sweep', () => {
       expect.objectContaining({ id: 'due' }),
       undefined,
     );
+  });
+
+  it('skips a due store that was uninstalled before its full row was read', async () => {
+    const gone = makeStore({ id: 'gone', isActive: false });
+    const hostedBilling = {
+      shouldRefresh: jest.fn().mockReturnValue(true),
+      isSweepDue: jest.fn().mockReturnValue(true),
+      refresh: jest.fn().mockResolvedValue('hosted'),
+    };
+    const integrationsRepo = {
+      findActiveShopifyHostedSweepCandidates: jest
+        .fn()
+        .mockResolvedValue([{ id: 'gone' }]),
+      findById: jest.fn().mockResolvedValue(gone),
+    };
+    const service = new ShopifySubscriptionSyncService(
+      integrationsRepo as any,
+      { getAppSubscriptionStatus: jest.fn() } as any,
+      {} as any,
+      hostedBilling as any,
+    );
+
+    await service.reconcileHosted();
+
+    expect(integrationsRepo.findById).toHaveBeenCalledWith('gone');
+    expect(hostedBilling.refresh).not.toHaveBeenCalled();
   });
 });

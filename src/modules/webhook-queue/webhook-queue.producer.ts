@@ -16,7 +16,9 @@ import {
 } from './webhook-dispatch.service';
 
 type IngestIntegration = NonNullable<
-  Awaited<ReturnType<IntegrationsRepository['findByPlatformDomain']>>
+  Awaited<
+    ReturnType<IntegrationsRepository['findIngestTargetByPlatformDomain']>
+  >
 >;
 
 interface WebhookIngestionParams {
@@ -61,10 +63,11 @@ export class WebhookQueueProducer {
   async ingest(
     params: WebhookIngestionParams,
   ): Promise<{ enqueued: boolean; duplicate?: boolean }> {
-    const integration = await this.integrationsRepo.findByPlatformDomain(
-      params.storeDomain,
-      params.platform,
-    );
+    const integration =
+      await this.integrationsRepo.findIngestTargetByPlatformDomain(
+        params.storeDomain,
+        params.platform,
+      );
 
     // The platform keeps delivering for a store whose Akeed rows were deleted
     // while the app stays installed, or whose install never completed. That

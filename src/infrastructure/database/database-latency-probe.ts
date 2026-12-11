@@ -48,6 +48,7 @@ export class DatabaseLatencyProbe implements OnApplicationBootstrap {
       client = postgres(databaseUrl, {
         max: 1,
         prepare: !usesTransactionPooler(databaseUrl),
+        fetch_types: false,
         connect_timeout: 10,
         idle_timeout: 1,
       });

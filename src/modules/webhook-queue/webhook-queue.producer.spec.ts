@@ -11,7 +11,7 @@ function setup() {
     findBySourceAndIdempotency: jest.fn(),
   };
   const integrations = {
-    findByPlatformDomain: jest
+    findIngestTargetByPlatformDomain: jest
       .fn()
       .mockResolvedValue({ id: 'trusted-int', orgId: 'trusted-org' }),
   };
@@ -40,7 +40,7 @@ describe('WebhookQueueProducer', () => {
   it('resolves trusted tenant identity and uses a stable job ID', async () => {
     const { producer, events, integrations, dispatcher, params } = setup();
     await expect(producer.ingest(params)).resolves.toEqual({ enqueued: true });
-    expect(integrations.findByPlatformDomain).toHaveBeenCalledWith(
+    expect(integrations.findIngestTargetByPlatformDomain).toHaveBeenCalledWith(
       params.storeDomain,
       'shopify',
     );
@@ -69,7 +69,7 @@ describe('WebhookQueueProducer', () => {
 
   it('acknowledges and drops a delivery for a store with no integration', async () => {
     const { producer, events, integrations, dispatcher, params } = setup();
-    integrations.findByPlatformDomain.mockResolvedValue(null);
+    integrations.findIngestTargetByPlatformDomain.mockResolvedValue(null);
     await expect(producer.ingest(params)).resolves.toEqual({
       enqueued: false,
     });
@@ -83,7 +83,7 @@ describe('WebhookQueueProducer', () => {
       const { producer, events, integrations, dispatcher, params } = setup();
       const operation =
         failure === 'lookup'
-          ? integrations.findByPlatformDomain
+          ? integrations.findIngestTargetByPlatformDomain
           : events.insertIfNew;
       operation.mockRejectedValue(new Error('database unavailable'));
       await expect(producer.ingest(params)).rejects.toThrow(

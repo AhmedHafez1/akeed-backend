@@ -55,6 +55,7 @@ export async function pingWithFreshClient(
   const client = postgres(databaseUrl, {
     max: 1,
     prepare: !usesTransactionPooler(databaseUrl),
+    fetch_types: false,
     connect_timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
     idle_timeout: 1,
     max_lifetime: 60,

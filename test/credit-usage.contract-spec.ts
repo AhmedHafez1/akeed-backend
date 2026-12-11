@@ -322,7 +322,7 @@ describe('PostgreSQL usage accounting', () => {
       await accepting;
       await expect(waiting).resolves.toMatchObject({
         outcome: 'dispatch',
-        dispatch: { id: dispatch.id, providerMessageId },
+        dispatch: { id: dispatch.id, verificationId: input.verificationId },
       });
 
       const [row] = await db

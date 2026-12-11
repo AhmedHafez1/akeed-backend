@@ -452,7 +452,10 @@ export interface ProviderReceipt {
  * acceptance that records the wamid applies it).
  */
 export type ReceiptResolution =
-  | { outcome: 'dispatch'; dispatch: DispatchRecord }
+  | {
+      outcome: 'dispatch';
+      dispatch: Pick<DispatchRecord, 'id' | 'verificationId' | 'kind'>;
+    }
   | { outcome: 'verification' }
   | { outcome: 'parked' };
 
@@ -2766,13 +2769,34 @@ export class VerificationMessageDispatchesRepository {
     return row ?? null;
   }
 
+  /**
+   * The binding columns of the dispatch a customer reply quotes. Inbound
+   * replies check sender, recipient and cycle; nothing else is read.
+   */
   async findByProviderMessageId(providerMessageId: string) {
-    return this.db.query.verificationMessageDispatches.findFirst({
-      where: eq(
-        verificationMessageDispatches.providerMessageId,
-        providerMessageId,
-      ),
-    });
+    const [row] = await this.db
+      .select({
+        id: verificationMessageDispatches.id,
+        orgId: verificationMessageDispatches.orgId,
+        verificationId: verificationMessageDispatches.verificationId,
+        kind: verificationMessageDispatches.kind,
+        state: verificationMessageDispatches.state,
+        confirmationCycle: verificationMessageDispatches.confirmationCycle,
+        senderKind: verificationMessageDispatches.senderKind,
+        senderPhoneNumberId: verificationMessageDispatches.senderPhoneNumberId,
+        senderConnectionId: verificationMessageDispatches.senderConnectionId,
+        senderConnectionGeneration:
+          verificationMessageDispatches.senderConnectionGeneration,
+        recipientHash: verificationMessageDispatches.recipientHash,
+        changeRequestButtons:
+          verificationMessageDispatches.changeRequestButtons,
+      })
+      .from(verificationMessageDispatches)
+      .where(
+        eq(verificationMessageDispatches.providerMessageId, providerMessageId),
+      )
+      .limit(1);
+    return row;
   }
 
   async recordProviderStatus(
@@ -2815,7 +2839,11 @@ export class VerificationMessageDispatchesRepository {
     return this.db.transaction(async (tx) => {
       await lockProviderMessage(tx, receipt.providerMessageId);
       const [dispatch] = await tx
-        .select()
+        .select({
+          id: verificationMessageDispatches.id,
+          verificationId: verificationMessageDispatches.verificationId,
+          kind: verificationMessageDispatches.kind,
+        })
         .from(verificationMessageDispatches)
         .where(
           eq(
