@@ -10,6 +10,11 @@ type Thenable = {
     onRejected?: (reason: unknown) => unknown,
   ) => Promise<unknown>;
   cancel?: () => unknown;
+  /**
+   * postgres.js sets this when a connection takes the statement and writes
+   * it; until then the statement waits in the client's own queue.
+   */
+  state?: unknown;
 };
 
 type ClientLike = {
@@ -39,6 +44,26 @@ export interface QueryDeadlines {
   ) => void | Promise<unknown>;
   /** Run a plain read again, once, when it misses its deadline. */
   retryReads?: boolean;
+  /**
+   * Watches for the pool a statement runs on being replaced, and returns a
+   * function that stops watching. Given only outside transactions: a
+   * transaction must stay on its connection.
+   */
+  watchPoolRetirement?: (listener: () => void) => () => void;
+  /** Called when a statement moves to the replacement pool. */
+  onPoolRetired?: (kind: PoolRetiredKind, details: { caller?: string }) => void;
+}
+
+/**
+ * What moves when the pool is replaced: a plain read, which may run twice,
+ * or any other statement the driver never handed to a connection.
+ */
+export type PoolRetiredKind = 'read' | 'unsent-write';
+
+interface MoveOnRetirement<T> {
+  watch: (listener: () => void) => () => void;
+  /** Issues the same statement again, on whatever pool is current. */
+  requeue: () => T;
 }
 
 function startTimer(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
@@ -130,13 +155,20 @@ function bindDeadline<T extends Thenable>(
   deadlines: QueryDeadlines,
   origin: Error,
   reissue?: () => T,
+  move?: MoveOnRetirement<T>,
 ): T {
   const originalThen = query.then;
   let bounded: Promise<unknown> | undefined;
   query.then = function boundedThen(onFulfilled, onRejected) {
     bounded ??= new Promise<unknown>((resolve, reject) => {
       let retrying = false;
+      let unwatch: (() => void) | undefined;
+      const stopWatching = () => {
+        unwatch?.();
+        unwatch = undefined;
+      };
       const timer = startTimer(() => {
+        stopWatching();
         const details = { caller: callerOf(origin), retry: !!reissue };
         if (!reissue) {
           reject(new DatabaseTimeoutError('query', deadlines.queryTimeoutMs));
@@ -160,14 +192,36 @@ function bindDeadline<T extends Thenable>(
           .then(() => reissue())
           .then(resolve, reject);
       }, deadlines.queryTimeoutMs);
+      // When the pool is replaced, a read, or a statement the driver never
+      // sent, runs on the replacement at once instead of waiting out its
+      // deadline on the stuck pool. A sent write stays: it may have run.
+      if (move) {
+        unwatch = move.watch(() => {
+          unwatch = undefined;
+          if (retrying) return;
+          const kind: PoolRetiredKind | undefined = reissue
+            ? 'read'
+            : query.state === undefined
+              ? 'unsent-write'
+              : undefined;
+          if (!kind) return;
+          retrying = true;
+          clearTimeout(timer);
+          deadlines.onPoolRetired?.(kind, { caller: callerOf(origin) });
+          cancelQuietly(query);
+          (reissue ?? move.requeue)().then(resolve, reject);
+        });
+      }
       originalThen.call(
         query,
         (value: unknown) => {
           clearTimeout(timer);
+          stopWatching();
           resolve(value);
         },
         (reason: unknown) => {
           clearTimeout(timer);
+          stopWatching();
           // Once retrying, the cancelled statement's error is expected.
           if (retrying) return;
           // The driver's own error passes through unchanged.
@@ -224,32 +278,44 @@ export function boundPostgresClient<T extends object>(
   deadlines: QueryDeadlines,
 ): T {
   const target = client as unknown as ClientLike;
-  const bound = (args: unknown[], origin: Error, retry: boolean): Thenable => {
+  // `first` is false for a statement issued again, which neither retries
+  // nor moves a second time.
+  const bound = (args: unknown[], origin: Error, first: boolean): Thenable => {
     const query = target.unsafe(...args);
     const statement = typeof args[0] === 'string' ? args[0] : '';
+    const again = () => {
+      const next = bound(args, origin, false);
+      // Drizzle asks for array rows with `.values()` after the call.
+      (next as { isRaw?: unknown }).isRaw = (
+        query as { isRaw?: unknown }
+      ).isRaw;
+      return next;
+    };
     const reissue =
-      retry && isRetryableRead(statement)
-        ? () => {
-            const again = bound(args, origin, false);
-            // Drizzle asks for array rows with `.values()` after the call.
-            (again as { isRaw?: unknown }).isRaw = (
-              query as { isRaw?: unknown }
-            ).isRaw;
-            return again;
-          }
+      first && deadlines.retryReads === true && isRetryableRead(statement)
+        ? again
         : undefined;
-    return bindDeadline(query, deadlines, origin, reissue);
+    const move =
+      first && deadlines.watchPoolRetirement
+        ? { watch: deadlines.watchPoolRetirement, requeue: again }
+        : undefined;
+    return bindDeadline(query, deadlines, origin, reissue, move);
   };
   return new Proxy(client, {
     get(_target, property) {
       if (property === 'unsafe') {
-        return (...args: unknown[]) =>
-          bound(args, captureOrigin(), deadlines.retryReads === true);
+        return (...args: unknown[]) => bound(args, captureOrigin(), true);
       }
       if (property === 'begin' || property === 'savepoint') {
         return (...args: unknown[]) => {
           const origin = captureOrigin();
-          const inner = { ...deadlines, retryReads: false };
+          // A transaction keeps its connection: its statements are neither
+          // retried nor moved to a replacement pool.
+          const inner = {
+            ...deadlines,
+            retryReads: false,
+            watchPoolRetirement: undefined,
+          };
           const callback = args[args.length - 1];
           const boundArgs =
             typeof callback === 'function'

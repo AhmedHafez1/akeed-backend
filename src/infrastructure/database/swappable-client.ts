@@ -21,6 +21,12 @@ export interface SwappableClient<T extends object> {
     generation: number;
     drained: Promise<DrainOutcome>;
   };
+  /**
+   * Calls `listener` once, when the client current right now is replaced, so
+   * a statement still waiting on it can move to the replacement. Returns a
+   * function that stops watching; call it once the statement settles.
+   */
+  watchRetirement(listener: () => void): () => void;
   /** Ends the current client and every client still draining. */
   endAll(timeoutSeconds: number): Promise<void>;
 }
@@ -71,6 +77,10 @@ export function createSwappableClient<T extends object>(
   let created: T | undefined;
   const current = (): T => (created ??= create(generation));
   const draining = new Set<T>();
+  // Listeners for the current client only; `replace` takes the set as a
+  // whole, so a statement that settles removes itself and nothing waits on a
+  // client that is never replaced.
+  let watchers = new Set<() => void>();
 
   // An arrow function target keeps the handle callable, like the driver's
   // tagged template, without a non-configurable `prototype` to trip over.
@@ -107,13 +117,34 @@ export function createSwappableClient<T extends object>(
       generation += 1;
       created = next;
       draining.add(previous);
+      // The replacement is current first, so whatever a listener reissues
+      // runs on it.
+      const retired = watchers;
+      watchers = new Set();
+      for (const listener of retired) {
+        try {
+          listener();
+        } catch {
+          // One statement's failure to move must not stop the others.
+        }
+      }
       const drained = endClient(
         previous as ClientShape,
         drainTimeoutSeconds,
       ).finally(() => draining.delete(previous));
       return { generation, drained };
     },
+    watchRetirement(listener) {
+      const set = watchers;
+      // A distinct wrapper, so the same listener may watch twice.
+      const entry = () => listener();
+      set.add(entry);
+      return () => {
+        set.delete(entry);
+      };
+    },
     async endAll(timeoutSeconds) {
+      watchers = new Set();
       const clients = created ? [created, ...draining] : [...draining];
       await Promise.all(
         clients.map((each) => endClient(each as ClientShape, timeoutSeconds)),

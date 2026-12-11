@@ -242,6 +242,63 @@ describeWithDatabase('database pool replacement (disposable Postgres)', () => {
     expect(Date.now() - startedAt).toBeLessThan(3_000);
   });
 
+  it('moves waiting reads and unsent writes to the replacement pool as soon as it is replaced', async () => {
+    const { control, db } = build(proxyUrl, {});
+    controls.push(control);
+    await db.execute(
+      sql`create table if not exists pool_move_probe (id int primary key)`,
+    );
+    await db.execute(sql`truncate pool_move_probe`);
+    await Promise.all(
+      [1, 2, 3].map(() => db.execute(sql`select pg_sleep(0.05)`)),
+    );
+    expect(proxy.freezeAll()).toBeGreaterThanOrEqual(3);
+    const rejectionCode = (error: unknown) => {
+      const reason = error as { code?: string; cause?: { code?: string } };
+      return reason.cause?.code ?? reason.code;
+    };
+
+    // A parameterized statement takes a whole connection, so these three are
+    // written to the three frozen connections and the next two wait, unsent,
+    // in the driver's queue.
+    const sentRead = db.execute<{ value: number }>(
+      sql`select ${1}::int as value`,
+    );
+    const sentWrites = [101, 102].map((id) =>
+      db
+        .execute(sql`insert into pool_move_probe values (${id})`)
+        .then(() => 'fulfilled', rejectionCode),
+    );
+    const queuedRead = db.execute<{ value: number }>(
+      sql`select ${2}::int as value`,
+    );
+    const queuedWrite = db.execute(
+      sql`insert into pool_move_probe values (${7})`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const recycledAt = Date.now();
+    expect(control.recycle('wedged')).toBe(true);
+
+    const [sent, queued] = await Promise.all([sentRead, queuedRead]);
+    await queuedWrite;
+    // Well inside the 1.5 s statement deadline they would otherwise wait.
+    expect(Date.now() - recycledAt).toBeLessThan(1_000);
+    expect(Number(sent[0]?.value)).toBe(1);
+    expect(Number(queued[0]?.value)).toBe(2);
+
+    // A write already sent may have run, so it stays and times out.
+    await expect(Promise.all(sentWrites)).resolves.toEqual([
+      'DATABASE_TIMEOUT',
+      'DATABASE_TIMEOUT',
+    ]);
+    const rows = await db.execute<{ id: number }>(
+      sql`select id from pool_move_probe order by id`,
+    );
+    // The moved write ran exactly once; the frozen ones never reached Postgres.
+    expect(rows.map((row) => Number(row.id))).toEqual([7]);
+  });
+
   it('ends the process when the replacement pool is stuck again within the cooldown', async () => {
     const { control, db, config } = build(proxyUrl, {});
     controls.push(control);

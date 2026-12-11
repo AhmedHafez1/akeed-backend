@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { Logger, Provider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -243,6 +244,25 @@ export const drizzleProvider: Provider = {
           }),
         );
         return control.noteDeadline();
+      },
+      // When the pool is replaced, reads and unsent statements still waiting
+      // on it run on the replacement at once. The listener is bound to the
+      // request that issued the statement, so the move is logged and counted
+      // against that request, not the watchdog that replaced the pool.
+      watchPoolRetirement: (listener) =>
+        control.watchRetirement(AsyncResource.bind(listener)),
+      onPoolRetired: (kind, { caller }) => {
+        const requestId = currentRequestContext()?.requestId;
+        logger.warn(
+          buildBackendLog('DatabaseProvider', {
+            action: 'database-pool-reissue',
+            outcome: 'retry',
+            reason: 'pool-replaced',
+            kind,
+            ...(caller ? { caller } : {}),
+            ...(requestId ? { requestId } : {}),
+          }),
+        );
       },
     });
     const db = drizzle(instrumentPostgresClient(bounded), { schema });

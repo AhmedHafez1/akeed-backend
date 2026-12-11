@@ -138,6 +138,11 @@ export class DatabasePoolControl<T extends object = object> {
     );
   }
 
+  /** Calls `listener` once, when the current pool is replaced. */
+  watchRetirement(listener: () => void): () => void {
+    return this.pool.watchRetirement(listener);
+  }
+
   endAll(timeoutSeconds: number): Promise<void> {
     return this.pool.endAll(timeoutSeconds);
   }

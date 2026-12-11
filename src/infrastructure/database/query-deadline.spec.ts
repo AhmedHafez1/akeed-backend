@@ -343,6 +343,194 @@ describe('boundPostgresClient', () => {
       expect(raw.unsafe).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('moving to a replacement pool', () => {
+    // Stands in for the swappable client: listeners watch the current pool,
+    // and `retire` replaces it.
+    function fakePool() {
+      let listeners = new Set<() => void>();
+      return {
+        watch: jest.fn((listener: () => void) => {
+          const set = listeners;
+          set.add(listener);
+          return () => {
+            set.delete(listener);
+          };
+        }),
+        retire() {
+          const retired = listeners;
+          listeners = new Set();
+          retired.forEach((listener) => listener());
+        },
+        get watching() {
+          return listeners.size;
+        },
+      };
+    }
+
+    function moving(pool: ReturnType<typeof fakePool>) {
+      const onPoolRetired = jest.fn();
+      return {
+        onPoolRetired,
+        options: {
+          ...deadlines,
+          retryReads: true,
+          watchPoolRetirement: pool.watch,
+          onPoolRetired,
+        },
+      };
+    }
+
+    it('runs a waiting read on the replacement at once, before its deadline', async () => {
+      const pool = fakePool();
+      const first = fakeQuery();
+      const second = fakeQuery();
+      const raw = fakeClient([first, second]);
+      const { options, onPoolRetired } = moving(pool);
+      const onTimeout = timeoutSpy();
+      const client = boundPostgresClient(raw, { ...options, onTimeout });
+
+      const query = client.unsafe('select * from orders where id = $1', [7]);
+      (query as { isRaw?: unknown }).isRaw = 'values';
+      const awaited = Promise.resolve(query);
+      await started();
+      expect(pool.watching).toBe(1);
+
+      jest.advanceTimersByTime(400);
+      pool.retire();
+
+      expect(first.query.cancel).toHaveBeenCalledTimes(1);
+      expect(onPoolRetired).toHaveBeenCalledWith('read', expect.any(Object));
+      expect(raw.unsafe).toHaveBeenLastCalledWith(
+        'select * from orders where id = $1',
+        [7],
+      );
+      expect((second.query as { isRaw?: unknown }).isRaw).toBe('values');
+      // The cancelled statement's error does not reach the caller.
+      first.settle.reject(new Error('canceling statement'));
+      second.settle.resolve([[1]]);
+
+      await expect(awaited).resolves.toEqual([[1]]);
+      // The first statement's deadline no longer runs.
+      jest.advanceTimersByTime(5_000);
+      expect(onTimeout).not.toHaveBeenCalled();
+      expect(pool.watching).toBe(0);
+    });
+
+    it('moves a write the driver never sent', async () => {
+      const pool = fakePool();
+      const first = fakeQuery();
+      const second = fakeQuery();
+      const raw = fakeClient([first, second]);
+      const { options, onPoolRetired } = moving(pool);
+      const client = boundPostgresClient(raw, options);
+
+      const awaited = Promise.resolve(
+        client.unsafe('insert into orders values ($1)', [1]),
+      );
+      await started();
+      pool.retire();
+
+      expect(first.query.cancel).toHaveBeenCalledTimes(1);
+      expect(onPoolRetired).toHaveBeenCalledWith(
+        'unsent-write',
+        expect.any(Object),
+      );
+      expect(raw.unsafe).toHaveBeenCalledTimes(2);
+      first.settle.reject(new Error('canceling statement'));
+      second.settle.resolve('inserted');
+
+      await expect(awaited).resolves.toBe('inserted');
+    });
+
+    it('leaves a sent write on its connection until its deadline', async () => {
+      const pool = fakePool();
+      const first = fakeQuery();
+      const raw = fakeClient([first]);
+      const { options, onPoolRetired } = moving(pool);
+      const client = boundPostgresClient(raw, options);
+
+      const query = client.unsafe('insert into orders values ($1)', [1]);
+      // Set by the driver once a connection has written the statement.
+      (query as { state?: unknown }).state = { pid: 1, secret: 2 };
+      const awaited = Promise.resolve(query);
+      const assertion = expect(awaited).rejects.toEqual(
+        new DatabaseTimeoutError('query', 1_000),
+      );
+      await started();
+      pool.retire();
+
+      expect(onPoolRetired).not.toHaveBeenCalled();
+      expect(first.query.cancel).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1_000);
+
+      await assertion;
+      expect(raw.unsafe).toHaveBeenCalledTimes(1);
+    });
+
+    it('never moves a statement inside a transaction', async () => {
+      const pool = fakePool();
+      const inner = fakeQuery();
+      const raw = fakeClient([inner]);
+      const { options, onPoolRetired } = moving(pool);
+      const client = boundPostgresClient(raw, options);
+
+      const transaction = client.begin((tx: typeof raw) =>
+        Promise.resolve(tx.unsafe('select 1')),
+      );
+      await started();
+      expect(pool.watching).toBe(0);
+      pool.retire();
+      inner.settle.resolve('rows');
+
+      await expect(transaction).resolves.toBe('rows');
+      expect(onPoolRetired).not.toHaveBeenCalled();
+      expect(raw.unsafe).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops watching once the statement answers', async () => {
+      const pool = fakePool();
+      const first = fakeQuery();
+      const raw = fakeClient([first]);
+      const { options, onPoolRetired } = moving(pool);
+      const client = boundPostgresClient(raw, options);
+
+      const awaited = Promise.resolve(client.unsafe('select 1'));
+      await started();
+      first.settle.resolve('rows');
+      await expect(awaited).resolves.toBe('rows');
+
+      expect(pool.watching).toBe(0);
+      pool.retire();
+      expect(onPoolRetired).not.toHaveBeenCalled();
+    });
+
+    it('does not move a read already retrying after its deadline', async () => {
+      const pool = fakePool();
+      const first = fakeQuery();
+      const second = fakeQuery();
+      const raw = fakeClient([first, second]);
+      const { options, onPoolRetired } = moving(pool);
+      const client = boundPostgresClient(raw, {
+        ...options,
+        // The deadline decision replaces the pool, as the burst detector may.
+        onTimeout: () => {
+          pool.retire();
+          return Promise.resolve();
+        },
+      });
+
+      const awaited = Promise.resolve(client.unsafe('select 1'));
+      await started();
+      jest.advanceTimersByTime(1_000);
+      await started();
+
+      expect(onPoolRetired).not.toHaveBeenCalled();
+      expect(raw.unsafe).toHaveBeenCalledTimes(2);
+      second.settle.resolve('rows');
+      await expect(awaited).resolves.toBe('rows');
+    });
+  });
 });
 
 describe('isRetryableRead', () => {

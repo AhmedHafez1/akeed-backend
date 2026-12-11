@@ -1,6 +1,9 @@
 import { DatabasePoolControl } from './database-pool-control';
 import type { PingResult } from './pool-health';
-import type { SwappableClient } from './swappable-client';
+import {
+  createSwappableClient,
+  type SwappableClient,
+} from './swappable-client';
 
 const ok: PingResult = { outcome: 'ok', elapsedMs: 2 };
 
@@ -42,6 +45,37 @@ async function settle(): Promise<void> {
 }
 
 describe('DatabasePoolControl', () => {
+  it('tells statements watching the pool when it is replaced, not when a replacement is refused', () => {
+    let clock = 1_000_000;
+    const pool = createSwappableClient(() => ({
+      end: () => Promise.resolve(),
+    }));
+    const control = new DatabasePoolControl(pool, {
+      enabled: true,
+      cooldownMs: 60_000,
+      drainTimeoutSeconds: 60,
+      deadlineThreshold: 3,
+      deadlineWindowMs: 60_000,
+      pingFresh: () => Promise.resolve(ok),
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      now: () => clock,
+    });
+    const first = jest.fn();
+    const second = jest.fn();
+
+    control.watchRetirement(first);
+    expect(control.recycle('wedged')).toBe(true);
+    control.watchRetirement(second);
+    expect(control.recycle('wedged')).toBe(false);
+
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+
+    clock += 60_000;
+    expect(control.recycle('deadline-burst')).toBe(true);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
   it('replaces the pool once per cooldown', () => {
     const { control, pool, logger, advance } = build();
 
