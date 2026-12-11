@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename } from 'node:path';
 import {
   DatabaseTimeoutError,
@@ -26,6 +27,11 @@ type ClientLike = {
 export interface DeadlineDetails {
   /** The application function that issued the statement or transaction. */
   caller?: string;
+  /**
+   * The statement's verb and first table, such as `select integrations`.
+   * Names the statement when the stack holds no application frame.
+   */
+  statement?: string;
   /** Whether the statement is run again once the returned promise settles. */
   retry: boolean;
 }
@@ -51,7 +57,38 @@ export interface QueryDeadlines {
    */
   watchPoolRetirement?: (listener: () => void) => () => void;
   /** Called when a statement moves to the replacement pool. */
-  onPoolRetired?: (kind: PoolRetiredKind, details: { caller?: string }) => void;
+  onPoolRetired?: (
+    kind: PoolRetiredKind,
+    details: { caller?: string; statement?: string },
+  ) => void;
+}
+
+const transactionTimeoutScope = new AsyncLocalStorage<number>();
+
+/**
+ * Runs `work` with a shorter deadline for the transactions it opens, for
+ * callers that would rather fail fast and try again than hold a request for
+ * the full `transactionTimeoutMs`.
+ */
+export function withTransactionTimeout<T>(
+  timeoutMs: number,
+  work: () => Promise<T>,
+): Promise<T> {
+  return transactionTimeoutScope.run(timeoutMs, work);
+}
+
+const TABLE = /\b(?:from|into|update|join)\s+"?([a-z_][a-z0-9_]*)"?/i;
+
+/**
+ * A short, data-free name for a statement: its first word and the first
+ * table it names. Drizzle sends values as parameters, so neither carries
+ * customer data.
+ */
+export function statementShape(statement: string): string | undefined {
+  const verb = /^\s*([a-z]+)/i.exec(statement)?.[1]?.toLowerCase();
+  if (!verb) return undefined;
+  const table = TABLE.exec(statement)?.[1];
+  return table ? `${verb} ${table}` : verb;
 }
 
 /**
@@ -156,6 +193,7 @@ function bindDeadline<T extends Thenable>(
   origin: Error,
   reissue?: () => T,
   move?: MoveOnRetirement<T>,
+  statement?: string,
 ): T {
   const originalThen = query.then;
   let bounded: Promise<unknown> | undefined;
@@ -169,7 +207,11 @@ function bindDeadline<T extends Thenable>(
       };
       const timer = startTimer(() => {
         stopWatching();
-        const details = { caller: callerOf(origin), retry: !!reissue };
+        const details = {
+          caller: callerOf(origin),
+          statement,
+          retry: !!reissue,
+        };
         if (!reissue) {
           reject(new DatabaseTimeoutError('query', deadlines.queryTimeoutMs));
           void deadlines.onTimeout?.(
@@ -207,7 +249,10 @@ function bindDeadline<T extends Thenable>(
           if (!kind) return;
           retrying = true;
           clearTimeout(timer);
-          deadlines.onPoolRetired?.(kind, { caller: callerOf(origin) });
+          deadlines.onPoolRetired?.(kind, {
+            caller: callerOf(origin),
+            statement,
+          });
           cancelQuietly(query);
           (reissue ?? move.requeue)().then(resolve, reject);
         });
@@ -240,28 +285,27 @@ function bindDeadline<T extends Thenable>(
  * issues those itself, outside the statement bound. When the deadline passes
  * the caller is rejected while the transaction may still finish, which is the
  * same unknown outcome a dropped connection gives. Transactions are never
- * retried here.
+ * retried here. The caller is rejected once the pool decision for the miss
+ * is made, so a caller that runs its transaction again gets the replacement
+ * pool when the old one was stuck.
  */
 function withTransactionDeadline(
   run: Promise<unknown>,
   deadlines: QueryDeadlines,
   origin: Error,
+  timeoutMs: number,
 ): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
     timer = startTimer(() => {
-      reject(
-        new DatabaseTimeoutError('transaction', deadlines.transactionTimeoutMs),
-      );
-      void deadlines.onTimeout?.(
-        'transaction',
-        deadlines.transactionTimeoutMs,
-        {
-          caller: callerOf(origin),
-          retry: false,
-        },
-      );
-    }, deadlines.transactionTimeoutMs);
+      const decided = deadlines.onTimeout?.('transaction', timeoutMs, {
+        caller: callerOf(origin),
+        retry: false,
+      });
+      void Promise.resolve(decided)
+        .catch(() => undefined)
+        .then(() => reject(new DatabaseTimeoutError('transaction', timeoutMs)));
+    }, timeoutMs);
   });
   return Promise.race([run, expired]).finally(() => clearTimeout(timer));
 }
@@ -299,7 +343,14 @@ export function boundPostgresClient<T extends object>(
       first && deadlines.watchPoolRetirement
         ? { watch: deadlines.watchPoolRetirement, requeue: again }
         : undefined;
-    return bindDeadline(query, deadlines, origin, reissue, move);
+    return bindDeadline(
+      query,
+      deadlines,
+      origin,
+      reissue,
+      move,
+      statementShape(statement),
+    );
   };
   return new Proxy(client, {
     get(_target, property) {
@@ -334,7 +385,13 @@ export function boundPostgresClient<T extends object>(
           );
           // A savepoint already runs inside a bounded transaction.
           return property === 'begin'
-            ? withTransactionDeadline(run, deadlines, origin)
+            ? withTransactionDeadline(
+                run,
+                deadlines,
+                origin,
+                transactionTimeoutScope.getStore() ??
+                  deadlines.transactionTimeoutMs,
+              )
             : run;
         };
       }

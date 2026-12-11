@@ -230,7 +230,7 @@ export const drizzleProvider: Provider = {
       // A plain read outside a transaction is retried once, after a stuck
       // pool has been replaced, instead of failing the request.
       retryReads: true,
-      onTimeout: (scope, timeoutMs, { caller, retry }) => {
+      onTimeout: (scope, timeoutMs, { caller, statement, retry }) => {
         const requestId = currentRequestContext()?.requestId;
         logger.warn(
           buildBackendLog('DatabaseProvider', {
@@ -240,6 +240,7 @@ export const drizzleProvider: Provider = {
             scope,
             timeoutMs,
             ...(caller ? { caller } : {}),
+            ...(statement ? { statement } : {}),
             ...(requestId ? { requestId } : {}),
           }),
         );
@@ -251,7 +252,7 @@ export const drizzleProvider: Provider = {
       // against that request, not the watchdog that replaced the pool.
       watchPoolRetirement: (listener) =>
         control.watchRetirement(AsyncResource.bind(listener)),
-      onPoolRetired: (kind, { caller }) => {
+      onPoolRetired: (kind, { caller, statement }) => {
         const requestId = currentRequestContext()?.requestId;
         logger.warn(
           buildBackendLog('DatabaseProvider', {
@@ -260,6 +261,7 @@ export const drizzleProvider: Provider = {
             reason: 'pool-replaced',
             kind,
             ...(caller ? { caller } : {}),
+            ...(statement ? { statement } : {}),
             ...(requestId ? { requestId } : {}),
           }),
         );

@@ -3,6 +3,8 @@ import { and, eq, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
 import { metaWebhookEvents } from '../schema';
 import { withSerializableRetry } from '../../../shared/database/serializable-retry';
+import { findDatabaseTimeout } from '../../../shared/errors/database-timeout.error';
+import { withTransactionTimeout } from '../query-deadline';
 
 export type MetaWebhookEvent = typeof metaWebhookEvents.$inferSelect;
 
@@ -21,6 +23,9 @@ export interface DueMetaWebhookEvent {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
+/** Outside pool stalls, Meta intake requests finish within 2.5 s. */
+export const META_INTAKE_TRANSACTION_TIMEOUT_MS = 8_000;
+
 /**
  * Stored Meta webhook events. Not tenant data: a row belongs to Meta's
  * delivery, and no organization is known until a handler has read it.
@@ -32,8 +37,33 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 export class MetaWebhookEventsRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDB) {}
 
-  /** Intake admission and event persistence share the locks used by customer redaction. */
+  /**
+   * Intake admission and event persistence share the locks used by customer
+   * redaction.
+   *
+   * The transaction has a short deadline and runs once more when it misses
+   * it, so a stuck pooled connection costs Meta a few seconds instead of a
+   * failed delivery. Running it twice is safe: events dedupe on their hash
+   * and admitted messages on Meta's message id.
+   */
   async insertManyPrepared(
+    events: readonly NewMetaWebhookEvent[],
+    nextAttemptAt: string,
+    prepare: (payload: string, db: DrizzleDB) => Promise<string>,
+  ): Promise<{ id: string }[]> {
+    const run = () =>
+      withTransactionTimeout(META_INTAKE_TRANSACTION_TIMEOUT_MS, () =>
+        this.insertPreparedOnce(events, nextAttemptAt, prepare),
+      );
+    try {
+      return await run();
+    } catch (error) {
+      if (!findDatabaseTimeout(error)) throw error;
+      return run();
+    }
+  }
+
+  private insertPreparedOnce(
     events: readonly NewMetaWebhookEvent[],
     nextAttemptAt: string,
     prepare: (payload: string, db: DrizzleDB) => Promise<string>,
