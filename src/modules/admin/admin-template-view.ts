@@ -38,8 +38,8 @@ import type {
 import type { AdminTemplateSyncRunView } from './admin-templates.service';
 
 /**
- * What became of a template's sends in the range. Rates are shares of the
- * sends WhatsApp accepted, from 0 to 1, and null when there were none.
+ * Template outcomes for the range. Rates are fractions from 0 to 1 and
+ * are null when their denominator is empty.
  */
 export interface AdminTemplateMetricsView {
   sends: number;
@@ -154,7 +154,14 @@ export interface AdminTemplateDetailResponse extends AdminTemplateContext {
 
 type MetricCountsRow = Pick<
   AdminTemplateMetricsRow,
-  'sends' | 'delivered' | 'read' | 'confirmed' | 'canceled' | 'no_reply'
+  | 'sends'
+  | 'delivered'
+  | 'read'
+  | 'confirmed'
+  | 'canceled'
+  | 'no_reply'
+  | 'confirmation_rate_sent'
+  | 'confirmation_rate_confirmed'
 >;
 
 function rate(part: number, sends: number): number | null {
@@ -177,7 +184,10 @@ export function toMetricsView(
     canceled,
     no_reply: Number(row?.no_reply ?? 0),
     reply_rate: rate(replies, sends),
-    confirmation_rate: rate(confirmed, sends),
+    confirmation_rate: rate(
+      Number(row?.confirmation_rate_confirmed ?? 0),
+      Number(row?.confirmation_rate_sent ?? 0),
+    ),
   };
 }
 

@@ -68,6 +68,8 @@ interface VerificationStatusCounts {
   delivered: number;
   read: number;
   followUpsSent: number;
+  confirmationRateSent: number;
+  confirmationRateConfirmed: number;
 }
 
 /* eslint-disable @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access */
@@ -87,6 +89,8 @@ function buildCounts(
     delivered: 0,
     read: 0,
     followUpsSent: 0,
+    confirmationRateSent: 0,
+    confirmationRateConfirmed: 0,
     ...overrides,
   };
 }
@@ -343,7 +347,7 @@ describe('VerificationsService', () => {
     it('should return 0 when sent is 0', () => {
       expect(
         callConfirmationRate(service, {
-          sent: 0,
+          confirmationRateSent: 0,
         }),
       ).toBe(0);
     });
@@ -352,20 +356,22 @@ describe('VerificationsService', () => {
       expect(
         callConfirmationRate(service, {
           total: 2,
-          confirmed: 2,
-          sent: 1,
+          confirmationRateConfirmed: 2,
+          confirmationRateSent: 1,
         }),
       ).toBe(100);
     });
 
-    it('should return correct confirmation rate using sent denominator', () => {
+    it('should return the confirmation rate using the eligible denominator', () => {
       expect(
         callConfirmationRate(service, {
           total: 100,
-          confirmed: 60,
+          confirmationRateConfirmed: 60,
           canceled: 10,
           customerCanceled: 10,
-          sent: 80,
+          sent: 100,
+          confirmed: 65,
+          confirmationRateSent: 80,
           delivered: 80,
           read: 60,
         }),
@@ -376,10 +382,10 @@ describe('VerificationsService', () => {
       expect(
         callConfirmationRate(service, {
           total: 3,
-          confirmed: 1,
+          confirmationRateConfirmed: 1,
           canceled: 0,
           customerCanceled: 0,
-          sent: 3,
+          confirmationRateSent: 3,
           delivered: 2,
           read: 1,
         }),
@@ -390,10 +396,10 @@ describe('VerificationsService', () => {
       expect(
         callConfirmationRate(service, {
           total: 50,
-          confirmed: 50,
+          confirmationRateConfirmed: 50,
           canceled: 0,
           customerCanceled: 0,
-          sent: 50,
+          confirmationRateSent: 50,
           delivered: 50,
           read: 50,
         }),
@@ -406,8 +412,8 @@ describe('VerificationsService', () => {
           total: 100,
           pending: 20,
           failed: 10,
-          confirmed: 30,
-          sent: 60,
+          confirmationRateConfirmed: 30,
+          confirmationRateSent: 60,
         }),
       ).toBe(50);
     });

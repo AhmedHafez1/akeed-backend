@@ -1,6 +1,12 @@
 import { effectiveBillingStatusSql } from '../../shared/utils/billing.util';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import {
+  confirmationRateEligibleSql,
+  verificationUndeliverableSql,
+} from '../../infrastructure/database/repositories/confirmation-rate.sql';
+import { NO_WHATSAPP_ERROR_CODE } from '../../shared/verification/delivery-failure.policy';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '../../infrastructure/database';
 import { DRIZZLE } from '../../infrastructure/database/database.provider';
@@ -192,6 +198,8 @@ export interface AdminStoreVerificationTotalsRow {
   is_test: boolean;
   count: number | string;
   sent: number | string;
+  confirmation_rate_sent: number | string;
+  confirmation_rate_confirmed: number | string;
 }
 
 export interface AdminStoreVerificationRow {
@@ -251,6 +259,8 @@ export interface AdminTemplateMetricsRow {
   language_code: string | null;
   language: string | null;
   sends: number | string;
+  confirmation_rate_sent: number | string;
+  confirmation_rate_confirmed: number | string;
   sends_initial: number | string;
   sends_reminder: number | string;
   sends_test: number | string;
@@ -266,6 +276,8 @@ export interface AdminTemplatePurposeMetricsRow {
   [key: string]: unknown;
   purpose: string;
   sends: number | string;
+  confirmation_rate_sent: number | string;
+  confirmation_rate_confirmed: number | string;
   sends_initial: number | string;
   sends_reminder: number | string;
   sends_test: number | string;
@@ -279,6 +291,8 @@ export interface AdminTemplatePurposeMetricsRow {
 /** The count columns every template metrics query selects from `credited`. */
 const TEMPLATE_METRIC_COUNTS = sql`
         COUNT(*)::int AS sends,
+        COUNT(*) FILTER (WHERE eligible_for_confirmation_rate)::int AS confirmation_rate_sent,
+        COUNT(*) FILTER (WHERE eligible_for_confirmation_rate AND has_outcome AND outcome = 'confirmed')::int AS confirmation_rate_confirmed,
         COUNT(*) FILTER (WHERE template_purpose = 'initial')::int AS sends_initial,
         COUNT(*) FILTER (WHERE template_purpose = 'reminder')::int AS sends_reminder,
         COUNT(*) FILTER (WHERE template_purpose = 'test')::int AS sends_test,
@@ -576,12 +590,17 @@ export class AdminQueryRepository {
   async findStoreVerificationTotals(
     integrationId: string,
   ): Promise<AdminStoreVerificationTotalsRow[]> {
+    const eligibleForRate = confirmationRateEligibleSql(
+      alias(schema.verifications, 'v'),
+    );
     const result = await this.db.execute<AdminStoreVerificationTotalsRow>(sql`
       SELECT
         v.status::text AS status,
         ord.is_test,
         COUNT(*)::int AS count,
-        COUNT(v.last_sent_at)::int AS sent
+        COUNT(v.last_sent_at)::int AS sent,
+        COUNT(*) FILTER (WHERE ${eligibleForRate})::int AS confirmation_rate_sent,
+        COUNT(*) FILTER (WHERE ${eligibleForRate} AND v.confirmed_at IS NOT NULL)::int AS confirmation_rate_confirmed
       FROM orders ord
       INNER JOIN verifications v ON v.order_id = ord.id
       WHERE ord.integration_id = ${integrationId}
@@ -742,6 +761,26 @@ export class AdminQueryRepository {
   private creditedSends(filter: AdminTemplateMetricsFilter): SQL {
     const customerConfirmed = sql`v.confirmed_at IS NOT NULL AND v.confirmation_source IS DISTINCT FROM 'merchant_manual'`;
     const customerCanceled = sql`v.canceled_at IS NOT NULL AND (v.cancellation_source IS NULL OR v.cancellation_source = 'customer')`;
+    const undeliverableVerification = verificationUndeliverableSql(
+      alias(schema.verifications, 'v'),
+    );
+    // Historical receipts may have been projected only onto the verification.
+    // Match that evidence to this dispatch before excluding it.
+    const undeliverableDispatch = sql`(
+      d.failed_at IS NOT NULL AND d.delivered_at IS NULL AND d.read_at IS NULL AND (
+        d.metadata->>'providerErrorCode' IS NOT DISTINCT FROM ${NO_WHATSAPP_ERROR_CODE}
+        OR EXISTS (
+          SELECT 1 FROM provider_message_receipts receipt
+          WHERE receipt.provider_message_id = d.provider_message_id
+            AND receipt.status = 'failed'
+            AND btrim(receipt.error_code) = ${NO_WHATSAPP_ERROR_CODE}
+            AND receipt.occurred_at = d.failed_at
+        )
+        OR (d.kind::text IN ('initial', 'follow_up', 'test') AND ${undeliverableVerification}
+          AND (d.failed_at = v.no_whatsapp_at
+            OR (v.no_whatsapp_at IS NULL AND d.provider_message_id = v.wa_message_id)) IS TRUE)
+      )
+    )`;
     const testFilter = filter.includeTest ? sql`` : sql`AND NOT ord.is_test`;
 
     return sql`
@@ -757,6 +796,7 @@ export class AdminQueryRepository {
           d.meta_language_code,
           d.resolved_language,
           d.template_purpose,
+          NOT ${undeliverableDispatch} AS eligible_for_confirmation_rate,
           (CASE
             WHEN ${customerConfirmed} THEN 'confirmed'
             WHEN ${customerCanceled} THEN 'canceled'

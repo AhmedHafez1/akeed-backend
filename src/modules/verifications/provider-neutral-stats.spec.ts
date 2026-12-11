@@ -26,6 +26,8 @@ describe('integration-scoped dashboard entitlement usage', () => {
         canceled: 2,
         customerCanceled: 2,
         sent: 5,
+        confirmationRateSent: 5,
+        confirmationRateConfirmed: 2,
         delivered: 5,
         read: 5,
         followUpsSent: 0,

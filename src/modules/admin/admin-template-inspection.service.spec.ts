@@ -78,6 +78,8 @@ function metricsRow(
     confirmed: 0,
     canceled: 0,
     no_reply: 0,
+    confirmation_rate_sent: counts.sends ?? 0,
+    confirmation_rate_confirmed: counts.confirmed ?? 0,
     ...counts,
   };
 }
@@ -529,6 +531,8 @@ describe('AdminTemplateInspectionService', () => {
           {
             purpose: 'initial',
             sends: 10,
+            confirmation_rate_sent: 8,
+            confirmation_rate_confirmed: 5,
             sends_initial: 10,
             sends_reminder: 0,
             sends_test: 0,
@@ -541,6 +545,8 @@ describe('AdminTemplateInspectionService', () => {
           {
             purpose: 'reminder',
             sends: 4,
+            confirmation_rate_sent: 4,
+            confirmation_rate_confirmed: 1,
             sends_initial: 0,
             sends_reminder: 4,
             sends_test: 0,
@@ -610,7 +616,7 @@ describe('AdminTemplateInspectionService', () => {
           canceled: 1,
           no_reply: 2,
           reply_rate: 0.6,
-          confirmation_rate: 0.5,
+          confirmation_rate: 0.625,
         },
         {
           purpose: 'reminder',

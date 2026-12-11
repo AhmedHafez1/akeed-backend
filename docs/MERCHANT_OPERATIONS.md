@@ -78,7 +78,7 @@ Default: `last_30_days`.
 | Metric            | Source field               | Description                                      |
 | ----------------- | -------------------------- | ------------------------------------------------ |
 | Reply rate        | `totals.reply_rate`        | `(confirmed + customer_canceled) / sent × 100`.  |
-| Confirmation rate | `totals.confirmation_rate` | `confirmed / sent × 100`.                        |
+| Confirmation rate | `totals.confirmation_rate` | Share of eligible sends confirmed. WhatsApp undeliverable orders are excluded. |
 | Failed            | `totals.failed`            | Sends that failed or were blocked by plan limit. |
 | Follow-ups sent   | `totals.follow_ups_sent`   | Follow-up messages sent.                         |
 
@@ -479,7 +479,7 @@ Security:
 
 - The `awaiting_response` filter maps to four statuses: `sent`, `delivered`, `read`, `no_reply`.
 - Reply rate formula: `(confirmed + customer_canceled) / sent × 100`. Merchant no-reply cancellations are excluded from the numerator.
-- Confirmation rate formula: `confirmed / sent × 100`.
+- Confirmation rate is the share of eligible sends confirmed. Orders marked WhatsApp undeliverable are excluded unless there is delivery or read evidence.
 - Money saved formula: `total_canceled × avg_shipping_cost` (uses the merchant's configured values).
 - Date range filters use inclusive UTC day boundaries (start of selected range through end of current day).
 - Settings delay fields display in hours on the UI but transmit in minutes to the API.

@@ -12,7 +12,8 @@ function counts(overrides: Partial<OverviewCounts> = {}): OverviewCounts {
     delivered: 0,
     read: 0,
     confirmed: 0,
-    confirmedAfterSend: 0,
+    confirmationRateSent: 0,
+    confirmationRateConfirmed: 0,
     customerConfirmedAfterSend: 0,
     manualConfirmed: 0,
     customerCanceled: 0,
@@ -23,9 +24,7 @@ function counts(overrides: Partial<OverviewCounts> = {}): OverviewCounts {
 
 describe('buildMessageFunnel manual confirmations', () => {
   it('passes manual confirmations through, even without a recorded send', () => {
-    const funnel = buildMessageFunnel(
-      counts({ sent: 4, confirmedAfterSend: 1, manualConfirmed: 2 }),
-    );
+    const funnel = buildMessageFunnel(counts({ sent: 4, manualConfirmed: 2 }));
     expect(funnel.manually_confirmed).toBe(2);
   });
 });
@@ -58,7 +57,7 @@ describe('buildMessageFunnel', () => {
         sent: 28,
         delivered: 27,
         read: 25,
-        confirmedAfterSend: 19,
+
         customerConfirmedAfterSend: 19,
         customerCanceledAfterSend: 6,
       }),
@@ -83,7 +82,7 @@ describe('buildMessageFunnel', () => {
 
   it('does not count a merchant confirmation as a customer reply', () => {
     const funnel = buildMessageFunnel(
-      counts({ sent: 4, confirmedAfterSend: 3, customerConfirmedAfterSend: 1 }),
+      counts({ sent: 4, customerConfirmedAfterSend: 1 }),
     );
 
     expect(funnel.confirmed).toBe(1);

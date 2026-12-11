@@ -840,6 +840,8 @@ describe('template identity PostgreSQL contract', () => {
       acceptedAt: string;
       delivered?: boolean;
       read?: boolean;
+      failedAt?: string;
+      providerErrorCode?: string;
       identity?: {
         variantKey: string;
         templateName: string;
@@ -915,6 +917,10 @@ describe('template identity PostgreSQL contract', () => {
           acceptedAt: dispatch.acceptedAt,
           deliveredAt: dispatch.delivered ? dispatch.acceptedAt : null,
           readAt: dispatch.read ? dispatch.acceptedAt : null,
+          failedAt: dispatch.failedAt,
+          metadata: dispatch.providerErrorCode
+            ? { providerErrorCode: dispatch.providerErrorCode }
+            : undefined,
           // A row from before identity was recorded holds the old
           // placeholders and nothing else.
           templateName: dispatch.identity?.templateName ?? 'cod_verification',
@@ -1114,6 +1120,65 @@ describe('template identity PostgreSQL contract', () => {
       confirmed: Number(row.confirmed),
       canceled: Number(row.canceled),
       noReply: Number(row.no_reply),
+    });
+
+    it('excludes the undeliverable dispatch while retaining a successful send for the same order', async () => {
+      const merchant = await gate.merchant();
+      const sentAt = '2026-05-02T10:00:00Z';
+      const failedAt = '2026-05-02T11:01:00Z';
+      await seed(merchant, {
+        outcome: {
+          status: 'no_whatsapp',
+          noWhatsappAt: failedAt,
+          deliveryErrorCode: '131026',
+        },
+        dispatches: [
+          {
+            kind: 'initial',
+            acceptedAt: sentAt,
+            delivered: true,
+            failedAt,
+            providerErrorCode: '131026',
+            identity: { ...EGYPTIAN, purpose: 'initial' },
+          },
+          {
+            kind: 'follow_up',
+            acceptedAt: '2026-05-02T11:00:00Z',
+            failedAt,
+            identity: { ...EGYPTIAN, purpose: 'reminder' },
+          },
+        ],
+      });
+      await seed(merchant, {
+        dispatches: [
+          {
+            kind: 'initial',
+            acceptedAt: sentAt,
+            failedAt,
+            providerErrorCode: '131026',
+            identity: { ...EGYPTIAN, purpose: 'initial' },
+          },
+        ],
+      });
+      const filter = {
+        from: '2026-05-01T00:00:00Z',
+        toExclusive: '2026-06-01T00:00:00Z',
+        includeTest: false,
+      };
+      expect(await metrics.findTemplateMetrics(filter)).toMatchObject([
+        {
+          variant_key: EGYPTIAN.variantKey,
+          sends: 3,
+          confirmation_rate_sent: 1,
+          confirmation_rate_confirmed: 0,
+        },
+      ]);
+      expect(
+        await metrics.findTemplateMetricsByPurpose(filter, EGYPTIAN.variantKey),
+      ).toMatchObject([
+        { purpose: 'initial', sends: 2, confirmation_rate_sent: 1 },
+        { purpose: 'reminder', sends: 1, confirmation_rate_sent: 0 },
+      ]);
     });
 
     it('counts sends and credits each outcome to the latest send before it', async () => {

@@ -15,9 +15,11 @@ export interface OverviewCounts {
   read: number;
   /** Every confirmed verification in the period, sent or not. */
   confirmed: number;
-  /** Confirmed verifications that had a recorded send (customer or merchant). */
-  confirmedAfterSend: number;
-  /** Of those, the ones the customer confirmed by replying. */
+  /** Recorded sends eligible for the confirmation rate. */
+  confirmationRateSent: number;
+  /** Confirmed verifications within the eligible group. */
+  confirmationRateConfirmed: number;
+  /** Verifications the customer confirmed after a recorded send. */
   customerConfirmedAfterSend: number;
   /** Merchant manual confirmations, with or without a recorded send (a failed send can be confirmed by hand). */
   manualConfirmed: number;

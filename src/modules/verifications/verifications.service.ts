@@ -322,6 +322,8 @@ interface VerificationStatusCounts {
   delivered: number;
   read: number;
   followUpsSent: number;
+  confirmationRateSent: number;
+  confirmationRateConfirmed: number;
 }
 
 /** Stage durations of one dashboard read, in milliseconds. */
@@ -810,9 +812,12 @@ export class VerificationsService {
           value: canceledValue,
         },
         confirmation_rate: {
-          rate: rateOfSent(counts.confirmedAfterSend, counts.sent),
-          confirmed: Math.min(counts.confirmedAfterSend, counts.sent),
-          sent: counts.sent,
+          rate: rateOfSent(
+            counts.confirmationRateConfirmed,
+            counts.confirmationRateSent,
+          ),
+          confirmed: counts.confirmationRateConfirmed,
+          sent: counts.confirmationRateSent,
         },
       },
       funnel: buildMessageFunnel(counts),
@@ -1847,7 +1852,12 @@ export class VerificationsService {
   }
 
   private calculateConfirmationRate(counts: VerificationStatusCounts): number {
-    return this.percentageOfSent(counts.confirmed, counts.sent);
+    return (
+      rateOfSent(
+        counts.confirmationRateConfirmed,
+        counts.confirmationRateSent,
+      ) ?? 0
+    );
   }
 
   /**

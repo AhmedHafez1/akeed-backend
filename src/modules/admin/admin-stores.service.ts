@@ -1,3 +1,4 @@
+import { rateOfSent } from '../../shared/verification/verification-metrics';
 import {
   BadRequestException,
   ConflictException,
@@ -223,8 +224,9 @@ export interface AdminStoreDetailView extends AdminStoreView {
   verification_totals: {
     total: number;
     test: number;
-    /** Non-test verifications whose message was sent: the confirmation-rate denominator. */
+    /** Non-test verifications with a recorded send. */
     sent: number;
+    confirmation_rate: { rate: number | null; confirmed: number; sent: number };
     by_status: Record<string, number>;
     failed_24h: number;
     total_24h: number;
@@ -694,6 +696,8 @@ export class AdminStoresService {
     let total = 0;
     let test = 0;
     let sent = 0;
+    let confirmationRateSent = 0;
+    let confirmationRateConfirmed = 0;
     for (const entry of totals) {
       const count = Number(entry.count ?? 0);
       if (entry.is_test) {
@@ -702,6 +706,8 @@ export class AdminStoresService {
       }
       total += count;
       sent += Number(entry.sent ?? 0);
+      confirmationRateSent += Number(entry.confirmation_rate_sent);
+      confirmationRateConfirmed += Number(entry.confirmation_rate_confirmed);
       byStatus[entry.status] = (byStatus[entry.status] ?? 0) + count;
     }
 
@@ -785,6 +791,11 @@ export class AdminStoresService {
         total,
         test,
         sent,
+        confirmation_rate: {
+          rate: rateOfSent(confirmationRateConfirmed, confirmationRateSent),
+          confirmed: confirmationRateConfirmed,
+          sent: confirmationRateSent,
+        },
         by_status: byStatus,
         failed_24h: Number(row.failed_24h ?? 0),
         total_24h: Number(row.total_24h ?? 0),
