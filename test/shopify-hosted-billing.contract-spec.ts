@@ -343,6 +343,29 @@ describe('Shopify App Pricing billing PostgreSQL contract', () => {
     expect(legacyIds).not.toContain(hosted.id);
   });
 
+  it('ends a pending checkout once, and only for an unchanged billing row', async () => {
+    const store = await insertStore();
+    await expect(repo.beginShopifyHostedCheckout(store)).resolves.toBe(true);
+    await expect(repo.endShopifyHostedCheckout(store)).resolves.toBe(true);
+    await expect(repo.endShopifyHostedCheckout(store)).resolves.toBe(false);
+    const ids = (await repo.findActiveShopifyHostedSweepCandidates()).map(
+      (row) => row.id,
+    );
+    expect(ids).not.toContain(store.id);
+
+    const moved = await insertStore();
+    await repo.beginShopifyHostedCheckout(moved);
+    await expect(
+      repo.endShopifyHostedCheckout({
+        ...moved,
+        billingPlanId: 'basic',
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      repo.endShopifyHostedCheckout({ ...moved, orgId: randomUUID() }),
+    ).resolves.toBe(false);
+  });
+
   it('stores the shop GID once and refuses a different one', async () => {
     const store = await insertStore({ shopify_shop_gid: null });
     await expect(repo.recordShopifyShopGid(store, SHOP_GID)).resolves.toBe(

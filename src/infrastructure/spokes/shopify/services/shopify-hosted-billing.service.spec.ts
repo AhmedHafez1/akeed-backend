@@ -97,6 +97,7 @@ function setup(
   const shopify = { getShopGid: jest.fn().mockResolvedValue(SHOP_GID) };
   const repo = {
     beginShopifyHostedCheckout: jest.fn().mockResolvedValue(true),
+    endShopifyHostedCheckout: jest.fn().mockResolvedValue(true),
     recordShopifyShopGid: jest.fn().mockResolvedValue(true),
     applyShopifyHostedSubscription: jest
       .fn<Promise<boolean>, [Integration, Record<string, unknown>]>()
@@ -334,10 +335,41 @@ describe('ShopifyHostedBillingService', () => {
       ).toMatchObject({ planId: null, status: 'cancelled' });
 
       const granted = setup({ remote });
-      await granted.service.refresh(store());
+      await expect(granted.service.refresh(store())).resolves.toBe('legacy');
       expect(
-        granted.repo.applyShopifyHostedSubscription.mock.calls[0][1],
-      ).toMatchObject({ planId: null, status: 'active' });
+        granted.repo.applyShopifyHostedSubscription,
+      ).not.toHaveBeenCalled();
+      expect(granted.repo.endShopifyHostedCheckout).not.toHaveBeenCalled();
+    });
+
+    it('ends a free Starter checkout by a store already on Akeed Starter', async () => {
+      const remote = subscription({
+        planHandle: 'starter',
+        currentBillingCycle: null,
+      });
+      const pending = store({ shopifyHostedCheckoutPending: true });
+      const ended = setup({ remote });
+      await expect(ended.service.refresh(pending)).resolves.toBe('legacy');
+      expect(ended.repo.endShopifyHostedCheckout).toHaveBeenCalledWith(pending);
+      expect(ended.repo.applyShopifyHostedSubscription).not.toHaveBeenCalled();
+
+      const changed = setup({ remote });
+      changed.repo.endShopifyHostedCheckout.mockResolvedValue(false);
+      await expect(changed.service.refresh(pending)).resolves.toBe(
+        'unavailable',
+      );
+
+      // A store on hosted billing, or with a hosted plan, still saves it.
+      const hosted = setup({ remote });
+      await hosted.service.refresh(
+        store({
+          shopifyHostedBilling: true,
+          shopifyHostedCheckoutPending: true,
+          shopifyHostedPlanHandle: 'lite',
+        }),
+      );
+      expect(hosted.repo.endShopifyHostedCheckout).not.toHaveBeenCalled();
+      expect(hosted.repo.applyShopifyHostedSubscription).toHaveBeenCalled();
     });
 
     it('ends access when a hosted paid subscription disappears, but not before a scheduled cancel date', async () => {

@@ -215,6 +215,22 @@ export class ShopifyHostedBillingService {
         this.logProblem(integration, 'unmapped_subscription');
         return 'unavailable';
       }
+      // A free Starter selection by a store on Akeed's own Starter grant
+      // changes no plan, and the hosted record never takes it. It only ends
+      // the checkout, so the sweep stops reading it as unfinished.
+      if (
+        handle === 'starter' &&
+        !integration.shopifyHostedBilling &&
+        integration.billingPlanId === 'starter' &&
+        !integration.shopifyHostedPlanHandle
+      ) {
+        if (
+          integration.shopifyHostedCheckoutPending &&
+          !(await this.integrationsRepo.endShopifyHostedCheckout(integration))
+        )
+          return 'unavailable';
+        return 'legacy';
+      }
 
       const cycleStartAt =
         subscription.currentBillingCycle?.startTime.toISOString() ?? null;
