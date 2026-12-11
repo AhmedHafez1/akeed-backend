@@ -977,6 +977,9 @@ describe('VerificationMessageDispatchesRepository no-WhatsApp receipts', () => {
 
     expect(usageUpdates(statements)).toHaveLength(1);
     expect(usageUpdates(statements)[0].query).toContain('GREATEST');
+    expect(dispatchUpdates(statements)[0].params).toContain(
+      '{"providerErrorCode":"131026"}',
+    );
   });
 
   it('returns nothing for a duplicate periodic-plan receipt', async () => {

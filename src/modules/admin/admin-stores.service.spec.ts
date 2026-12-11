@@ -449,11 +449,46 @@ describe('AdminStoresService', () => {
     const service = createService({
       findStoreById: jest.fn().mockResolvedValue(detailRow(standaloneRow())),
       findStoreVerificationTotals: jest.fn().mockResolvedValue([
-        { status: 'confirmed', is_test: false, count: 4, sent: 4 },
-        { status: 'canceled', is_test: false, count: 1, sent: 1 },
-        { status: 'sent', is_test: false, count: 3, sent: 3 },
-        { status: 'failed', is_test: false, count: 2, sent: 0 },
-        { status: 'confirmed', is_test: true, count: 2, sent: 2 },
+        {
+          status: 'confirmed',
+          is_test: false,
+          count: 4,
+          sent: 4,
+          confirmation_rate_sent: 4,
+          confirmation_rate_confirmed: 4,
+        },
+        {
+          status: 'canceled',
+          is_test: false,
+          count: 1,
+          sent: 1,
+          confirmation_rate_sent: 1,
+          confirmation_rate_confirmed: 0,
+        },
+        {
+          status: 'sent',
+          is_test: false,
+          count: 3,
+          sent: 3,
+          confirmation_rate_sent: 3,
+          confirmation_rate_confirmed: 0,
+        },
+        {
+          status: 'failed',
+          is_test: false,
+          count: 2,
+          sent: 1,
+          confirmation_rate_sent: 0,
+          confirmation_rate_confirmed: 0,
+        },
+        {
+          status: 'confirmed',
+          is_test: true,
+          count: 2,
+          sent: 2,
+          confirmation_rate_sent: 2,
+          confirmation_rate_confirmed: 2,
+        },
       ]),
     });
 
@@ -465,7 +500,8 @@ describe('AdminStoresService', () => {
     expect(store.verification_totals).toMatchObject({
       total: 10,
       test: 2,
-      sent: 8,
+      sent: 9,
+      confirmation_rate: { rate: 50, confirmed: 4, sent: 8 },
       by_status: { confirmed: 4, canceled: 1, sent: 3, failed: 2 },
     });
     expect(

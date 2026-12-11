@@ -18,6 +18,8 @@ function row(
     confirmed: 0,
     canceled: 0,
     no_reply: 0,
+    confirmation_rate_sent: 0,
+    confirmation_rate_confirmed: 0,
     ...overrides,
   };
 }

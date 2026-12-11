@@ -47,7 +47,10 @@ import {
   TERMINAL_STATUSES,
   WEBHOOK_PROTECTED_STATUSES,
 } from '../../../shared/verification/verification-lifecycle';
-import { classifyDeliveryFailure } from '../../../shared/verification/delivery-failure.policy';
+import {
+  classifyDeliveryFailure,
+  NO_WHATSAPP_ERROR_CODE,
+} from '../../../shared/verification/delivery-failure.policy';
 import { CHANGE_REQUEST_OPEN_REASON } from '../../../shared/verification/change-request.policy';
 import type { CapacityBlockReason } from '../../../shared/verification/capacity-block';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
@@ -3018,6 +3021,9 @@ export class VerificationMessageDispatchesRepository {
       // The customer already received the message, so a later failure
       // refunds nothing: the allowance or extra message stays used.
       const reachedCustomer = !!(dispatch.deliveredAt || dispatch.readAt);
+      const undeliverable =
+        !reachedCustomer &&
+        classifyDeliveryFailure(failureInfo?.code) === 'no_whatsapp';
       if (dispatch.accountingMode !== 'prepaid_credit' && !reachedCustomer)
         await this.accounting.periodic.release(tx, dispatch, occurredAt);
       await tx
@@ -3025,6 +3031,11 @@ export class VerificationMessageDispatchesRepository {
         .set({
           failedAt: dispatch.failedAt ?? occurredAt,
           ...(reachedCustomer ? {} : { usageReserved: false }),
+          ...(undeliverable
+            ? {
+                metadata: sql`${verificationMessageDispatches.metadata} || ${JSON.stringify({ providerErrorCode: NO_WHATSAPP_ERROR_CODE })}::jsonb`,
+              }
+            : {}),
           updatedAt: occurredAt,
         })
         .where(eq(verificationMessageDispatches.id, dispatch.id));

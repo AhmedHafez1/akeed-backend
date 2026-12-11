@@ -5,7 +5,7 @@ import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
 import { dirname } from 'node:path';
 import { resolve } from 'node:path';
 import { NotFoundException } from '@nestjs/common';
-import { SQL, sql } from 'drizzle-orm';
+import { eq, SQL, sql } from 'drizzle-orm';
 import { getTableConfig, PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -14,6 +14,7 @@ import * as schema from '../src/infrastructure/database';
 import { IntegrationsRepository } from '../src/infrastructure/database/repositories/integrations.repository';
 import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
+import { AdminQueryRepository } from '../src/modules/admin/admin-query.repository';
 import { VerificationsService } from '../src/modules/verifications/verifications.service';
 import { RENEWAL_CHECKOUT_METADATA_KEY } from '../src/shared/billing/subscription-renewal.policy';
 import type { AuthenticatedUser } from '../src/modules/auth/guards/dual-auth.guard';
@@ -762,12 +763,35 @@ describe('overview aggregate', () => {
       delivered: 4,
       read: 4,
       confirmed: 2,
-      confirmedAfterSend: 2,
+      confirmationRateSent: 7,
+      confirmationRateConfirmed: 2,
       customerConfirmedAfterSend: 1,
       manualConfirmed: 1,
       customerCanceled: 1,
       customerCanceledAfterSend: 1,
       needsAction: 5,
+    });
+  });
+
+  it('uses the same eligible orders for merchant stats and admin store totals', async () => {
+    const stats = await service.getStatsByOrg(orgA, {
+      date_range: 'last_30_days',
+    });
+    expect(stats.totals).toMatchObject({
+      sent: 8,
+      confirmed: 2,
+      confirmation_rate: 28.6,
+      reply_rate: 37.5,
+    });
+    const rows = await new AdminQueryRepository(db).findStoreVerificationTotals(
+      integrationA,
+    );
+    expect(
+      rows.find((row) => row.status === 'failed' && !row.is_test),
+    ).toMatchObject({
+      sent: 1,
+      confirmation_rate_sent: 0,
+      confirmation_rate_confirmed: 0,
     });
   });
 
@@ -855,7 +879,7 @@ describe('overview aggregate', () => {
         count: 1,
         value: [{ currency: 'USD', amount: '30.00' }],
       },
-      confirmation_rate: { rate: 25, confirmed: 2, sent: 8 },
+      confirmation_rate: { rate: 28.6, confirmed: 2, sent: 7 },
     });
     expect(overview.usage).toEqual({
       used: 27,
@@ -1153,6 +1177,19 @@ describe('number not on WhatsApp', () => {
     });
   });
 
+  it('shows no eligible sends when all sends were undeliverable', async () => {
+    const overview = await service.getOverview(orgNoWa, {});
+    expect(overview.kpis.confirmation_rate).toEqual({
+      rate: null,
+      confirmed: 0,
+      sent: 0,
+    });
+    expect(overview.funnel.sent.count).toBe(1);
+    expect(
+      (await service.getStatsByOrg(orgNoWa, {})).totals.confirmation_rate,
+    ).toBe(0);
+  });
+
   // Runs last: it cancels the row the tests above read.
   it('records why the merchant canceled it', async () => {
     const canceled = await repository.markMerchantNoReplyCanceled(
@@ -1165,6 +1202,18 @@ describe('number not on WhatsApp', () => {
       cancellationSource: 'merchant_no_whatsapp',
     });
     expect(canceled?.merchantCanceledAt).not.toBeNull();
+    const overview = await service.getOverview(orgNoWa, {});
+    expect(overview.kpis.confirmation_rate.sent).toBe(0);
+    await db
+      .update(tables.verifications)
+      .set({ deliveredAt: ago(HOUR) })
+      .where(eq(tables.verifications.id, noWhatsappId));
+    const withDeliveryEvidence = await service.getOverview(orgNoWa, {});
+    expect(withDeliveryEvidence.kpis.confirmation_rate).toEqual({
+      rate: 0,
+      confirmed: 0,
+      sent: 1,
+    });
     // A no-reply row keeps its own source.
     const noReply = await repository.markMerchantNoReplyCanceled(
       ids.readLongAgo,

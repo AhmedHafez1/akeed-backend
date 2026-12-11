@@ -56,6 +56,7 @@ import {
   type VerificationListTab,
 } from '../../../shared/verification/verification-needs-action';
 import type { OverviewCounts } from '../../../shared/verification/verification-metrics';
+import { confirmationRateEligibleSql } from './confirmation-rate.sql';
 import { needsActionReasonSql } from './verification-needs-action.sql';
 import { SYNTHETIC_TEST_ORDER_ID_PREFIX } from '../../../shared/commerce/synthetic-order';
 import {
@@ -343,7 +344,10 @@ export class VerificationsRepository {
     delivered: number;
     read: number;
     followUpsSent: number;
+    confirmationRateSent: number;
+    confirmationRateConfirmed: number;
   }> {
+    const eligibleForRate = confirmationRateEligibleSql();
     const [row] = await this.db
       .select({
         total: sql<number>`count(*)::int`,
@@ -355,6 +359,8 @@ export class VerificationsRepository {
         failed: sql<number>`count(CASE WHEN ${verifications.status} = 'failed' THEN 1 END)::int`,
         awaitingReply: sql<number>`count(CASE WHEN ${verifications.status} IN ('sent', 'delivered', 'read', 'no_reply') THEN 1 END)::int`,
         sent: sql<number>`count(${verifications.lastSentAt})::int`,
+        confirmationRateSent: sql<number>`count(*) FILTER (WHERE ${eligibleForRate})::int`,
+        confirmationRateConfirmed: sql<number>`count(*) FILTER (WHERE ${eligibleForRate} AND ${verifications.confirmedAt} IS NOT NULL)::int`,
         delivered: sql<number>`count(${verifications.deliveredAt})::int`,
         read: sql<number>`count(${verifications.readAt})::int`,
         confirmed: sql<number>`count(${verifications.confirmedAt})::int`,
@@ -380,6 +386,8 @@ export class VerificationsRepository {
       failed: row?.failed ?? 0,
       awaitingReply: row?.awaitingReply ?? 0,
       sent: row?.sent ?? 0,
+      confirmationRateSent: row?.confirmationRateSent ?? 0,
+      confirmationRateConfirmed: row?.confirmationRateConfirmed ?? 0,
       delivered: row?.delivered ?? 0,
       read: row?.read ?? 0,
       confirmed: row?.confirmed ?? 0,
@@ -723,23 +731,24 @@ export class VerificationsRepository {
    * Everything the embedded dashboard counts, in one aggregate over the
    * period's real (non-test) verifications.
    *
-   * The `*AfterSend` numerators only count rows with a recorded send, so every
-   * rate built from them is a true share of `sent`.
+   * The funnel uses recorded sends. The confirmation KPI uses eligible sends.
    */
   async getOverviewCounts(
     orgId: string,
     period: { startAt: string; endAt: string },
   ): Promise<OverviewCounts & { needsAction: number }> {
     const reason = needsActionReasonSql(Boolean(this.depositConfig));
+    const eligibleForRate = confirmationRateEligibleSql();
     const wasSent = sql`${verifications.lastSentAt} IS NOT NULL`;
     const customerCanceled = sql`${verifications.canceledAt} IS NOT NULL AND (${verifications.cancellationSource} IS NULL OR ${verifications.cancellationSource} = 'customer')`;
     const [row] = await this.db
       .select({
         sent: sql<number>`count(${verifications.lastSentAt})::int`,
+        confirmationRateSent: sql<number>`count(*) FILTER (WHERE ${eligibleForRate})::int`,
+        confirmationRateConfirmed: sql<number>`count(*) FILTER (WHERE ${eligibleForRate} AND ${verifications.confirmedAt} IS NOT NULL)::int`,
         delivered: sql<number>`count(*) FILTER (WHERE ${wasSent} AND ${verifications.deliveredAt} IS NOT NULL)::int`,
         read: sql<number>`count(*) FILTER (WHERE ${wasSent} AND ${verifications.readAt} IS NOT NULL)::int`,
         confirmed: sql<number>`count(${verifications.confirmedAt})::int`,
-        confirmedAfterSend: sql<number>`count(*) FILTER (WHERE ${wasSent} AND ${verifications.confirmedAt} IS NOT NULL)::int`,
         customerConfirmedAfterSend: sql<number>`count(*) FILTER (WHERE ${wasSent} AND ${verifications.confirmedAt} IS NOT NULL AND ${verifications.confirmationSource} IS DISTINCT FROM 'merchant_manual')::int`,
         manualConfirmed: sql<number>`count(*) FILTER (WHERE ${verifications.confirmedAt} IS NOT NULL AND ${verifications.confirmationSource} = 'merchant_manual')::int`,
         customerCanceled: sql<number>`count(*) FILTER (WHERE ${customerCanceled})::int`,
@@ -758,10 +767,11 @@ export class VerificationsRepository {
 
     return {
       sent: row?.sent ?? 0,
+      confirmationRateSent: row?.confirmationRateSent ?? 0,
+      confirmationRateConfirmed: row?.confirmationRateConfirmed ?? 0,
       delivered: row?.delivered ?? 0,
       read: row?.read ?? 0,
       confirmed: row?.confirmed ?? 0,
-      confirmedAfterSend: row?.confirmedAfterSend ?? 0,
       customerConfirmedAfterSend: row?.customerConfirmedAfterSend ?? 0,
       manualConfirmed: row?.manualConfirmed ?? 0,
       customerCanceled: row?.customerCanceled ?? 0,
