@@ -47,57 +47,39 @@ function dispatchRow(overrides: DispatchOverrides = {}) {
     attemptCount = 0,
     leaseUntil = null,
   } = overrides;
-  // Column order must match the `verification_message_dispatches` table.
-  return [
-    'dispatch-1', // id
-    'org-1', // org_id
-    'integration-1', // integration_id
-    'verification-1', // verification_id
-    'verification-1:initial:1', // dispatch_key
-    null, // deposit_reply_service_message_id
-    1,
-    accountingMode,
+  const values: Record<string, unknown> = {
+    id: 'dispatch-1',
+    org_id: 'org-1',
+    integration_id: 'integration-1',
+    verification_id: 'verification-1',
+    dispatch_key: 'verification-1:initial:1',
+    confirmation_cycle: 1,
+    accounting_mode: accountingMode,
     kind,
     state,
-    'akeed_system', // sender_kind
-    null, // sender_connection_id
-    null, // sender_phone_number_id
-    null, // sender_reason
-    'cod_verification', // template_name
-    'ar', // language_code
-    providerMessageId, // provider_message_id
-    usagePeriodStart, // usage_period_start
-    usageReserved,
-    attemptCount, // attempt_count
-    null, // last_error_code
-    leaseUntil, // lease_until
-    acceptedAt, // accepted_at
-    deliveredAt, // delivered_at
-    readAt, // read_at
-    failedAt, // failed_at
-    null, // resolved_at
-    {}, // metadata
-    '2026-05-15T00:00:00.000Z', // created_at
-    '2026-05-15T00:00:00.000Z', // updated_at
-    null, // template_variant_key
-    null, // template_purpose
-    null, // meta_template_name
-    null, // meta_language_code
-    null, // resolved_language
-    null, // template_fallback_reason
-    null, // template_skipped_key
-    null, // billing_pool
-    null, // billing_cost
-    null, // billing_refunded_at
-    null, // sender_connection_generation
-    null, // sender_recovery_state
-    0, // sender_retry_count
-    0, // sender_recovery_version
-    null, // sender_recovery_due_at
-    null, // sender_recovery_template
-    null, // fallback_for_dispatch_id
-    false, // sender_automation_pending
-  ];
+    sender_kind: 'akeed_system',
+    template_name: 'cod_verification',
+    language_code: 'ar',
+    provider_message_id: providerMessageId,
+    usage_period_start: usagePeriodStart,
+    usage_reserved: usageReserved,
+    attempt_count: attemptCount,
+    lease_until: leaseUntil,
+    accepted_at: acceptedAt,
+    delivered_at: deliveredAt,
+    read_at: readAt,
+    failed_at: failedAt,
+    metadata: {},
+    created_at: '2026-05-15T00:00:00.000Z',
+    updated_at: '2026-05-15T00:00:00.000Z',
+    change_request_buttons: false,
+    sender_retry_count: 0,
+    sender_recovery_version: 0,
+    sender_automation_pending: false,
+  };
+  return Object.values(
+    getTableColumns(schema.verificationMessageDispatches),
+  ).map((column) => values[column.name] ?? null);
 }
 
 /**
