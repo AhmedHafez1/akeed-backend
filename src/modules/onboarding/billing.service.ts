@@ -119,8 +119,17 @@ export class BillingService {
       : mode;
   }
 
-  async refreshHostedBilling(integration: IntegrationRecord) {
-    return this.hostedBilling?.refreshForApp(integration) ?? integration;
+  /**
+   * `live` asks Shopify even when a recent read could be reused; paths that
+   * lead to or follow a purchase pass it.
+   */
+  async refreshHostedBilling(
+    integration: IntegrationRecord,
+    options: { live?: boolean } = {},
+  ) {
+    return (
+      this.hostedBilling?.refreshForApp(integration, options) ?? integration
+    );
   }
 
   async getBillingPlans(
@@ -692,7 +701,9 @@ export class BillingService {
     const resolvedIntegration = await this.resolveIntegrationByShop(
       callbackParams.shop,
     );
-    const integration = await this.refreshHostedBilling(resolvedIntegration);
+    const integration = await this.refreshHostedBilling(resolvedIntegration, {
+      live: true,
+    });
     if (integration.shopifyHostedBilling) {
       return this.createPostBillingRedirectUrl({
         shop: callbackParams.shop,

@@ -27,6 +27,29 @@ type Integration = typeof integrations.$inferSelect;
 type RefreshResult = 'legacy' | 'hosted' | 'unavailable';
 
 const SWEEP_STALE_AFTER_MS = 6 * 60 * 60_000;
+/**
+ * How long an app open may reuse the saved subscription read. Plan changes
+ * reach the row through `app_subscriptions/update` and the sweep; asking
+ * Shopify on every open added a Partner API call to each app start.
+ */
+export const APP_READ_FRESH_FOR_MS = 5 * 60_000;
+
+/** True when a cycle, trial, downgrade or cancel date passed after the read. */
+function hostedBoundaryPassedSince(
+  integration: HostedSweepFields,
+  observedAt: number,
+  now: number,
+): boolean {
+  return [
+    integration.shopifyHostedCycleEndAt,
+    integration.shopifyHostedTrialEndsAt,
+    integration.shopifyHostedPendingAt,
+    integration.shopifyHostedCancelAt,
+  ].some((boundary) => {
+    const at = boundary ? Date.parse(boundary) : NaN;
+    return Number.isFinite(at) && at <= now && observedAt < at;
+  });
+}
 
 /** The columns the periodic sweep reads to decide whether a store is due. */
 export type HostedSweepFields = Pick<
@@ -79,15 +102,7 @@ export class ShopifyHostedBillingService {
       : NaN;
     if (!Number.isFinite(observedAt)) return true;
     if (now - observedAt >= SWEEP_STALE_AFTER_MS) return true;
-    return [
-      integration.shopifyHostedCycleEndAt,
-      integration.shopifyHostedTrialEndsAt,
-      integration.shopifyHostedPendingAt,
-      integration.shopifyHostedCancelAt,
-    ].some((boundary) => {
-      const at = boundary ? Date.parse(boundary) : NaN;
-      return Number.isFinite(at) && at <= now && observedAt < at;
-    });
+    return hostedBoundaryPassedSince(integration, observedAt, now);
   }
 
   async startCheckout(integration: Integration): Promise<string> {
@@ -121,24 +136,40 @@ export class ShopifyHostedBillingService {
     return check;
   }
 
-  async refreshForApp(integration: Integration): Promise<Integration> {
+  async refreshForApp(
+    integration: Integration,
+    options: { live?: boolean } = {},
+  ): Promise<Integration> {
     if (!this.shouldRefresh(integration)) return integration;
-    const observedAt = integration.shopifyHostedObservedAt;
-    const boundary =
-      integration.shopifyHostedCycleEndAt ??
-      integration.shopifyHostedTrialEndsAt;
-    const now = Date.now();
-    if (
-      observedAt &&
-      !integration.shopifyHostedCheckoutPending &&
-      now - Date.parse(observedAt) < 15_000 &&
-      (!boundary || Date.parse(boundary) > now)
-    ) {
-      return integration;
-    }
+    if (!options.live && this.canReuseAppRead(integration)) return integration;
     if ((await this.refresh(integration)) !== 'hosted') return integration;
     const latest = await this.integrationsRepo.findById(integration.id);
     return latest?.orgId === integration.orgId ? latest : integration;
+  }
+
+  /**
+   * An app open reuses a recent read only for an active plan with no checkout
+   * pending and no billing date passed since. A store without an
+   * active plan is always read live, so a stale row never shows it a buy or
+   * renew prompt.
+   */
+  private canReuseAppRead(integration: Integration, now = Date.now()) {
+    if (integration.shopifyHostedCheckoutPending) return false;
+    if (
+      !isBillingStatusActive(
+        integration.billingStatus,
+        integration.paidThroughAt,
+        new Date(now),
+      )
+    ) {
+      return false;
+    }
+    const observedAt = integration.shopifyHostedObservedAt
+      ? Date.parse(integration.shopifyHostedObservedAt)
+      : NaN;
+    if (!Number.isFinite(observedAt)) return false;
+    if (now - observedAt >= APP_READ_FRESH_FOR_MS) return false;
+    return !hostedBoundaryPassedSince(integration, observedAt, now);
   }
 
   private async readAndApply(

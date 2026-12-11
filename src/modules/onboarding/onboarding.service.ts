@@ -107,6 +107,7 @@ type IntegrationRecord = typeof integrations.$inferSelect;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 type StateReadStage =
   | 'sourceMs'
+  | 'billingMs'
   | 'storeNameMs'
   | 'creditStatusMs'
   | 'activationMs'
@@ -193,8 +194,8 @@ export class OnboardingService {
       // the state, so this is where a merchant's open is recorded.
       this.appOpens?.record(user.orgId, initialIntegration.id);
       const integration =
-        (await this.billingService.refreshHostedBilling?.(
-          initialIntegration,
+        (await this.timedStateRead(timings, 'billingMs', async () =>
+          this.billingService.refreshHostedBilling?.(initialIntegration),
         )) ?? initialIntegration;
       const hydratedIntegration = await this.timedStateRead(
         timings,
@@ -554,8 +555,9 @@ export class OnboardingService {
     const integration =
       await this.onboardingState.resolveCurrentIntegration(user);
     return this.billingService.getBillingPlans(
-      (await this.billingService.refreshHostedBilling?.(integration)) ??
-        integration,
+      (await this.billingService.refreshHostedBilling?.(integration, {
+        live: true,
+      })) ?? integration,
     );
   }
 

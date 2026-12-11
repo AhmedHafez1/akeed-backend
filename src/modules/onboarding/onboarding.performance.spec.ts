@@ -122,6 +122,8 @@ describe('onboarding state latency', () => {
     });
     const logs = JSON.stringify(log.mock.calls);
     expect(logs).toContain('onboarding-state-read');
+    // The hosted billing check is timed with the other parts of the read.
+    expect(logs).toContain('billingMs');
     expect(logs).not.toContain('changeRequestReadinessMs');
     expect(result).not.toHaveProperty('changeRequestReadiness');
     await expect(
