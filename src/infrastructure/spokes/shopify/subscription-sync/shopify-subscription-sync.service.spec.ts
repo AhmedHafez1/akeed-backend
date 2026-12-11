@@ -574,4 +574,56 @@ describe('ShopifySubscriptionSyncService — hosted sweep', () => {
     expect(integrationsRepo.findById).toHaveBeenCalledWith('gone');
     expect(hostedBilling.refresh).not.toHaveBeenCalled();
   });
+
+  it('backs off a store whose sweep read keeps failing, and resets on success', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-11T10:00:00Z') });
+    try {
+      const stuck = makeStore({ id: 'stuck' });
+      const hostedBilling = {
+        shouldRefresh: jest.fn().mockReturnValue(true),
+        isSweepDue: jest.fn().mockReturnValue(true),
+        refresh: jest.fn().mockResolvedValue('unavailable'),
+      };
+      const service = new ShopifySubscriptionSyncService(
+        {
+          findActiveShopifyHostedSweepCandidates: jest
+            .fn()
+            .mockResolvedValue([{ id: 'stuck' }]),
+          findById: jest.fn().mockResolvedValue(stuck),
+        } as any,
+        { getAppSubscriptionStatus: jest.fn() } as any,
+        {} as any,
+        hostedBilling as any,
+      );
+
+      await service.reconcileHosted();
+      expect(hostedBilling.refresh).toHaveBeenCalledTimes(1);
+
+      // First failure waits 2 minutes.
+      jest.setSystemTime(new Date('2026-12-11T10:01:00Z'));
+      await service.reconcileHosted();
+      expect(hostedBilling.refresh).toHaveBeenCalledTimes(1);
+
+      jest.setSystemTime(new Date('2026-12-11T10:02:00Z'));
+      await service.reconcileHosted();
+      expect(hostedBilling.refresh).toHaveBeenCalledTimes(2);
+
+      // Second failure waits 4 minutes.
+      jest.setSystemTime(new Date('2026-12-11T10:05:00Z'));
+      await service.reconcileHosted();
+      expect(hostedBilling.refresh).toHaveBeenCalledTimes(2);
+
+      hostedBilling.refresh.mockResolvedValue('hosted');
+      jest.setSystemTime(new Date('2026-12-11T10:06:00Z'));
+      await service.reconcileHosted();
+      expect(hostedBilling.refresh).toHaveBeenCalledTimes(3);
+
+      // A success clears the back-off, so the next minute reads again.
+      jest.setSystemTime(new Date('2026-12-11T10:07:00Z'));
+      await service.reconcileHosted();
+      expect(hostedBilling.refresh).toHaveBeenCalledTimes(4);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
