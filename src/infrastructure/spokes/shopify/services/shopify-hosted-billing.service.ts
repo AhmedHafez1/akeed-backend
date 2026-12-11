@@ -12,7 +12,10 @@ import {
   buildShopifyHostedPricingUrl,
   getShopifyAppPricingConfig,
 } from '../../../../shared/config/shopify-app-pricing.config';
-import { buildBackendLog } from '../../../../shared/logging/backend-log.util';
+import {
+  buildBackendLog,
+  normalizeError,
+} from '../../../../shared/logging/backend-log.util';
 import { isBillingStatusActive } from '../../../../shared/utils/billing.util';
 import { IntegrationsRepository } from '../../../database/repositories/integrations.repository';
 import type { integrations } from '../../../database/schema';
@@ -304,8 +307,8 @@ export class ShopifyHostedBillingService {
           );
       }
       return 'hosted';
-    } catch {
-      this.logProblem(integration, 'subscription_verification_failed');
+    } catch (error) {
+      this.logProblem(integration, 'subscription_verification_failed', error);
       return 'unavailable';
     }
   }
@@ -317,7 +320,11 @@ export class ShopifyHostedBillingService {
     });
   }
 
-  private logProblem(integration: Integration, reason: string) {
+  private logProblem(
+    integration: Integration,
+    reason: string,
+    error?: unknown,
+  ) {
     this.logger.warn(
       buildBackendLog(ShopifyHostedBillingService.name, {
         action: 'shopify-hosted-subscription-refresh',
@@ -325,6 +332,7 @@ export class ShopifyHostedBillingService {
         orgId: integration.orgId,
         integrationId: integration.id,
         reason,
+        ...(error !== undefined && normalizeError(error)),
       }),
     );
   }

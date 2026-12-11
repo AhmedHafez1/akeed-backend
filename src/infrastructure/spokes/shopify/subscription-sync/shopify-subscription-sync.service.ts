@@ -18,6 +18,20 @@ import type {
 /** About 3 sweep reads a second, below the Partner API's 4. */
 const HOSTED_SWEEP_SPACING_MS = 300;
 
+/**
+ * A store whose sweep read keeps failing (for example a checkout that was
+ * never finished) is read again after 2, 4, 8... minutes, at most every
+ * 6 hours, instead of every minute. Webhooks and in-app reads still apply
+ * at once; the back-off only spaces out the sweep.
+ */
+const HOSTED_SWEEP_BACKOFF_BASE_MS = 60_000;
+const HOSTED_SWEEP_BACKOFF_MAX_MS = 6 * 60 * 60_000;
+
+interface SweepBackoff {
+  failures: number;
+  retryAt: number;
+}
+
 const BLOCKED_STATUSES = new Set([
   'cancelled',
   'canceled',
@@ -45,6 +59,7 @@ function isShopFrozenResponse(error: unknown): boolean {
 @Injectable()
 export class ShopifySubscriptionSyncService {
   private readonly logger = new Logger(ShopifySubscriptionSyncService.name);
+  private readonly sweepBackoff = new Map<string, SweepBackoff>();
 
   constructor(
     private readonly integrationsRepo: IntegrationsRepository,
@@ -67,16 +82,54 @@ export class ShopifySubscriptionSyncService {
   async reconcileHosted(): Promise<void> {
     const hosted = this.hostedBilling;
     if (!hosted) return;
-    const due = (
-      await this.integrationsRepo.findActiveShopifyHostedSweepCandidates()
-    ).filter((candidate) => hosted.isSweepDue(candidate));
+    const now = Date.now();
+    const candidates =
+      await this.integrationsRepo.findActiveShopifyHostedSweepCandidates();
+    const ids = new Set(candidates.map((candidate) => candidate.id));
+    for (const id of this.sweepBackoff.keys())
+      if (!ids.has(id)) this.sweepBackoff.delete(id);
+    const due = candidates.filter(
+      (candidate) =>
+        hosted.isSweepDue(candidate) &&
+        (this.sweepBackoff.get(candidate.id)?.retryAt ?? 0) <= now,
+    );
     for (const [index, candidate] of due.entries()) {
       if (index > 0) await delay(HOSTED_SWEEP_SPACING_MS);
       // The candidate read carries only the due-check columns.
       const store = await this.integrationsRepo.findById(candidate.id);
       if (!store?.isActive || store.platformType !== 'shopify') continue;
-      await this.reconcileStores([store]);
+      const summary = await this.reconcileStores([store]);
+      this.recordSweepOutcome(store, summary.failed > 0);
     }
+  }
+
+  private recordSweepOutcome(
+    store: { id: string; orgId: string },
+    failed: boolean,
+  ): void {
+    if (!failed) {
+      this.sweepBackoff.delete(store.id);
+      return;
+    }
+    const failures = (this.sweepBackoff.get(store.id)?.failures ?? 0) + 1;
+    const waitMs = Math.min(
+      HOSTED_SWEEP_BACKOFF_BASE_MS * 2 ** failures,
+      HOSTED_SWEEP_BACKOFF_MAX_MS,
+    );
+    this.sweepBackoff.set(store.id, {
+      failures,
+      retryAt: Date.now() + waitMs,
+    });
+    this.logger.warn(
+      buildBackendLog(ShopifySubscriptionSyncService.name, {
+        action: 'shopify-subscription-reconcile.backoff',
+        outcome: 'retry',
+        orgId: store.orgId,
+        integrationId: store.id,
+        failures,
+        retryInMs: waitMs,
+      }),
+    );
   }
 
   async reconcileWebhook(
