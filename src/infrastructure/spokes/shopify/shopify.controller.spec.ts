@@ -33,7 +33,7 @@ describe('Shopify HTTP raw-body boundary', () => {
     markDispatched: jest.fn(),
     markDispatchFailed: jest.fn(),
   };
-  const integrations = { findByPlatformDomain: jest.fn() };
+  const integrations = { findIngestTargetByPlatformDomain: jest.fn() };
   const gdpr = { handleCustomerRedact: jest.fn() };
   const sign = (body: string) =>
     createHmac('sha256', secret).update(body).digest('base64');
@@ -95,7 +95,7 @@ describe('Shopify HTTP raw-body boundary', () => {
       receivedAt: '2026-05-15T00:00:00.000Z',
       dispatchAttempts: 1,
     });
-    integrations.findByPlatformDomain.mockResolvedValue({
+    integrations.findIngestTargetByPlatformDomain.mockResolvedValue({
       id: 'trusted-int',
       orgId: 'trusted-org',
     });
@@ -148,7 +148,9 @@ describe('Shopify HTTP raw-body boundary', () => {
   ])('rejects changed %s before ingestion', async (_name, mutate) => {
     const original = JSON.stringify(shopifyOrderFixture());
     await post(mutate(original), sign(original)).expect(401);
-    expect(integrations.findByPlatformDomain).not.toHaveBeenCalled();
+    expect(
+      integrations.findIngestTargetByPlatformDomain,
+    ).not.toHaveBeenCalled();
     expect(events.insertIfNew).not.toHaveBeenCalled();
     expect(queue.add).not.toHaveBeenCalled();
   });
@@ -212,7 +214,9 @@ describe('Shopify HTTP raw-body boundary', () => {
     async (signature) => {
       await post(JSON.stringify(shopifyOrderFixture()), signature).expect(401);
       expect(events.insertIfNew).not.toHaveBeenCalled();
-      expect(integrations.findByPlatformDomain).not.toHaveBeenCalled();
+      expect(
+        integrations.findIngestTargetByPlatformDomain,
+      ).not.toHaveBeenCalled();
     },
   );
 
@@ -277,7 +281,9 @@ describe('Shopify HTTP raw-body boundary', () => {
     await post(JSON.stringify(shopifyOrderFixture()))
       .unset('x-shopify-shop-domain')
       .expect(400);
-    expect(integrations.findByPlatformDomain).not.toHaveBeenCalled();
+    expect(
+      integrations.findIngestTargetByPlatformDomain,
+    ).not.toHaveBeenCalled();
     expect(queue.add).not.toHaveBeenCalled();
   });
 

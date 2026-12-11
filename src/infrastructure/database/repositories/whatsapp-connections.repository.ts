@@ -436,6 +436,27 @@ export class WhatsappConnectionsRepository {
     return row ?? null;
   }
 
+  /**
+   * The columns sender choice reads, by organization. Runs on every send and
+   * billing prediction, so it skips the token and the other columns.
+   */
+  async findSenderStateByOrg(orgId: string): Promise<{
+    id: string;
+    state: string;
+    degradedClass: string | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        id: whatsappConnections.id,
+        state: whatsappConnections.state,
+        degradedClass: whatsappConnections.degradedClass,
+      })
+      .from(whatsappConnections)
+      .where(eq(whatsappConnections.orgId, orgId))
+      .limit(1);
+    return row ?? null;
+  }
+
   async findByOrg(orgId: string): Promise<WhatsappConnectionRecord | null> {
     const [row] = await this.db
       .select()
@@ -454,6 +475,35 @@ export class WhatsappConnectionsRepository {
       .set({ thankYouEnabled, updatedAt: sql`now()` })
       .where(eq(whatsappConnections.orgId, orgId))
       .returning({ thankYouEnabled: whatsappConnections.thankYouEnabled });
+    return row ?? null;
+  }
+
+  /**
+   * The routing columns of the live connection that holds a phone number.
+   * Runs on every Meta webhook, so it never reads the token or other columns.
+   * A disconnected row never matches.
+   */
+  async findLiveReceiverByPhoneNumberId(phoneNumberId: string): Promise<{
+    id: string;
+    orgId: string;
+    wabaId: string;
+    signupGeneration: number;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        id: whatsappConnections.id,
+        orgId: whatsappConnections.orgId,
+        wabaId: whatsappConnections.wabaId,
+        signupGeneration: whatsappConnections.signupGeneration,
+      })
+      .from(whatsappConnections)
+      .where(
+        and(
+          eq(whatsappConnections.phoneNumberId, phoneNumberId),
+          ne(whatsappConnections.state, 'disconnected'),
+        ),
+      )
+      .limit(1);
     return row ?? null;
   }
 

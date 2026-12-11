@@ -55,7 +55,9 @@ export class DepositMaintenanceScheduler implements OnApplicationBootstrap {
       );
       await this.queue.upsertJobScheduler(
         SWEEP_WORK,
-        { every: 15_000 },
+        // Each run costs four queries even with nothing due, so it runs once a
+        // minute: a deposit reply or receipt check waits at most that long.
+        { every: 60_000 },
         {
           name: SWEEP_WORK,
           data: {},

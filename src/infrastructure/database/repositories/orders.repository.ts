@@ -378,7 +378,19 @@ export class OrdersRepository {
     return row?.currency ?? null;
   }
 
+  /** The order and its store, as the send and reply paths read it. */
   async findById(orderId: string) {
+    return await this.db.query.orders.findFirst({
+      where: eq(orders.id, orderId),
+      with: { integration: true },
+    });
+  }
+
+  /**
+   * The order with its verifications, their dispatches and its webhook
+   * events, for staff tools that inspect the whole history.
+   */
+  async findByIdWithHistory(orderId: string) {
     return await this.db.query.orders.findFirst({
       where: eq(orders.id, orderId),
       with: {

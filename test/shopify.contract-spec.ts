@@ -119,7 +119,7 @@ describe('Shopify isolated PostgreSQL contract', () => {
   function setup(storeDomain = 'synthetic.myshopify.com') {
     const queue = { add: jest.fn().mockResolvedValue({ id: 'synthetic-job' }) };
     const integrations = {
-      findByPlatformDomain: jest.fn().mockResolvedValue({
+      findIngestTargetByPlatformDomain: jest.fn().mockResolvedValue({
         id: '00000000-0000-4000-8000-000000000001',
         orgId: '00000000-0000-4000-8000-000000000002',
       }),

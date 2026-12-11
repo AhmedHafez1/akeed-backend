@@ -41,6 +41,11 @@ export class ChangeRequestEffectsService {
     private readonly automation: VerificationAutomationProducer,
   ) {}
 
+  /** Whether the sweep has any effect to drain, of any kind. */
+  async hasDueWork(): Promise<boolean> {
+    return this.requests.hasDueEffect();
+  }
+
   async drain(changeRequestId?: string, orgId?: string): Promise<void> {
     for (const kind of [
       'merchant_email',

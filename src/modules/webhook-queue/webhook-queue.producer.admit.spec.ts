@@ -7,7 +7,7 @@ function setup(integration: Record<string, unknown> | null) {
     findBySourceAndIdempotency: jest.fn(),
   };
   const integrations = {
-    findByPlatformDomain: jest.fn().mockResolvedValue(integration),
+    findIngestTargetByPlatformDomain: jest.fn().mockResolvedValue(integration),
   };
   const dispatcher = {
     dispatchById: jest.fn().mockResolvedValue('dispatched'),
@@ -39,7 +39,9 @@ describe('WebhookQueueProducer admit', () => {
     await expect(producer.ingest({ ...params, admit })).resolves.toEqual({
       enqueued: false,
     });
-    expect(integrations.findByPlatformDomain).toHaveBeenCalledTimes(1);
+    expect(integrations.findIngestTargetByPlatformDomain).toHaveBeenCalledTimes(
+      1,
+    );
     expect(admit).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'int-1' }),
     );

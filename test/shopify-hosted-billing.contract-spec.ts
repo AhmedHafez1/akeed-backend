@@ -331,7 +331,7 @@ describe('Shopify App Pricing billing PostgreSQL contract', () => {
 
     await expect(repo.beginShopifyHostedCheckout(pending)).resolves.toBe(true);
 
-    const hostedIds = (await repo.findActiveShopifyHostedSubscriptions()).map(
+    const hostedIds = (await repo.findActiveShopifyHostedSweepCandidates()).map(
       (row) => row.id,
     );
     expect(hostedIds).toEqual(expect.arrayContaining([pending.id, hosted.id]));
