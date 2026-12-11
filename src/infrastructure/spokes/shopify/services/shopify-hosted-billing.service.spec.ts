@@ -482,15 +482,65 @@ describe('ShopifyHostedBillingService', () => {
   });
 
   describe('refreshForApp', () => {
-    it('skips a read within 15 seconds of the last one and before the cycle ends', async () => {
-      const { service, partner } = setup();
-      const recent = store({
+    const observed = (msAgo: number) => new Date(NOW - msAgo).toISOString();
+    const active = (overrides: Partial<Integration> = {}) =>
+      store({
         shopifyHostedBilling: true,
-        shopifyHostedObservedAt: new Date(NOW - 5_000).toISOString(),
+        shopifyHostedObservedAt: observed(2 * 60_000),
         shopifyHostedCycleEndAt: '2027-01-03T09:00:00.000Z',
+        ...overrides,
       });
+
+    it('reuses an active plan read within five minutes and before any billing date', async () => {
+      const { service, partner } = setup();
+      const recent = active();
       await expect(service.refreshForApp(recent)).resolves.toBe(recent);
       expect(partner.getActiveSubscription).not.toHaveBeenCalled();
+    });
+
+    it('reads again once the saved read is five minutes old', async () => {
+      const { service, partner, repo } = setup();
+      repo.findById.mockResolvedValue(null);
+      await service.refreshForApp(
+        active({ shopifyHostedObservedAt: observed(5 * 60_000) }),
+      );
+      expect(partner.getActiveSubscription).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads again once a cycle, trial, downgrade or cancel date passed after the read', async () => {
+      const passed = observed(30_000);
+      for (const key of [
+        'shopifyHostedCycleEndAt',
+        'shopifyHostedTrialEndsAt',
+        'shopifyHostedPendingAt',
+        'shopifyHostedCancelAt',
+      ] as const) {
+        const { service, partner, repo } = setup();
+        repo.findById.mockResolvedValue(null);
+        await service.refreshForApp(active({ [key]: passed }));
+        expect(partner.getActiveSubscription).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('always reads a store without an active plan or never read', async () => {
+      for (const row of [
+        active({ billingStatus: 'cancelled' }),
+        active({ billingStatus: 'frozen' }),
+        active({ billingPlanId: null, billingStatus: null }),
+        active({ shopifyHostedObservedAt: null }),
+      ]) {
+        const { service, partner, repo } = setup();
+        repo.findById.mockResolvedValue(null);
+        await service.refreshForApp(row);
+        expect(partner.getActiveSubscription).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('reads live when asked, even after a recent read', async () => {
+      const { service, partner, repo } = setup();
+      repo.findById.mockResolvedValue(null);
+      await service.refreshForApp(active(), { live: true });
+      expect(partner.getActiveSubscription).toHaveBeenCalledTimes(1);
     });
 
     it('reads again while a checkout is pending and returns the saved row of the same org', async () => {
