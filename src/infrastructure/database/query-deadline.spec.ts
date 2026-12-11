@@ -3,6 +3,8 @@ import type { DatabaseTimeoutScope } from '../../shared/errors/database-timeout.
 import {
   boundPostgresClient,
   isRetryableRead,
+  statementShape,
+  withTransactionTimeout,
   type DeadlineDetails,
 } from './query-deadline';
 
@@ -184,6 +186,52 @@ describe('boundPostgresClient', () => {
     );
   });
 
+  it('uses a scoped transaction deadline when one is given', async () => {
+    const onTimeout = jest.fn();
+    const raw = fakeClient([]);
+    raw.begin.mockImplementation(() => new Promise(() => undefined));
+    const client = boundPostgresClient(raw, { ...deadlines, onTimeout });
+
+    const transaction = withTransactionTimeout(800, () =>
+      client.begin(() => Promise.resolve()),
+    );
+    const assertion = expect(transaction).rejects.toEqual(
+      new DatabaseTimeoutError('transaction', 800),
+    );
+    jest.advanceTimersByTime(800);
+
+    await assertion;
+    expect(onTimeout).toHaveBeenCalledWith(
+      'transaction',
+      800,
+      expect.anything(),
+    );
+  });
+
+  it('rejects a missed transaction only after the pool decision settles', async () => {
+    let decide!: () => void;
+    const onTimeout = jest.fn(
+      () => new Promise<void>((resolve) => (decide = resolve)),
+    );
+    const raw = fakeClient([]);
+    raw.begin.mockImplementation(() => new Promise(() => undefined));
+    const client = boundPostgresClient(raw, { ...deadlines, onTimeout });
+
+    let rejected = false;
+    const transaction = client
+      .begin(() => Promise.resolve())
+      .catch(() => {
+        rejected = true;
+      });
+    jest.advanceTimersByTime(5_000);
+    await started();
+    expect(rejected).toBe(false);
+
+    decide();
+    await transaction;
+    expect(rejected).toBe(true);
+  });
+
   it('returns a transaction result that arrives in time', async () => {
     const client = boundPostgresClient(fakeClient([]), deadlines);
 
@@ -217,6 +265,26 @@ describe('boundPostgresClient', () => {
     const details = onTimeout.mock.calls[0][2];
     expect(details.retry).toBe(false);
     expect(details.caller).toMatch(/query-deadline\.spec/);
+  });
+
+  it('names the statement of a missed deadline without its values', async () => {
+    const first = fakeQuery();
+    const onTimeout = timeoutSpy();
+    const client = boundPostgresClient(fakeClient([first]), {
+      ...deadlines,
+      onTimeout,
+    });
+
+    const awaited = Promise.resolve(
+      client.unsafe('update "integrations" set "store_name" = $1'),
+    );
+    const assertion =
+      expect(awaited).rejects.toBeInstanceOf(DatabaseTimeoutError);
+    await started();
+    jest.advanceTimersByTime(1_000);
+
+    await assertion;
+    expect(onTimeout.mock.calls[0][2].statement).toBe('update integrations');
   });
 
   describe('retrying reads', () => {
@@ -530,6 +598,22 @@ describe('boundPostgresClient', () => {
       second.settle.resolve('rows');
       await expect(awaited).resolves.toBe('rows');
     });
+  });
+});
+
+describe('statementShape', () => {
+  it('keeps the verb and the first table only', () => {
+    expect(
+      statementShape('select "id" from "orders" where "org_id" = $1'),
+    ).toBe('select orders');
+    expect(statementShape('insert into "meta_webhook_events" (...)')).toBe(
+      'insert meta_webhook_events',
+    );
+    expect(statementShape('with x as (select 1 from y) select 1')).toBe(
+      'with y',
+    );
+    expect(statementShape('begin')).toBe('begin');
+    expect(statementShape('')).toBeUndefined();
   });
 });
 
