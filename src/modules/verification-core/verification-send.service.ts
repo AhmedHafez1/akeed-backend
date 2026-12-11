@@ -4,6 +4,11 @@ import {
   type SenderResolverPort,
 } from '../../shared/ports/sender-resolver.port';
 import { ChangeRequestTemplatesService } from '../change-requests/change-request-templates.service';
+import { DepositConfirmPlanner } from '../deposits/deposit-confirm-planner';
+import {
+  CUSTOMER_ORDER_EDITOR,
+  type CustomerOrderEditorPort,
+} from '../../shared/ports/customer-order-editor.port';
 import { customerRecipientHash } from '../../shared/messaging/change-request-messaging';
 import type { CreditDenialCode } from '../../shared/billing/credit-eligibility';
 import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
@@ -225,6 +230,10 @@ export class VerificationSendService {
     @Optional()
     private readonly shippingNotifications?: ShippingNotificationsRepository,
     @Optional() private readonly deposits?: DepositWorkflowRepository,
+    @Optional() private readonly depositPlanner?: DepositConfirmPlanner,
+    @Optional()
+    @Inject(CUSTOMER_ORDER_EDITOR)
+    private readonly orderEditor?: CustomerOrderEditorPort,
   ) {}
 
   private switches() {
@@ -657,6 +666,13 @@ export class VerificationSendService {
       // Nothing to change.
     } else if (
       integration.changeRequestsEnabled &&
+      (!integration.automaticOrderEditsEnabled ||
+        (this.orderEditor?.available() &&
+          !order.isTest &&
+          !(await this.depositPlanner?.planForConfirm({
+            verificationId: verification.id,
+            orgId: order.orgId,
+          })))) &&
       !recovery.retryDispatch &&
       this.changeTemplates &&
       (!selection.fallbackReason || selection.fallbackReason === 'key_missing')
@@ -727,6 +743,10 @@ export class VerificationSendService {
           verificationId: verification.id,
           kind,
           changeRequestButtons: Boolean(template.changeRequestOfKey),
+          automaticOrderEditButton: Boolean(
+            template.changeRequestOfKey &&
+            integration.automaticOrderEditsEnabled,
+          ),
           recipientHash: customerRecipientHash(order.customerPhone),
           templateName:
             template.imageHeader?.templateName ?? template.templateName,

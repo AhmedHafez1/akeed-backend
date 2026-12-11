@@ -16,6 +16,9 @@ import {
   queueCustomerCancellationInTx,
 } from '../src/infrastructure/database/repositories/customer-cancellations.repository';
 import { IntegrationsRepository } from '../src/infrastructure/database/repositories/integrations.repository';
+import { CustomerOrderEditorRepository } from '../src/infrastructure/database/repositories/customer-order-editor.repository';
+import { CustomerOrderEditorService } from '../src/modules/change-requests/customer-order-editor.service';
+import { customerRecipientHash } from '../src/shared/messaging/change-request-messaging';
 import { ConfigService } from '@nestjs/config';
 import type {
   CommerceCancellationInspection,
@@ -213,6 +216,8 @@ beforeAll(async () => {
     // Read by the snapshot and the Needs action rule (migration 0092).
     tables.verificationChangeRequests,
     tables.verificationShippingNotifications,
+    tables.outboundWebhookEndpoints,
+    tables.outboundWebhookEvents,
   ])
     await scaffold(table);
   // The new columns came from the scaffold; drop them so the migration adds
@@ -226,6 +231,12 @@ beforeAll(async () => {
   await client.unsafe(`ALTER TABLE integrations DROP COLUMN customer_cancellation_mode,
     DROP COLUMN customer_cancellation_revision;`);
   await migrate('0123_customer_cancellations.sql');
+  await client.unsafe(`
+    ALTER TABLE integrations DROP COLUMN automatic_order_edits_enabled;
+    ALTER TABLE verifications DROP COLUMN customer_order_edit_claim_id;
+    ALTER TABLE verification_message_dispatches DROP COLUMN automatic_order_edit_button;
+  `);
+  await migrate('0124_customer_order_editor.sql');
 
   await db
     .insert(tables.organizations)
@@ -244,6 +255,279 @@ beforeAll(async () => {
 afterAll(async () => {
   await client`DROP SCHEMA IF EXISTS ${client(namespace)} CASCADE`;
   await client.end();
+});
+
+describe('customer order edit timing', () => {
+  const edits = new CustomerOrderEditorRepository(db as never);
+  const customerCancellations = new CustomerCancellationsRepository(
+    db as never,
+  );
+
+  afterEach(async () => {
+    await db
+      .update(tables.integrations)
+      .set({
+        changeRequestsEnabled: false,
+        automaticOrderEditsEnabled: false,
+        customerCancellationMode: 'tag_order',
+        autoCancelEnabled: true,
+      })
+      .where(eq(tables.integrations.id, integrationId));
+  });
+
+  async function eligibleOrder() {
+    await db
+      .update(tables.integrations)
+      .set({
+        changeRequestsEnabled: true,
+        automaticOrderEditsEnabled: true,
+      })
+      .where(eq(tables.integrations.id, integrationId));
+    const verificationId = await seedNoReply({
+      verification: { status: 'delivered' },
+    });
+    const messages = await db
+      .update(tables.verificationMessageDispatches)
+      .set({
+        changeRequestButtons: true,
+        recipientHash: customerRecipientHash('+201000000001'),
+        resolvedLanguage: 'en',
+      })
+      .where(
+        eq(tables.verificationMessageDispatches.verificationId, verificationId),
+      )
+      .returning();
+    return {
+      verificationId,
+      initial: messages.find((message) => message.kind === 'initial')!,
+      reminder: messages.find((message) => message.kind === 'follow_up')!,
+    };
+  }
+
+  function issue(
+    dispatchId: string,
+    eventId: string = randomUUID(),
+    now = new Date(),
+  ) {
+    return edits.issue({ orgId, dispatchId, eventId, now });
+  }
+
+  it('sends one private reminder link and recovers an uncertain save without repeating the Shopify commit', async () => {
+    const { reminder, verificationId } = await eligibleOrder();
+    const total = { amount: '100.00', currencyCode: 'EGP' };
+    const provider = {
+      available: () => true,
+      load: jest.fn().mockResolvedValue({
+        number: '1001',
+        revision: 'revision',
+        lines: [],
+        total,
+      }),
+      prepare: jest.fn().mockResolvedValue({
+        sessionId: 'calculated-1',
+        target: { quantities: { large: 1 }, total },
+      }),
+      commit: jest
+        .fn()
+        .mockRejectedValue(new Error('synthetic Shopify timeout')),
+      verify: jest.fn().mockResolvedValue(true),
+    };
+    const sendFreeFormText = jest
+      .fn<
+        Promise<{ outcome: 'accepted'; providerMessageId: string }>,
+        [{ body: string }]
+      >()
+      .mockResolvedValue({
+        outcome: 'accepted',
+        providerMessageId: 'synthetic-link-message',
+      });
+    const dispatches = {
+      claim: jest.fn().mockResolvedValue({
+        outcome: 'claimed',
+        dispatch: { ...reminder, id: randomUUID() },
+      }),
+      markAccepted: jest.fn(),
+    };
+    const hub = { finalizeVerification: jest.fn() };
+    const editor = new CustomerOrderEditorService(
+      edits,
+      provider,
+      { sendFreeFormText } as never,
+      dispatches as never,
+      { planForConfirm: jest.fn().mockResolvedValue(null) } as never,
+      hub as never,
+      new ConfigService({
+        SHOPIFY_TOKEN_ENCRYPTION_KEY: '00'.repeat(32),
+        FRONTEND_DASHBOARD_URL: 'https://fixture.example',
+      }),
+      { recordMessageStatus: jest.fn() } as never,
+    );
+    const inboundId = randomUUID();
+    expect(
+      await editor.handleChangeButton(
+        reminder,
+        inboundId,
+        new Date().toISOString(),
+      ),
+    ).toBe(true);
+    expect(
+      await editor.handleChangeButton(
+        reminder,
+        inboundId,
+        new Date().toISOString(),
+      ),
+    ).toBe(true);
+    expect(sendFreeFormText).toHaveBeenCalledTimes(1);
+    const [text] = sendFreeFormText.mock.calls[0];
+    const url = new URL(text.body.split('\n').at(-1)!);
+    expect(url.href).toMatch(/^https:\/\/fixture\.example\/en\/order-edit#/);
+    const token = url.hash.slice(1);
+    expect(await editor.load(token)).toEqual({
+      number: '1001',
+      revision: 'revision',
+      lines: [],
+      total,
+    });
+
+    const submissionId = randomUUID();
+    const changes = {
+      revision: 'revision',
+      variants: [{ lineId: 'shirt', variantId: 'large' }],
+    };
+    expect(await editor.submit(token, submissionId, changes)).toEqual({
+      state: 'pending',
+    });
+    expect(await editor.submit(token, submissionId, changes)).toEqual({
+      state: 'pending',
+    });
+    expect(provider.prepare).toHaveBeenCalledTimes(1);
+    expect(provider.prepare).toHaveBeenCalledWith(expect.anything(), changes);
+    expect(
+      await verificationsRepo.updateStatus(verificationId, 'no_reply'),
+    ).toEqual([]);
+    expect(hub.finalizeVerification).not.toHaveBeenCalled();
+    await db
+      .update(tables.verificationOrderEditAttempts)
+      .set({ submittedAt: ago(HOUR) })
+      .where(
+        eq(tables.verificationOrderEditAttempts.verificationId, verificationId),
+      );
+    await editor.recover();
+    expect(await editor.status(token, submissionId)).toEqual({
+      state: 'confirmed',
+    });
+    expect(provider.commit).toHaveBeenCalledTimes(1);
+    expect(hub.finalizeVerification).toHaveBeenCalledWith(
+      verificationId,
+      'confirmed',
+      { skipIfSynced: true },
+    );
+  });
+
+  it.each([
+    { enabled: false, excluded: false, schedulesCancellation: false },
+    { enabled: true, excluded: false, schedulesCancellation: true },
+    { enabled: true, excluded: true, schedulesCancellation: false },
+  ])(
+    'keeps the no-reply schedule after a reminder link and applies auto-cancel eligibility %j',
+    async ({ enabled, excluded, schedulesCancellation }) => {
+      const { initial, reminder, verificationId } = await eligibleOrder();
+      await db
+        .update(tables.integrations)
+        .set({ autoCancelEnabled: enabled })
+        .where(eq(tables.integrations.id, integrationId));
+      if (excluded)
+        await db
+          .update(tables.verifications)
+          .set({ autoCancelExcludedAt: new Date().toISOString() })
+          .where(eq(tables.verifications.id, verificationId));
+      const first = await issue(
+        initial.id,
+        undefined,
+        new Date(Date.now() - 16 * 60_000),
+      );
+      const current = await issue(reminder.id);
+      expect(first?.link.id).toBeDefined();
+      expect(current?.link.id).toBeDefined();
+      expect(current?.link.id).not.toBe(first?.link.id);
+      expect(await issue(reminder.id, current!.link.sourceEventId)).toBeNull();
+      expect(await edits.claim(first!, randomUUID())).toBeNull();
+      expect(await edits.findLink(current!.link.id)).not.toBeNull();
+      expect(
+        await db
+          .select()
+          .from(tables.verificationChangeRequests)
+          .where(
+            eq(
+              tables.verificationChangeRequests.verificationId,
+              verificationId,
+            ),
+          ),
+      ).toEqual([]);
+      expect(
+        await verificationsRepo.updateStatus(verificationId, 'no_reply'),
+      ).toHaveLength(1);
+      expect(await edits.claim(current!, randomUUID())).toBeNull();
+      expect(await issue(reminder.id)).toBeNull();
+      const { service: cancellation } = service({});
+      await cancellation.scheduleAfterNoReply(verificationId);
+      const entries = await db
+        .select()
+        .from(tables.verificationAutoCancellations)
+        .where(
+          eq(
+            tables.verificationAutoCancellations.verificationId,
+            verificationId,
+          ),
+        );
+      expect(entries.some((entry) => entry.status === 'scheduled')).toBe(
+        schedulesCancellation,
+      );
+    },
+  );
+
+  it('fences no-reply and cancellation while a save is pending, then releases after a definitive failure', async () => {
+    const { initial, verificationId } = await eligibleOrder();
+    const link = (await issue(initial.id))!;
+    const [left, right] = await Promise.all([
+      edits.claim(link, randomUUID()),
+      edits.claim(link, randomUUID()),
+    ]);
+    const attempt = (left ?? right)!;
+    expect([left, right].filter(Boolean)).toHaveLength(1);
+    expect(await edits.cancel(link)).toBe(false);
+    expect(
+      await verificationsRepo.updateStatus(verificationId, 'no_reply'),
+    ).toEqual([]);
+    await edits.finish(attempt, 'failed', 'CUSTOMER_ORDER_EDIT_REJECTED');
+    expect(
+      await verificationsRepo.updateStatus(verificationId, 'no_reply'),
+    ).toHaveLength(1);
+  });
+
+  it.each(['tag_order', 'cancel_in_shopify'] as const)(
+    'uses the Story 1 cancellation setting %s after discarding a draft',
+    async (mode) => {
+      const { initial, verificationId } = await eligibleOrder();
+      await db
+        .update(tables.integrations)
+        .set({ customerCancellationMode: mode })
+        .where(eq(tables.integrations.id, integrationId));
+      const context = (await issue(initial.id))!;
+      expect(await edits.cancel(context)).toBe(true);
+      expect(await edits.cancel(context)).toBe(false);
+      const verification = await verificationsRepo.findById(verificationId);
+      expect(verification).toMatchObject({
+        status: 'canceled',
+        cancellationSource: 'customer',
+      });
+      expect(
+        await customerCancellations.findByVerificationIds(orgId, [
+          verificationId,
+        ]),
+      ).toHaveLength(mode === 'cancel_in_shopify' ? 1 : 0);
+    },
+  );
 });
 
 describe('customer-requested Shopify cancellation', () => {

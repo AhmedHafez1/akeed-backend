@@ -876,6 +876,13 @@
       "when": 1797552000000,
       "tag": "0123_customer_cancellations",
       "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1797638400000,
+      "tag": "0124_customer_order_editor",
+      "breakpoints": true
     }
   ]
 }

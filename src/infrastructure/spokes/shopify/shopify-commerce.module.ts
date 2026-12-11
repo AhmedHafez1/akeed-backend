@@ -10,6 +10,7 @@ import { ShopifyCurrentOrderSource } from './services/shopify-current-order.sour
 import { ShopifyShippingEventSource } from './services/shopify-shipping-event.source';
 import { ShopifyCredentialService } from './services/shopify-credential.service';
 import { ShopifyTokenClient } from './services/shopify-token.client';
+import { ShopifyOrderEditorAdapter } from './services/shopify-order-editor.adapter';
 import { DatabaseModule } from '../../database/database.module';
 
 /**
@@ -26,6 +27,7 @@ import { DatabaseModule } from '../../database/database.module';
     ShopifyTokenClient,
     ShopifyCredentialService,
     ShopifyApiService,
+    ShopifyOrderEditorAdapter,
     ShopifyBillingAdapter,
     ShopifyOutcomeAdapter,
     ShopifyOrderEligibilityStrategy,
@@ -38,6 +40,7 @@ import { DatabaseModule } from '../../database/database.module';
     ShopifyTokenClient,
     ShopifyCredentialService,
     ShopifyApiService,
+    ShopifyOrderEditorAdapter,
     ShopifyBillingAdapter,
     ShopifyOutcomeAdapter,
     ShopifyOrderEligibilityStrategy,

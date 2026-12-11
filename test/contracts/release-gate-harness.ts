@@ -504,6 +504,11 @@ export function releaseGateHarness(
     await migrate('0114_lyd_order_totals.sql');
     await migrate('0115_lite_plan.sql');
     await migrate('0116_legacy_plan_features_backfill.sql');
+    await client.unsafe(`
+      ALTER TABLE integrations DROP COLUMN automatic_order_edits_enabled;
+      ALTER TABLE verifications DROP COLUMN customer_order_edit_claim_id;
+    `);
+    await migrate('0124_customer_order_editor.sql');
     for (const name of [
       '0037_order_import_batches.sql',
       '0038_order_import_validation_version.sql',

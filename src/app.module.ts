@@ -15,6 +15,8 @@ import { WooCommerceCurrentOrderSource } from './infrastructure/spokes/woocommer
 import { ShippingNotificationsModule } from './modules/shipping-notifications/shipping-notifications.module';
 import { SHIPPING_EVENT_SOURCES } from './modules/shipping-notifications/shipping-event-source';
 import { ShopifyCommerceModule } from './infrastructure/spokes/shopify/shopify-commerce.module';
+import { ShopifyOrderEditorAdapter } from './infrastructure/spokes/shopify/services/shopify-order-editor.adapter';
+import { CUSTOMER_ORDER_EDITOR } from './shared/ports/customer-order-editor.port';
 import { ShopifyShippingEventSource } from './infrastructure/spokes/shopify/services/shopify-shipping-event.source';
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -116,6 +118,7 @@ const billingModule = BillingModule.register({
         MetaModule,
         WhatsappSenderModule,
         ShopifyModule,
+        ShopifyCommerceModule,
         EasyOrdersIngestionModule,
         WooCommerceIngestionModule,
       ],
@@ -153,6 +156,10 @@ const billingModule = BillingModule.register({
           ) => [shopify, standalone, easyOrders, wooCommerce],
         },
         { provide: MESSAGING_PORT, useExisting: WhatsAppService },
+        {
+          provide: CUSTOMER_ORDER_EDITOR,
+          useExisting: ShopifyOrderEditorAdapter,
+        },
         { provide: SENDER_RESOLVER_PORT, useExisting: SenderResolverService },
         {
           provide: EXTRA_MESSAGES_PORT,

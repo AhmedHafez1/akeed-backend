@@ -33,6 +33,8 @@ import { VerificationAutomationProducer } from './verification-automation.produc
 import { VerificationChangeRequestsRepository } from '../../infrastructure/database/repositories/verification-change-requests.repository';
 import { ChangeRequestAcknowledgmentService } from '../change-requests/change-request-acknowledgment.service';
 import { ChangeRequestEffectsService } from '../change-requests/change-request-effects.service';
+import { CustomerOrderEditorService } from '../change-requests/customer-order-editor.service';
+import { ORDER_EDIT_AWAITING_REPLY } from '../change-requests/customer-order-edit-access';
 import {
   CHANGE_REQUEST_OPEN_REASON,
   LEGACY_CONFIRMATION_CYCLE,
@@ -88,6 +90,7 @@ export class VerificationAutomationProcessor extends WorkerHost {
     private readonly shippingNotifications?: ShippingNotificationsRepository,
     @Optional() private readonly config?: ConfigService,
     @Optional() private readonly depositRequests?: DepositRequestService,
+    @Optional() private readonly orderEditor?: CustomerOrderEditorService,
   ) {
     super();
   }
@@ -122,6 +125,7 @@ export class VerificationAutomationProcessor extends WorkerHost {
     switch (name as VerificationAutomationJobType) {
       case VerificationAutomationJobType.CHANGE_REQUEST_ACKNOWLEDGMENT_SWEEP:
         // Notification recovery is independent even if customer messaging is unavailable.
+        await this.orderEditor?.recover();
         await this.changeEffects?.drain();
         await this.changeAcknowledgments?.drain();
         return;
@@ -538,6 +542,25 @@ export class VerificationAutomationProcessor extends WorkerHost {
       undefined,
       undefined,
     );
+    if (escalated.length === 0) {
+      const current = await this.verificationsRepo.findById(verification.id);
+      if (
+        current &&
+        !current.merchantCanceledAt &&
+        current.confirmationCycle === verification.confirmationCycle &&
+        ORDER_EDIT_AWAITING_REPLY.some((status) => current.status === status) &&
+        !(await this.isHeldByChangeRequest(
+          job,
+          current,
+          'verification-automation-no-reply-escalate',
+        ))
+      ) {
+        if (!token) throw new Error('cannot_delay_without_token');
+        await job.moveToDelayed(Date.now() + 60_000, token);
+        throw new DelayedError();
+      }
+      return;
+    }
 
     try {
       await this.commerceOutcomes.dispatch({
@@ -561,7 +584,7 @@ export class VerificationAutomationProcessor extends WorkerHost {
 
     // Only the write that made the order `no_reply` decides its automatic
     // cancellation; a retried or late job finds no row to change.
-    if (this.autoCancellation && escalated.length > 0) {
+    if (this.autoCancellation) {
       await this.autoCancellation.scheduleAfterNoReply(verification.id);
     }
   }

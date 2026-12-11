@@ -128,7 +128,8 @@ export type DispatchKind =
   | 'shipping_shipped'
   | 'shipping_acknowledgment'
   | 'deposit_request'
-  | 'deposit_reply';
+  | 'deposit_reply'
+  | 'order_edit_link';
 
 /** Free-form messages inside the customer service window: sent once, never retried. */
 export const SERVICE_DISPATCH_KINDS = [
@@ -137,6 +138,7 @@ export const SERVICE_DISPATCH_KINDS = [
   'shipping_acknowledgment',
   'deposit_request',
   'deposit_reply',
+  'order_edit_link',
 ] as const satisfies readonly DispatchKind[];
 
 function isServiceDispatchKind(kind: string): boolean {
@@ -545,6 +547,7 @@ export class VerificationMessageDispatchesRepository {
     kind: DispatchKind;
     recipientHash?: string | null;
     changeRequestButtons?: boolean;
+    automaticOrderEditButton?: boolean;
     changeRequestEffect?: { id: string; attempts: number };
     serviceMessageId?: string;
     repliedAt?: string;
@@ -862,10 +865,11 @@ export class VerificationMessageDispatchesRepository {
         // verification's one message of its kind. Resolved after the source
         // lock, which every claim of this verification takes first.
         const { dispatchKey, generation } =
-          params.kind === 'deposit_reply'
-            ? await this.depositReplyDispatchIdentity(
+          params.kind === 'deposit_reply' || params.kind === 'order_edit_link'
+            ? await this.serviceEventDispatchIdentity(
                 tx,
                 params.verificationId,
+                params.kind,
                 params.serviceMessageId,
               )
             : isCycleTargeted(params)
@@ -897,6 +901,7 @@ export class VerificationMessageDispatchesRepository {
             ...claimTemplateColumns(params),
             ...claimCycleColumns(params),
             changeRequestButtons: params.changeRequestButtons ?? false,
+            automaticOrderEditButton: params.automaticOrderEditButton ?? false,
             recipientHash: params.recipientHash,
           })
           .onConflictDoNothing({
@@ -2296,7 +2301,7 @@ export class VerificationMessageDispatchesRepository {
     const rows = await this.db.execute(sql`
       WITH expired AS (
         SELECT id FROM verification_message_dispatches
-        WHERE kind::text IN ('acknowledgment', 'change_acknowledgment', 'shipping_acknowledgment', 'deposit_request', 'deposit_reply') AND state = 'sending' AND lease_until < now()
+        WHERE kind::text IN ('acknowledgment', 'change_acknowledgment', 'shipping_acknowledgment', 'deposit_request', 'deposit_reply', 'order_edit_link') AND state = 'sending' AND lease_until < now()
         ORDER BY lease_until LIMIT 100 FOR UPDATE SKIP LOCKED
       )
       UPDATE verification_message_dispatches dispatch
@@ -3348,14 +3353,15 @@ export class VerificationMessageDispatchesRepository {
    * The identity of a message of a named cycle: the latest row of that cycle
    * when one exists (a retry claims it again), else the next generation.
    */
-  private async depositReplyDispatchIdentity(
+  private async serviceEventDispatchIdentity(
     tx: CreditTransaction,
     verificationId: string,
+    kind: 'deposit_reply' | 'order_edit_link',
     serviceMessageId?: string,
   ) {
     if (!serviceMessageId)
-      throw new ConflictException('Deposit service message required');
-    const dispatchKey = verificationId + ':deposit_reply:' + serviceMessageId;
+      throw new ConflictException('Service message required');
+    const dispatchKey = verificationId + ':' + kind + ':' + serviceMessageId;
     const [matched] = await tx
       .select({ generation: verificationMessageDispatches.generation })
       .from(verificationMessageDispatches)
@@ -3364,7 +3370,7 @@ export class VerificationMessageDispatchesRepository {
       dispatchKey,
       generation:
         matched?.generation ??
-        (await this.nextGeneration(tx, verificationId, 'deposit_reply')),
+        (await this.nextGeneration(tx, verificationId, kind)),
     };
   }
 
@@ -3448,6 +3454,12 @@ export class VerificationMessageDispatchesRepository {
             params.verificationId,
           ),
           eq(verificationMessageDispatches.kind, params.kind),
+          params.kind === 'order_edit_link'
+            ? eq(
+                verificationMessageDispatches.dispatchKey,
+                `${params.verificationId}:order_edit_link:${params.serviceMessageId}`,
+              )
+            : undefined,
           ...(isCycleTargeted(params)
             ? [
                 eq(
@@ -3559,11 +3571,17 @@ export class VerificationMessageDispatchesRepository {
         : previous || isCycleTargeted(params)
           ? await this.nextGeneration(tx, params.verificationId, params.kind)
           : 1;
-    const dispatchKey = buildDispatchKey(
-      params.verificationId,
-      params.kind,
-      generation,
-    );
+    const dispatchKey =
+      params.kind === 'order_edit_link'
+        ? (
+            await this.serviceEventDispatchIdentity(
+              tx,
+              params.verificationId,
+              params.kind,
+              params.serviceMessageId,
+            )
+          ).dispatchKey
+        : buildDispatchKey(params.verificationId, params.kind, generation);
     if (!previous || previous.state !== 'ready') {
       [dispatch] = await tx
         .insert(verificationMessageDispatches)
@@ -3580,6 +3598,7 @@ export class VerificationMessageDispatchesRepository {
           ...claimTemplateColumns(params),
           ...claimCycleColumns(params),
           changeRequestButtons: params.changeRequestButtons ?? false,
+          automaticOrderEditButton: params.automaticOrderEditButton ?? false,
           recipientHash: params.recipientHash,
         })
         .returning();

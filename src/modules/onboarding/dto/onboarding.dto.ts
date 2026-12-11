@@ -4,6 +4,10 @@ import type {
   PlanFeatureAccess,
 } from '../../../shared/billing/plan-features.policy';
 import type { UsagePools } from '../../../shared/billing/usage-pools';
+import {
+  CUSTOMER_ORDER_EDIT_MODES,
+  type CustomerOrderEditMode,
+} from '../../../shared/ports/customer-order-editor.port';
 import { BILLING_PLAN_IDS } from '../../../shared/billing/billing-plan';
 import type { BillingManagement } from '../../../shared/billing/entitlement';
 import type { SourceSetupDto } from '../../../shared/commerce/source-setup';
@@ -128,6 +132,10 @@ export class UpdateOnboardingSettingsDto {
   @IsOptional()
   @IsBoolean()
   changeRequestsEnabled?: boolean;
+
+  @IsOptional()
+  @IsIn(CUSTOMER_ORDER_EDIT_MODES)
+  changeRequestMode?: CustomerOrderEditMode;
 
   /** Shipping notifications. Refused while SHIPPING_NOTIFICATIONS_ENABLED is off. */
   @IsOptional()
@@ -416,6 +424,8 @@ export interface OnboardingStateDto {
   /** Present only with `shippingNotificationsEnabled`. */
   shippingTags?: string[];
   changeRequestReadiness?: import('../../change-requests/change-request-templates.service').ChangeRequestReadiness;
+  changeRequestMode?: CustomerOrderEditMode;
+  automaticOrderEditsAvailable?: boolean;
   shippingCurrency: OnboardingShippingCurrency;
   /**
    * The currency a message preview writes: the latest real order's, else the

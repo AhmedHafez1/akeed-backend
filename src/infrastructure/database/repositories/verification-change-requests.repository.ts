@@ -457,6 +457,8 @@ export class VerificationChangeRequestsRepository {
         .for('update');
       if (!verification)
         return { outcome: 'rejected', reason: 'verification_not_found' };
+      if (verification.customerOrderEditClaimId)
+        return { outcome: 'rejected', reason: 'not_awaiting_confirmation' };
       if (input.expectedOrgId && verification.orgId !== input.expectedOrgId)
         return { outcome: 'rejected', reason: 'tenant_mismatch' };
       const orgId = verification.orgId;
@@ -669,6 +671,8 @@ export class VerificationChangeRequestsRepository {
         (input.expectedOrgId && verification.orgId !== input.expectedOrgId)
       )
         return { outcome: 'rejected', reason: 'tenant_mismatch' };
+      if (verification.customerOrderEditClaimId)
+        return { outcome: 'rejected', reason: 'customer_edit_pending' };
       const [dispatch] = await tx
         .select()
         .from(verificationMessageDispatches)

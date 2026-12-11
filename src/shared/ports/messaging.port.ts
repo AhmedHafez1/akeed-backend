@@ -100,6 +100,8 @@ export interface MessagingPort {
   sendFreeFormText?(params: {
     to: string;
     body: string;
+    /** The body contains private access data. Omit provider text and causes from logs. */
+    sensitiveBody?: boolean;
     /** For logs only. */
     verificationId: string;
     sender?: MerchantFreeFormSender;
