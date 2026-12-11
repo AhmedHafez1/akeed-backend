@@ -25,6 +25,17 @@ type RefreshResult = 'legacy' | 'hosted' | 'unavailable';
 
 const SWEEP_STALE_AFTER_MS = 6 * 60 * 60_000;
 
+/** The columns the periodic sweep reads to decide whether a store is due. */
+export type HostedSweepFields = Pick<
+  Integration,
+  | 'shopifyHostedCheckoutPending'
+  | 'shopifyHostedObservedAt'
+  | 'shopifyHostedCycleEndAt'
+  | 'shopifyHostedTrialEndsAt'
+  | 'shopifyHostedPendingAt'
+  | 'shopifyHostedCancelAt'
+>;
+
 @Injectable()
 export class ShopifyHostedBillingService {
   private readonly logger = new Logger(ShopifyHostedBillingService.name);
@@ -58,7 +69,7 @@ export class ShopifyHostedBillingService {
    * app's own reads cover changes; the sweep catches a missed webhook, a
    * pending checkout and a cycle, downgrade or cancel date that has passed.
    */
-  isSweepDue(integration: Integration, now = Date.now()): boolean {
+  isSweepDue(integration: HostedSweepFields, now = Date.now()): boolean {
     if (integration.shopifyHostedCheckoutPending) return true;
     const observedAt = integration.shopifyHostedObservedAt
       ? Date.parse(integration.shopifyHostedObservedAt)

@@ -398,7 +398,7 @@ export class MetaWebhookRoutingService {
     )
       return { orgId: null, connectionId: null, phoneNumberId, wabaId };
     const connection =
-      await this.connections.findLiveByPhoneNumberId(phoneNumberId);
+      await this.connections.findLiveReceiverByPhoneNumberId(phoneNumberId);
     if (!connection || connection.wabaId !== wabaId) {
       this.skip('unknown_receiver', 'messages');
       return null;

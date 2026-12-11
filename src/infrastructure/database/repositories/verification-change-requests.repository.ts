@@ -1172,6 +1172,38 @@ export class VerificationChangeRequestsRepository {
   }
 
   /**
+   * Whether any effect, of any kind, is ready for {@link claimEffect}. The
+   * minute sweep asks this once instead of claiming per kind, since the
+   * queue is almost always empty.
+   */
+  async hasDueEffect(now: Date = new Date()): Promise<boolean> {
+    const nowIso = now.toISOString();
+    const [row] = await this.db
+      .select({ id: verificationChangeRequestEffects.id })
+      .from(verificationChangeRequestEffects)
+      .where(
+        and(
+          or(
+            isNull(verificationChangeRequestEffects.nextAttemptAt),
+            lte(verificationChangeRequestEffects.nextAttemptAt, nowIso),
+          ),
+          or(
+            eq(verificationChangeRequestEffects.status, 'pending'),
+            and(
+              eq(verificationChangeRequestEffects.status, 'in_progress'),
+              or(
+                isNull(verificationChangeRequestEffects.leaseUntil),
+                lte(verificationChangeRequestEffects.leaseUntil, nowIso),
+              ),
+            ),
+          ),
+        ),
+      )
+      .limit(1);
+    return row !== undefined;
+  }
+
+  /**
    * Takes one pending effect of a kind for a worker, leased so a crashed
    * worker's effect is taken again later. `SKIP LOCKED` keeps two workers
    * from taking the same row.

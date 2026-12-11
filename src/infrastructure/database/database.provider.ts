@@ -23,6 +23,7 @@ import {
 } from './database-pool-control';
 import { pingWithFreshClient } from './pool-health';
 import { createSwappableClient } from './swappable-client';
+import { PG_ARRAY_TYPES } from './pg-array-types';
 
 const schema = { ...tables, ...relationDefinitions };
 
@@ -85,6 +86,8 @@ export interface PoolOptions {
   idle_timeout: number;
   connect_timeout: number;
   max_lifetime: number;
+  fetch_types: false;
+  types: typeof PG_ARRAY_TYPES;
 }
 
 /**
@@ -117,6 +120,9 @@ export function buildPoolOptions(
     ),
     connect_timeout: resilience.connectTimeoutSeconds,
     max_lifetime: resilience.maxLifetimeSeconds,
+    // See pg-array-types.ts: skips a ~420-row type lookup per connection.
+    fetch_types: false,
+    types: PG_ARRAY_TYPES,
   };
 }
 

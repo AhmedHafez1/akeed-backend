@@ -127,7 +127,7 @@ export class OrdersService {
     orgId: string,
     orderId: string,
   ): Promise<RetryManualOrderVerificationResponseDto> {
-    const order = await this.ordersRepo.findById(orderId);
+    const order = await this.ordersRepo.findByIdWithHistory(orderId);
     if (!order || order.orgId !== orgId) {
       throw new NotFoundException({
         code: 'MANUAL_ORDER_NOT_FOUND',

@@ -18,7 +18,7 @@ const conn = {
 };
 function setup(depositsEnabled = false) {
   const connections = {
-    findLiveByPhoneNumberId: jest.fn().mockResolvedValue(conn),
+    findLiveReceiverByPhoneNumberId: jest.fn().mockResolvedValue(conn),
     findLiveByWabaId: jest.fn().mockResolvedValue(conn),
   };
   const customers = {
@@ -245,7 +245,9 @@ describe('signed Meta webhook routing', () => {
   it.each(['missing', 'wrong_waba'])('drops a %s receiver', async (kind) => {
     const s = setup();
     if (kind === 'missing')
-      s.connections.findLiveByPhoneNumberId.mockResolvedValue(null as never);
+      s.connections.findLiveReceiverByPhoneNumberId.mockResolvedValue(
+        null as never,
+      );
     const safe = await s.router.prepare(
       payload(
         'messages',
@@ -266,7 +268,9 @@ describe('signed Meta webhook routing', () => {
         '999',
       ),
     );
-    expect(s.connections.findLiveByPhoneNumberId).not.toHaveBeenCalled();
+    expect(
+      s.connections.findLiveReceiverByPhoneNumberId,
+    ).not.toHaveBeenCalled();
     expect(s.customers.admit).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: null }),
       expect.anything(),
@@ -275,7 +279,9 @@ describe('signed Meta webhook routing', () => {
 
   it('keeps late receipts after a disconnect, subject to ledger receiver validation', async () => {
     const s = setup();
-    s.connections.findLiveByPhoneNumberId.mockResolvedValue(null as never);
+    s.connections.findLiveReceiverByPhoneNumberId.mockResolvedValue(
+      null as never,
+    );
     await s.router.process(
       payload('messages', {
         statuses: [{ id: 'old-wamid', status: 'delivered' }],

@@ -23,7 +23,9 @@ export class SenderResolverService implements SenderResolverPort {
         connection: null,
         template: null,
       });
-    const connection = await this.connections.findByOrg(params.orgId);
+    const connection = await this.connections.findSenderStateByOrg(
+      params.orgId,
+    );
     const eligibility = resolveSender({ enabled, connection, template: null });
     if (!connection || eligibility.reason !== 'template_missing')
       return eligibility;
@@ -38,7 +40,7 @@ export class SenderResolverService implements SenderResolverPort {
   async predict(orgId: string) {
     const enabled = readWhatsappOwnNumberConfig(this.config).sendingEnabled;
     if (!enabled) return 'akeed_system' as const;
-    const connection = await this.connections.findByOrg(orgId);
+    const connection = await this.connections.findSenderStateByOrg(orgId);
     // With no template given, passing every connection check stops at
     // `template_missing`: the number itself can send.
     return connection &&

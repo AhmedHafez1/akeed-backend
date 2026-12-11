@@ -162,6 +162,32 @@ export class IntegrationsRepository {
   }
 
   /**
+   * The few store columns webhook ingestion needs, by shop domain. Runs on
+   * every store webhook, so it reads only what the producer and its admit
+   * hooks use instead of the whole row.
+   */
+  async findIngestTargetByPlatformDomain(domain: string, platformType: string) {
+    const [row] = await this.db
+      .select({
+        id: integrations.id,
+        orgId: integrations.orgId,
+        platformType: integrations.platformType,
+        billingPlanId: integrations.billingPlanId,
+        legacyPlanFeatures: integrations.legacyPlanFeatures,
+        shippingNotificationsEnabled: integrations.shippingNotificationsEnabled,
+      })
+      .from(integrations)
+      .where(
+        and(
+          eq(integrations.platformStoreUrl, domain),
+          eq(integrations.platformType, platformType),
+        ),
+      )
+      .limit(1);
+    return row;
+  }
+
+  /**
    * The Shopify store and its organization's members in one statement, for
    * the auth guard. Members come owner first, then in creation order, so the
    * member the guard picks is the same on every request.
@@ -237,14 +263,29 @@ export class IntegrationsRepository {
     });
   }
 
-  async findActiveShopifyHostedSubscriptions() {
-    return await this.db.query.integrations.findMany({
-      where: and(
-        eq(integrations.platformType, 'shopify'),
-        eq(integrations.isActive, true),
-        sql`(${integrations.shopifyHostedBilling} OR ${integrations.shopifyHostedCheckoutPending})`,
-      ),
-    });
+  /**
+   * Hosted-billing stores with only the columns the minute sweep uses to
+   * decide which are due. The sweep loads the full row for those alone.
+   */
+  async findActiveShopifyHostedSweepCandidates() {
+    return await this.db
+      .select({
+        id: integrations.id,
+        shopifyHostedCheckoutPending: integrations.shopifyHostedCheckoutPending,
+        shopifyHostedObservedAt: integrations.shopifyHostedObservedAt,
+        shopifyHostedCycleEndAt: integrations.shopifyHostedCycleEndAt,
+        shopifyHostedTrialEndsAt: integrations.shopifyHostedTrialEndsAt,
+        shopifyHostedPendingAt: integrations.shopifyHostedPendingAt,
+        shopifyHostedCancelAt: integrations.shopifyHostedCancelAt,
+      })
+      .from(integrations)
+      .where(
+        and(
+          eq(integrations.platformType, 'shopify'),
+          eq(integrations.isActive, true),
+          sql`(${integrations.shopifyHostedBilling} OR ${integrations.shopifyHostedCheckoutPending})`,
+        ),
+      );
   }
 
   async recordShopifyShopGid(

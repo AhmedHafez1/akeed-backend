@@ -14,7 +14,7 @@ const template: SelectedCodTemplate = {
 
 function setup(enabled = true) {
   const connections = {
-    findByOrg: jest.fn().mockResolvedValue({
+    findSenderStateByOrg: jest.fn().mockResolvedValue({
       id: 'connection',
       state: 'active',
       degradedClass: null,
@@ -43,7 +43,7 @@ describe('SenderResolverService', () => {
     expect(await service.resolve({ orgId: 'org', template })).toEqual(
       FEATURE_OFF_SENDER,
     );
-    expect(connections.findByOrg).not.toHaveBeenCalled();
+    expect(connections.findSenderStateByOrg).not.toHaveBeenCalled();
     expect(templates.findForSend).not.toHaveBeenCalled();
   });
   it('reads the exact tenant, connection and selected template on each message', async () => {
@@ -52,7 +52,7 @@ describe('SenderResolverService', () => {
       expect(await service.resolve({ orgId: 'org', template })).toMatchObject({
         kind: 'merchant_own',
       });
-    expect(connections.findByOrg).toHaveBeenNthCalledWith(1, 'org');
+    expect(connections.findSenderStateByOrg).toHaveBeenNthCalledWith(1, 'org');
     expect(templates.findForSend).toHaveBeenCalledTimes(2);
     expect(templates.findForSend).toHaveBeenLastCalledWith(
       'org',
@@ -68,7 +68,7 @@ describe('SenderResolverService', () => {
     'does not query templates for an ineligible connection %j',
     async (connection) => {
       const { service, connections, templates } = setup();
-      connections.findByOrg.mockResolvedValue(connection);
+      connections.findSenderStateByOrg.mockResolvedValue(connection);
       expect((await service.resolve({ orgId: 'org', template })).kind).toBe(
         'akeed_system',
       );
