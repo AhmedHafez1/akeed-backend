@@ -305,6 +305,25 @@ export class IntegrationsRepository {
     return Boolean(saved);
   }
 
+  /**
+   * Ends a hosted checkout that changes nothing locally, such as a free
+   * Starter selection by a store already on Akeed's own Starter grant.
+   */
+  async endShopifyHostedCheckout(current: IntegrationRecord): Promise<boolean> {
+    const [saved] = await this.db
+      .update(integrations)
+      .set({ shopifyHostedCheckoutPending: false })
+      .where(
+        and(
+          installedShopifyStore(current),
+          sameShopifyBillingVersion(current),
+          eq(integrations.shopifyHostedCheckoutPending, true),
+        ),
+      )
+      .returning({ id: integrations.id });
+    return Boolean(saved);
+  }
+
   async beginShopifyHostedCheckout(
     current: IntegrationRecord,
   ): Promise<boolean> {
