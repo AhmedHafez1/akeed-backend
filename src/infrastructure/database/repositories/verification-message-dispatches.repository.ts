@@ -2795,6 +2795,8 @@ export class VerificationMessageDispatchesRepository {
         recipientHash: verificationMessageDispatches.recipientHash,
         changeRequestButtons:
           verificationMessageDispatches.changeRequestButtons,
+        automaticOrderEditButton:
+          verificationMessageDispatches.automaticOrderEditButton,
       })
       .from(verificationMessageDispatches)
       .where(

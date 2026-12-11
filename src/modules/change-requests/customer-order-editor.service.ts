@@ -82,7 +82,7 @@ export class CustomerOrderEditorService {
   ) {}
 
   async handleChangeButton(
-    source: SourceDispatch,
+    source: Pick<SourceDispatch, 'id' | 'orgId' | 'automaticOrderEditButton'>,
     eventId: string,
     occurredAt: string,
   ): Promise<boolean> {
