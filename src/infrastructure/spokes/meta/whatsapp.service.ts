@@ -527,7 +527,9 @@ export class WhatsAppService {
           buildBackendLog(WhatsAppService.name, {
             ...fields,
             outcome: 'failure',
-            ...this.safeError(error, context.token),
+            ...(params.sensitiveBody
+              ? {}
+              : this.safeError(error, context.token)),
           }),
         );
       }

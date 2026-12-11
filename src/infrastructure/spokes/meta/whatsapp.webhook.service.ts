@@ -41,6 +41,7 @@ import {
 } from '../../../shared/messaging/change-request-messaging';
 import { ChangeRequestLifecycleService } from '../../../modules/change-requests/change-request-lifecycle.service';
 import { ChangeRequestAcknowledgmentService } from '../../../modules/change-requests/change-request-acknowledgment.service';
+import { CustomerOrderEditorService } from '../../../modules/change-requests/customer-order-editor.service';
 import { ShippingNotificationsService } from '../../../modules/shipping-notifications/shipping-notifications.service';
 import {
   isShippingPayload,
@@ -87,6 +88,7 @@ export class WhatsAppWebhookService {
     @Optional()
     private readonly shippingNotifications?: ShippingNotificationsService,
     @Optional() private readonly depositPlanner?: DepositConfirmPlanner,
+    @Optional() private readonly orderEditor?: CustomerOrderEditorService,
   ) {}
 
   /** The deposit a customer's Confirm opens; undefined for every other answer. */
@@ -733,6 +735,15 @@ export class WhatsAppWebhookService {
             source.senderPhoneNumberId !== input.sender.phoneNumberId ||
             source.confirmationCycle !== button.cycle ||
             (options.receivingOrgId && source.orgId !== options.receivingOrgId)
+          )
+            continue;
+          if (
+            this.orderEditor &&
+            (await this.orderEditor.handleChangeButton(
+              source,
+              input.eventId,
+              input.occurredAt,
+            ))
           )
             continue;
           const result = await this.changeLifecycle.openFromCustomer({

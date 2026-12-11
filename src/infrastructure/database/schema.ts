@@ -124,6 +124,7 @@ export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
   'shipping_acknowledgment',
   'deposit_request',
   'deposit_reply',
+  'order_edit_link',
 ]);
 
 export const verificationDispatchState = pgEnum('verification_dispatch_state', [
@@ -814,6 +815,9 @@ export const integrations = pgTable(
     changeRequestsEnabled: boolean('change_requests_enabled')
       .default(false)
       .notNull(),
+    automaticOrderEditsEnabled: boolean('automatic_order_edits_enabled')
+      .default(false)
+      .notNull(),
     // Shipping notifications: the merchant's opt-in, whether a store
     // fulfillment counts as shipped, and the order tags that also do.
     shippingNotificationsEnabled: boolean('shipping_notifications_enabled')
@@ -1350,6 +1354,7 @@ export const verifications = pgTable(
     // Which confirmation message set is current. An updated confirmation
     // moves the order to the next cycle and retires the earlier buttons.
     confirmationCycle: integer('confirmation_cycle').default(1).notNull(),
+    customerOrderEditClaimId: uuid('customer_order_edit_claim_id'),
     metadata: jsonb().default({}),
     createdAt: timestamp('created_at', {
       withTimezone: true,
@@ -1496,6 +1501,9 @@ export const verificationMessageDispatches = pgTable(
     // Which template this send carried. NULL on rows written before
     // it was recorded; those are never backfilled.
     templateVariantKey: text('template_variant_key'),
+    automaticOrderEditButton: boolean('automatic_order_edit_button')
+      .default(false)
+      .notNull(),
     changeRequestButtons: boolean('change_request_buttons')
       .default(false)
       .notNull(),
@@ -3150,7 +3158,7 @@ export const creditReservations = pgTable(
     }),
     check(
       'credit_reservations_kind_check',
-      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply')`,
+      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply', 'order_edit_link')`,
     ),
     check('credit_reservations_generation_check', sql`generation > 0`),
     check('credit_reservations_quantity_check', sql`quantity > 0`),
@@ -6879,3 +6887,76 @@ export const deletedStoreOrderTotals = pgTable(
     ),
   ],
 );
+
+export const verificationOrderEditLinks = pgTable(
+  'verification_order_edit_links',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    verificationId: uuid('verification_id').notNull(),
+    sourceDispatchId: uuid('source_dispatch_id').notNull(),
+    sourceEventId: text('source_event_id').notNull(),
+    expiresAt: depositTimestamp('expires_at').notNull(),
+    sendStartedAt: depositTimestamp('send_started_at'),
+    cancellationFinalizedAt: depositTimestamp('cancellation_finalized_at'),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.sourceDispatchId, table.orgId],
+      foreignColumns: [
+        verificationMessageDispatches.id,
+        verificationMessageDispatches.orgId,
+      ],
+    }).onDelete('cascade'),
+    unique().on(table.orgId, table.sourceEventId),
+    index('verification_order_edit_links_verification_idx').on(
+      table.verificationId,
+    ),
+    index('verification_order_edit_links_expiry_idx').on(table.expiresAt),
+    depositServicePolicy('Service role manages customer order edit links'),
+  ],
+).enableRLS();
+
+export const verificationOrderEditAttempts = pgTable(
+  'verification_order_edit_attempts',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    verificationId: uuid('verification_id').notNull(),
+    cycle: integer('cycle').notNull(),
+    submissionId: uuid('submission_id').notNull(),
+    state: text()
+      .$type<'preparing' | 'submitted' | 'confirmed' | 'failed'>()
+      .notNull(),
+    encryptedTarget: text('encrypted_target'),
+    submittedAt: depositTimestamp('submitted_at'),
+    checkedAt: depositTimestamp('checked_at'),
+    finalizedAt: depositTimestamp('finalized_at'),
+    failureCode: text('failure_code'),
+    createdAt: depositTimestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+    }).onDelete('cascade'),
+    unique().on(table.verificationId, table.cycle, table.submissionId),
+    check(
+      'verification_order_edit_attempts_state_check',
+      sql`${table.state} IN ('preparing', 'submitted', 'confirmed', 'failed')`,
+    ),
+    index('verification_order_edit_attempts_pending_idx')
+      .on(table.createdAt)
+      .where(sql`${table.state} IN ('preparing', 'submitted')`),
+    index('verification_order_edit_attempts_finalize_idx')
+      .on(table.createdAt)
+      .where(
+        sql`${table.state} = 'confirmed' AND ${table.finalizedAt} IS NULL`,
+      ),
+    depositServicePolicy('Service role manages customer order edit attempts'),
+  ],
+).enableRLS();

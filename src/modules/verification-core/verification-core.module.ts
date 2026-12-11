@@ -7,6 +7,7 @@ import {
   InjectionToken,
 } from '@nestjs/common';
 import { ChangeRequestTemplatesService } from '../change-requests/change-request-templates.service';
+import { DepositConfirmPlanner } from '../deposits/deposit-confirm-planner';
 import { ChangeRequestReconfirmationService } from './change-request-reconfirmation.service';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
 import { VerificationHubService } from './verification-hub.service';
@@ -53,6 +54,7 @@ export class VerificationCoreModule {
         OrderEligibilityService,
         VerificationSendService,
         ChangeRequestTemplatesService,
+        DepositConfirmPlanner,
         ChangeRequestReconfirmationService,
         CreditEligibilityService,
         MessageImprovementSwitches,

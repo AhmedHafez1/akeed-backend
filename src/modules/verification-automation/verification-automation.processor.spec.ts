@@ -19,7 +19,7 @@ function createMocks(
 ) {
   const verificationsRepo = {
     findById: jest.fn(),
-    updateStatus: jest.fn(),
+    updateStatus: jest.fn().mockResolvedValue([{ id: 'ver-1' }]),
     updateByIdForOrg: jest.fn(),
     markFollowUpSent: jest.fn(),
     mergeMetadata: jest.fn(),
@@ -805,6 +805,9 @@ describe('VerificationAutomationProcessor', () => {
       // A reply or a late receipt won the row first: nothing to decide.
       autoCancellation.scheduleAfterNoReply.mockClear();
       verificationsRepo.updateStatus.mockResolvedValueOnce([]);
+      verificationsRepo.findById
+        .mockResolvedValueOnce(await verificationsRepo.findById())
+        .mockResolvedValueOnce({ id: 'ver-1', status: 'confirmed' });
       await processor.process(
         buildJob(VerificationAutomationJobType.ESCALATE_NO_REPLY),
       );

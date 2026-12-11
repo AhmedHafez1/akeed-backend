@@ -97,6 +97,20 @@ export class ShopifyApiService {
     private readonly credentials?: ShopifyCredentialService,
   ) {}
 
+  async customerOrderEditGraphql<T>(
+    integration: CommerceOutcomeConnection,
+    query: string,
+    variables: Record<string, unknown>,
+  ): Promise<T> {
+    const response = await this.executeGraphql<{
+      data?: T;
+      errors?: GraphQLErrorItem[];
+    }>(integration, query, variables, 10_000);
+    if (response.data.errors?.length || !response.data.data)
+      throw new Error('Shopify order editor response unavailable');
+    return response.data.data;
+  }
+
   depositOutcome(
     integration: CommerceOutcomeConnection,
     orderId: string,

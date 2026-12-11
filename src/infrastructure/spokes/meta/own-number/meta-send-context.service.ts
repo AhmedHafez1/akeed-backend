@@ -82,6 +82,7 @@ export class MetaSendContextService {
           'shipping_acknowledgment',
           'deposit_request',
           'deposit_reply',
+          'order_edit_link',
         ].includes(dispatch.kind)
       )
         return refuse();

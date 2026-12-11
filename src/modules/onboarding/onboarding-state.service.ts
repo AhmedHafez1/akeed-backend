@@ -77,6 +77,11 @@ import { ShippingNotificationsService } from '../shipping-notifications/shipping
 import { normalizeShippingTagSettings } from '../../shared/shipping/shipping-tags';
 import { VerificationAutoCancellationsRepository } from '../../infrastructure/database/repositories/verification-auto-cancellations.repository';
 import { templatesForMessageSettings } from './confirmation-style-settings.policy';
+import {
+  CUSTOMER_ORDER_EDITOR,
+  customerOrderEditMode,
+  type CustomerOrderEditorPort,
+} from '../../shared/ports/customer-order-editor.port';
 
 type IntegrationRecord = typeof integrations.$inferSelect;
 const DEFAULT_AVG_SHIPPING_COST = 3;
@@ -114,6 +119,9 @@ export class OnboardingStateService {
     private readonly changeTemplates?: ChangeRequestTemplatesService,
     @Optional()
     private readonly shipping?: ShippingNotificationsService,
+    @Optional()
+    @Inject(CUSTOMER_ORDER_EDITOR)
+    private readonly orderEditor?: CustomerOrderEditorPort,
   ) {}
 
   async getState(user: AuthenticatedUser): Promise<OnboardingStateDto> {
@@ -327,8 +335,24 @@ export class OnboardingStateService {
 
     this.applyShippingSettings(integration, payload, updates);
 
-    if (payload.changeRequestsEnabled !== undefined)
+    if (payload.changeRequestsEnabled !== undefined) {
       updates.changeRequestsEnabled = payload.changeRequestsEnabled;
+      if (!payload.changeRequestsEnabled)
+        updates.automaticOrderEditsEnabled = false;
+    }
+    if (payload.changeRequestMode !== undefined) {
+      if (
+        integration.platformType !== 'shopify' ||
+        (payload.changeRequestMode === 'automatic' &&
+          !this.orderEditor?.available())
+      )
+        throw new BadRequestException({
+          code: 'CUSTOMER_ORDER_EDIT_UNAVAILABLE',
+        });
+      updates.changeRequestsEnabled = payload.changeRequestMode !== 'off';
+      updates.automaticOrderEditsEnabled =
+        payload.changeRequestMode === 'automatic';
+    }
     if (updates.changeRequestsEnabled ?? integration.changeRequestsEnabled) {
       if (!this.changeTemplates)
         throw new BadRequestException({
@@ -788,6 +812,9 @@ export class OnboardingStateService {
         ? {
             customerCancellationMode:
               integration.customerCancellationMode ?? 'tag_order',
+            changeRequestMode: customerOrderEditMode(integration),
+            automaticOrderEditsAvailable:
+              this.orderEditor?.available() === true,
           }
         : {}),
       autoCancelRestock: integration.autoCancelRestock !== false,

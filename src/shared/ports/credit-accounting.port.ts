@@ -49,6 +49,7 @@ export interface BillableIdentity {
     | 'follow_up'
     | 'acknowledgment'
     | 'deposit_request'
-    | 'deposit_reply';
+    | 'deposit_reply'
+    | 'order_edit_link';
   generation: number;
 }

@@ -9,6 +9,7 @@ import {
   eq,
   gte,
   inArray,
+  isNull,
   lt,
   notInArray,
   or,
@@ -1253,6 +1254,9 @@ export class VerificationsRepository {
           // check is part of the write, so an escalation queued before the
           // request, or racing it, cannot move the order to no reply.
           status === 'no_reply' ? noOpenChangeRequest() : undefined,
+          isCustomerReply || status === 'no_reply'
+            ? isNull(verifications.customerOrderEditClaimId)
+            : undefined,
         ),
       )
       .returning();
@@ -1450,6 +1454,7 @@ export class VerificationsRepository {
           eq(verifications.orgId, orgId),
           inArray(verifications.status, MANUALLY_CONFIRMABLE_STATUSES),
           noOpenChangeRequest(),
+          isNull(verifications.customerOrderEditClaimId),
         ),
       )
       .returning();
