@@ -188,10 +188,16 @@ describe('order-import routes over HTTP', () => {
   let userCounter = 0;
   beforeEach(() => {
     jest.clearAllMocks();
-    bulkImport = parseBulkImportConfig({
-      STANDALONE_BULK_IMPORT_ENABLED: 'true',
-      BULK_IMPORT_QUOTE_SECRET: 'test-quote-secret-0123456789abcdef',
-    });
+    // Under ts-jest the parse worker compiles its TypeScript on start, which
+    // can pass the 20 s production cap on a loaded machine; the cap itself is
+    // covered by the parser specs.
+    bulkImport = {
+      ...parseBulkImportConfig({
+        STANDALONE_BULK_IMPORT_ENABLED: 'true',
+        BULK_IMPORT_QUOTE_SECRET: 'test-quote-secret-0123456789abcdef',
+      }),
+      parseTimeoutMs: 50_000,
+    };
     // A fresh user per test keeps the per-user upload throttle independent.
     currentUser = {
       userId: `user-${++userCounter}`,

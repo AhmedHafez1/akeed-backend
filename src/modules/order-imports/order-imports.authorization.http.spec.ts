@@ -631,11 +631,17 @@ describe('order-import authorization matrix', () => {
   });
 
   const setFlag = (enabled: boolean, pilotOrgIds: string[] = []) => {
-    bulkImport = parseBulkImportConfig({
-      STANDALONE_BULK_IMPORT_ENABLED: enabled ? 'true' : 'false',
-      BULK_IMPORT_PILOT_ORG_IDS: pilotOrgIds.join(','),
-      BULK_IMPORT_QUOTE_SECRET: SECRET,
-    });
+    // Under ts-jest the parse worker compiles its TypeScript on start, which
+    // can pass the 20 s production cap on a loaded machine; the cap itself is
+    // covered by the parser specs.
+    bulkImport = {
+      ...parseBulkImportConfig({
+        STANDALONE_BULK_IMPORT_ENABLED: enabled ? 'true' : 'false',
+        BULK_IMPORT_PILOT_ORG_IDS: pilotOrgIds.join(','),
+        BULK_IMPORT_QUOTE_SECRET: SECRET,
+      }),
+      parseTimeoutMs: 50_000,
+    };
   };
   const applyFlagFor = (principal: Principal) => {
     if (principal === 'flagOff') setFlag(false);
