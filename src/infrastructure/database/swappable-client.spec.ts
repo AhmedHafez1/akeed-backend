@@ -104,6 +104,54 @@ describe('createSwappableClient', () => {
     await expect(swappable.replace(1).drained).resolves.toBe('failed');
   });
 
+  it('tells watchers of the replaced client once, after the replacement is current', () => {
+    const swappable = createSwappableClient(fakeClient);
+    const seen: number[] = [];
+    swappable.watchRetirement(() => seen.push(swappable.client.id));
+
+    swappable.replace(60);
+    swappable.replace(60);
+
+    // Called once, for generation 1 only, with generation 2 already current.
+    expect(seen).toEqual([2]);
+  });
+
+  it('gives watchers that start after a replacement the new client', () => {
+    const swappable = createSwappableClient(fakeClient);
+    swappable.replace(60);
+    const listener = jest.fn();
+    swappable.watchRetirement(listener);
+
+    swappable.replace(60);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls no watcher that stopped watching', () => {
+    const swappable = createSwappableClient(fakeClient);
+    const stopped = jest.fn();
+    const kept = jest.fn();
+    swappable.watchRetirement(stopped)();
+    swappable.watchRetirement(kept);
+
+    swappable.replace(60);
+
+    expect(stopped).not.toHaveBeenCalled();
+    expect(kept).toHaveBeenCalledTimes(1);
+  });
+
+  it('still tells the other watchers when one throws', () => {
+    const swappable = createSwappableClient(fakeClient);
+    const after = jest.fn();
+    swappable.watchRetirement(() => {
+      throw new Error('could not move');
+    });
+    swappable.watchRetirement(after);
+
+    expect(() => swappable.replace(60)).not.toThrow();
+    expect(after).toHaveBeenCalledTimes(1);
+  });
+
   it('ends the current client and any client still draining on shutdown', async () => {
     const created: FakeClient[] = [];
     const swappable = createSwappableClient((generation) => {
