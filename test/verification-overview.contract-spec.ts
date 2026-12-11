@@ -195,6 +195,7 @@ beforeAll(async () => {
     tables.organizations,
     tables.integrations,
     tables.orders,
+    tables.deletedStoreOrderTotals,
     tables.verifications,
     tables.verificationMessageDispatches,
     tables.creditReservations,
