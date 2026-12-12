@@ -29,6 +29,7 @@ import {
 import {
   BASIC_ALLOWANCE_COUNTRIES,
   PLAN_ALLOWANCE_BY_GROUP,
+  SCALE_EXTENDED_ALLOWANCE,
   type CountryAllowancePlanId,
 } from '../../shared/billing/basic-allowance-countries';
 
@@ -1291,7 +1292,12 @@ function shopifyAllowanceSql(fixedPlanLimit: SQL): SQL {
         )})`;
   const countryLimit = (planId: CountryAllowancePlanId) => {
     const byGroup = PLAN_ALLOWANCE_BY_GROUP[planId];
+    const scaleOverride =
+      planId === 'business'
+        ? sql`WHEN ${inList(SCALE_EXTENDED_ALLOWANCE.countries)} THEN ${SCALE_EXTENDED_ALLOWANCE.limit}::int`
+        : sql``;
     return sql`(CASE
+    ${scaleOverride}
     WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.low)} THEN ${byGroup.low}::int
     WHEN ${inList(BASIC_ALLOWANCE_COUNTRIES.expensive)} THEN ${byGroup.expensive}::int
     ELSE ${byGroup.default}::int END)`;

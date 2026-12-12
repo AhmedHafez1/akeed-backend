@@ -28,6 +28,15 @@ export const PLAN_ALLOWANCE_BY_GROUP: Readonly<
   business: { low: 3000, default: 2000, expensive: 1000 },
 };
 
+export const SCALE_EXTENDED_ALLOWANCE = {
+  countries: ['EG', 'TR', 'IN', 'CO', 'DZ'],
+  limit: 4000,
+} as const;
+
+const SCALE_EXTENDED_COUNTRIES: ReadonlySet<string> = new Set(
+  SCALE_EXTENDED_ALLOWANCE.countries,
+);
+
 /**
  * The price of one Akeed-number message past a store's included allowance, in
  * USD micro-dollars (1 USD = 1,000,000), so amounts stay exact integers. One
@@ -73,7 +82,9 @@ export function isCountryAllowancePlan(
 export function countryPlanMaxAllowance(
   planId: CountryAllowancePlanId,
 ): number {
-  return Math.max(...Object.values(PLAN_ALLOWANCE_BY_GROUP[planId]));
+  return planId === 'business'
+    ? SCALE_EXTENDED_ALLOWANCE.limit
+    : Math.max(...Object.values(PLAN_ALLOWANCE_BY_GROUP[planId]));
 }
 
 export const BASIC_ALLOWANCE_BY_GROUP = PLAN_ALLOWANCE_BY_GROUP.basic;
@@ -142,6 +153,9 @@ export function resolveCountryPlanAllowance(
   planId: CountryAllowancePlanId,
   country: string | null | undefined,
 ): number {
+  const code = normalizeAllowanceCountry(country);
+  if (planId === 'business' && code && SCALE_EXTENDED_COUNTRIES.has(code))
+    return SCALE_EXTENDED_ALLOWANCE.limit;
   return PLAN_ALLOWANCE_BY_GROUP[planId][resolveBasicAllowanceGroup(country)];
 }
 
