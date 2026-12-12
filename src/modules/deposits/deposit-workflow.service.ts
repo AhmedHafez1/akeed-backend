@@ -5,7 +5,12 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { DepositDeadlineQueue } from './deposit-queue';
+import {
+  DEPOSIT_ECHO_SETTLE_MS,
+  DEPOSIT_MAX_FOLLOW_UPS,
+  DepositDeadlineQueue,
+  type DepositSyncTrigger,
+} from './deposit-queue';
 import { ConfigService } from '@nestjs/config';
 import {
   DepositWorkflowRepository,
@@ -23,7 +28,10 @@ import type { AuthenticatedUser } from '../auth/guards/dual-auth.guard';
 import { CommerceOutcomeRegistryService } from '../commerce-outcomes/commerce-outcome-registry.service';
 import type { DepositReceiptState } from '../../shared/deposits/deposit-handoff';
 import { readDepositRequestsConfig } from '../../shared/config/deposit-requests.config';
-import { buildBackendLog } from '../../shared/logging/backend-log.util';
+import {
+  buildBackendLog,
+  normalizeError,
+} from '../../shared/logging/backend-log.util';
 import type {
   DepositCommerceOperation,
   DepositOrderSnapshot,
@@ -32,6 +40,7 @@ import {
   calculateDepositBalance,
   depositActions,
   depositActionPatch,
+  depositActionSyncs,
   SYNC_PENDING,
 } from './deposit-workflow.policy';
 
@@ -39,9 +48,17 @@ type Context = NonNullable<
   Awaited<ReturnType<DepositWorkflowRepository['context']>>
 >;
 
+/** Store call timings of one sync pass, in ms by operation kind. */
+interface SyncStats {
+  calls: Partial<Record<DepositCommerceOperation['kind'], number>>;
+  error?: ReturnType<typeof normalizeError>;
+}
+
 @Injectable()
 export class DepositWorkflowService {
   private readonly logger = new Logger(DepositWorkflowService.name);
+  /** Timings of the passes running in this process; the lease keeps one per deposit. */
+  private readonly stats = new Map<string, SyncStats>();
 
   constructor(
     private readonly deposits: DepositWorkflowRepository,
@@ -121,6 +138,7 @@ export class DepositWorkflowService {
       code: 'VERIFICATION_ROLE_REQUIRED',
       message: 'Your role cannot make deposit decisions.',
     });
+    const started = Date.now();
     const result = await this.deposits.decide(
       user.orgId,
       verificationId,
@@ -128,6 +146,19 @@ export class DepositWorkflowService {
       input,
       (row) => depositActionPatch(row, input.action, user.userId, new Date()),
     );
+    const commitMs = Date.now() - started;
+    if (result === 'missing' || result === 'conflict')
+      this.logger.log(
+        buildBackendLog(DepositWorkflowService.name, {
+          action: 'deposit-decision',
+          outcome: 'skipped',
+          result,
+          orgId: user.orgId,
+          verificationId,
+          depositAction: input.action,
+          durationMs: commitMs,
+        }),
+      );
     if (result === 'missing') this.notFound();
     if (result === 'conflict')
       throw new ConflictException({
@@ -135,8 +166,28 @@ export class DepositWorkflowService {
         message: 'The deposit changed. Refresh and try again.',
       });
     const deposit = await this.get(user, verificationId);
+    // The decision is durable: queue the store sync and the customer's reply
+    // now. The response does not wait on Redis; the minute sweep remains the
+    // fallback if either enqueue is lost.
+    if (depositActionSyncs(input.action))
+      void this.deadlines.kickSync(user.orgId, deposit.id, 'decision');
+    if (input.action === 'received' || input.action === 'reject')
+      void this.deadlines.kickReplies();
     if (input.action === 'reject' && deposit.dueAt)
       await this.deadlines.schedule(user.orgId, deposit.id, deposit.dueAt);
+    this.logger.log(
+      buildBackendLog(DepositWorkflowService.name, {
+        action: 'deposit-decision',
+        outcome: 'success',
+        result,
+        orgId: user.orgId,
+        verificationId,
+        depositId: deposit.id,
+        depositAction: input.action,
+        commitMs,
+        durationMs: Date.now() - started,
+      }),
+    );
     return deposit;
   }
 
@@ -153,14 +204,139 @@ export class DepositWorkflowService {
     });
   }
 
-  async sync(orgId: string, depositId: string) {
+  /**
+   * One store sync pass under the deposit's lease. When the pass ends still
+   * pending and due (usually Shopify echoing Akeed's own writes back as order
+   * updates, which fences the confirmation), one more pass is queued a few
+   * seconds later instead of waiting for the minute sweep.
+   */
+  async sync(
+    orgId: string,
+    depositId: string,
+    job: {
+      trigger?: DepositSyncTrigger;
+      followUps?: number;
+      queueWaitMs?: number;
+    } = {},
+  ) {
+    const trigger = job.trigger ?? 'sweep';
+    const followUps = job.followUps ?? 0;
     const lease = await this.deposits.claimSynchronization(orgId, depositId);
-    if (!lease) return;
+    if (!lease) {
+      this.logger.log(
+        buildBackendLog(DepositWorkflowService.name, {
+          action: 'deposit-sync',
+          outcome: 'skipped',
+          reason: 'lease_held',
+          orgId,
+          depositId,
+          trigger,
+          queueWaitMs: job.queueWaitMs,
+        }),
+      );
+      return;
+    }
+    const started = Date.now();
+    const stats: SyncStats = { calls: {} };
+    this.stats.set(depositId, stats);
     try {
       await this.runSync(orgId, depositId);
+    } catch (error) {
+      stats.error = normalizeError(error);
+      throw error;
     } finally {
+      this.stats.delete(depositId);
       await this.deposits.releaseSynchronization(orgId, depositId, lease);
+      await this.afterSync(orgId, depositId, {
+        trigger,
+        followUps,
+        queueWaitMs: job.queueWaitMs,
+        syncMs: Date.now() - started,
+        stats,
+      });
     }
+  }
+
+  private async afterSync(
+    orgId: string,
+    depositId: string,
+    run: {
+      trigger: DepositSyncTrigger;
+      followUps: number;
+      queueWaitMs?: number;
+      syncMs: number;
+      stats: SyncStats;
+    },
+  ) {
+    let state: Awaited<ReturnType<DepositWorkflowRepository['syncState']>>;
+    try {
+      state = await this.deposits.syncState(orgId, depositId);
+    } catch (error) {
+      this.logger.warn(
+        buildBackendLog(DepositWorkflowService.name, {
+          action: 'deposit-sync',
+          outcome: 'failure',
+          reason: 'state_read_failed',
+          orgId,
+          depositId,
+          ...normalizeError(error),
+        }),
+      );
+      return;
+    }
+    if (!state) return;
+    const due =
+      state.storeSyncState === 'pending' &&
+      (!state.nextSyncAt || Date.parse(state.nextSyncAt) <= Date.now());
+    const followUp = due && run.followUps < DEPOSIT_MAX_FOLLOW_UPS;
+    const outcome =
+      state.storeSyncState === 'synced'
+        ? 'synced'
+        : state.storeSyncState === 'failed'
+          ? 'failed'
+          : due
+            ? 'stale_echo'
+            : 'retry';
+    const finished =
+      outcome === 'synced' &&
+      state.state === 'received' &&
+      state.decidedAt &&
+      state.verificationStatus === 'confirmed';
+    this.logger[outcome === 'failed' || run.stats.error ? 'warn' : 'log'](
+      buildBackendLog(DepositWorkflowService.name, {
+        action: 'deposit-sync',
+        outcome:
+          outcome === 'synced'
+            ? 'success'
+            : outcome === 'failed'
+              ? 'failure'
+              : 'retry',
+        syncOutcome: outcome,
+        orgId,
+        depositId,
+        integrationId: state.integrationId,
+        verificationId: state.verificationId,
+        trigger: run.trigger,
+        followUps: run.followUps,
+        queueWaitMs: run.queueWaitMs,
+        syncMs: run.syncMs,
+        shopifyMs: run.stats.calls,
+        syncAttempts: state.syncAttempts,
+        handoffState: state.handoffState,
+        ...(finished && state.decidedAt
+          ? { sinceDecisionMs: Date.now() - Date.parse(state.decidedAt) }
+          : {}),
+        ...(run.stats.error ?? {}),
+      }),
+    );
+    if (followUp)
+      await this.deadlines.kickSync(
+        orgId,
+        depositId,
+        'follow_up',
+        DEPOSIT_ECHO_SETTLE_MS,
+        run.followUps + 1,
+      );
   }
 
   private async runSync(orgId: string, depositId: string) {
@@ -411,9 +587,11 @@ export class DepositWorkflowService {
     const changed =
       row.handoffState !== status ||
       row.balance?.orderRevision !== balance.orderRevision;
+    // nextSyncAt also clears the guard set before the order edit commit, so
+    // a pass fenced by Shopify's echo is not held back for two minutes.
     const updated = await this.deposits.update(
       row,
-      { balance, handoffState: status },
+      { balance, handoffState: status, nextSyncAt: null },
       changed,
     );
     if (!updated) return;
@@ -591,8 +769,19 @@ export class DepositWorkflowService {
     };
   }
 
-  private apply(context: Context, operation: DepositCommerceOperation) {
-    return this.outcomes.depositOutcome(this.command(context), operation);
+  private async apply(context: Context, operation: DepositCommerceOperation) {
+    const started = Date.now();
+    try {
+      return await this.outcomes.depositOutcome(
+        this.command(context),
+        operation,
+      );
+    } finally {
+      const calls = this.stats.get(context.deposit.id)?.calls;
+      if (calls)
+        calls[operation.kind] =
+          (calls[operation.kind] ?? 0) + Date.now() - started;
+    }
   }
 }
 

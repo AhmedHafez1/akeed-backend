@@ -16,10 +16,7 @@ import {
   DepositMaintenanceProcessor,
   DepositMaintenanceScheduler,
 } from './deposit-maintenance';
-import {
-  DEPOSIT_MAINTENANCE_QUEUE,
-  DepositDeadlineQueue,
-} from './deposit-queue';
+import { DEPOSIT_MAINTENANCE_QUEUE, DepositQueueModule } from './deposit-queue';
 import { DepositRequestService } from './deposit-request.service';
 import { DepositSettingsService } from './deposit-settings.service';
 
@@ -35,6 +32,7 @@ import { DepositSettingsService } from './deposit-settings.service';
     DatabaseModule,
     VerificationRepliesModule,
     BullModule.registerQueue({ name: DEPOSIT_MAINTENANCE_QUEUE }),
+    DepositQueueModule,
   ],
   controllers: [DepositWorkflowController],
   providers: [
@@ -50,7 +48,6 @@ import { DepositSettingsService } from './deposit-settings.service';
     DepositRequestService,
     DepositSettingsService,
     DepositMaintenanceScheduler,
-    DepositDeadlineQueue,
     DepositMaintenanceProcessor,
   ],
   exports: [

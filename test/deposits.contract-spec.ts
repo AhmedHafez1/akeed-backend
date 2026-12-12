@@ -274,7 +274,11 @@ function workflow(outcomes: unknown, enabled = true) {
     {} as never,
     outcomes as never,
     new ConfigService({ depositRequests: { enabled } }),
-    { schedule: jest.fn(() => Promise.resolve()) } as never,
+    {
+      schedule: jest.fn(() => Promise.resolve()),
+      kickSync: jest.fn(() => Promise.resolve()),
+      kickReplies: jest.fn(() => Promise.resolve()),
+    } as never,
   );
 }
 
@@ -703,6 +707,281 @@ describe('COD deposits against PostgreSQL', () => {
         media_id: '222',
       });
       expect(await receipts.latest(orgA, deposit.id)).toBeUndefined();
+    });
+  });
+
+  describe('latency, echoes and concurrency', () => {
+    function queued(outcomes: unknown) {
+      const queue = {
+        schedule: jest.fn(() => Promise.resolve()),
+        kickSync: jest.fn(() => Promise.resolve()),
+        kickReplies: jest.fn(() => Promise.resolve()),
+      };
+      const service = new DepositWorkflowService(
+        deposits,
+        receipts,
+        {} as never,
+        outcomes as never,
+        new ConfigService({ depositRequests: { enabled: true } }),
+        queue as never,
+      );
+      return { service, queue };
+    }
+
+    /** Shopify only echoes mutations that actually changed the order. */
+    function echoing(
+      outcomes: ReturnType<typeof fakeShopify>['outcomes'],
+      orderId: string,
+    ) {
+      let committed = false;
+      let published = JSON.stringify(null);
+      let tagged = JSON.stringify([null, false]);
+      return {
+        ...outcomes,
+        depositOutcome: async (
+          target: unknown,
+          operation: DepositCommerceOperation,
+        ) => {
+          const result = await outcomes.depositOutcome(target, operation);
+          if (result.outcome !== 'applied') return result;
+          let changed = false;
+          if (operation.kind === 'commit') {
+            changed = !committed;
+            committed = true;
+          } else if (operation.kind === 'publish') {
+            const balance = operation.balance;
+            const value = JSON.stringify(
+              balance && [
+                balance.orderTotalMinor,
+                balance.depositReceivedMinor,
+                balance.codToCollectMinor,
+                balance.currency,
+              ],
+            );
+            changed = value !== published;
+            published = value;
+          } else if (operation.kind === 'tags') {
+            const value = JSON.stringify([operation.tag, operation.verified]);
+            changed = value !== tagged;
+            tagged = value;
+          }
+          if (changed)
+            await deposits.markOrderChanged(
+              orgA,
+              integrationA,
+              'ext-' + orderId,
+            );
+          return result;
+        },
+      };
+    }
+
+    async function syncRow(depositId: string) {
+      const [row] = await client<
+        {
+          store_sync_state: string;
+          next_sync_at: string | null;
+          sync_lease_until: string | null;
+        }[]
+      >`SELECT store_sync_state, next_sync_at, sync_lease_until
+        FROM verification_deposits WHERE id = ${depositId}`;
+      return row;
+    }
+
+    it('queues the sync and the reply as soon as the decision commits, and confirms after one follow-up pass when Shopify echoes Akeed’s own writes', async () => {
+      await settings({ discountOrder: true });
+      const { orderId, verificationId, deposit } = await waiting({
+        totalMinor: 504_700,
+        amountMinor: 10_000,
+      });
+      const shopify = fakeShopify(504_700);
+      const { service, queue } = queued(echoing(shopify.outcomes, orderId));
+
+      expect(await decide(service, verificationId, 'received')).toMatchObject({
+        state: 'received',
+        syncState: 'pending',
+      });
+      expect(queue.kickSync).toHaveBeenCalledWith(orgA, deposit.id, 'decision');
+      expect(queue.kickReplies).toHaveBeenCalledTimes(1);
+      expect(shopify.operations).toEqual([]);
+
+      await service.sync(orgA, deposit.id, { trigger: 'decision' });
+      // The echo fenced the confirmation: still pending, due now (not held
+      // back by the two-minute commit guard) and a follow-up is queued.
+      expect(await statusOf(verificationId)).toBe('awaiting_deposit');
+      const afterFirst = await syncRow(deposit.id);
+      expect(afterFirst.store_sync_state).toBe('pending');
+      expect(
+        afterFirst.next_sync_at === null ||
+          Date.parse(afterFirst.next_sync_at) <= Date.now() + 1_000,
+      ).toBe(true);
+      expect(afterFirst.sync_lease_until).toBeNull();
+      expect(queue.kickSync).toHaveBeenLastCalledWith(
+        orgA,
+        deposit.id,
+        'follow_up',
+        3_000,
+        1,
+      );
+
+      const operationsBefore = shopify.operations.length;
+      await client`UPDATE verification_deposits SET next_sync_at = now() - interval '1 second' WHERE id = ${deposit.id}`;
+      await service.sync(orgA, deposit.id, {
+        trigger: 'follow_up',
+        followUps: 1,
+      });
+      expect(await statusOf(verificationId)).toBe('confirmed');
+      expect((await syncRow(deposit.id)).store_sync_state).toBe('synced');
+      // The follow-up only re-reads the order: no second edit.
+      expect(
+        shopify.operations
+          .slice(operationsBefore)
+          .filter(({ kind }) => kind === 'stage' || kind === 'commit'),
+      ).toEqual([]);
+      expect(
+        shopify.operations.filter(({ kind }) => kind === 'commit'),
+      ).toHaveLength(1);
+      expect(await service.get(owner(), verificationId)).toMatchObject({
+        state: 'received',
+        handoffState: 'ready',
+        syncState: 'synced',
+        orderTotalMinor: 504_700,
+        receivedAmountMinor: 10_000,
+        codToCollectMinor: 494_700,
+      });
+      expect(queue.kickSync).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops chaining follow-ups at the cap and leaves the rest to the sweep', async () => {
+      const { orderId, verificationId, deposit } = await waiting();
+      const shopify = fakeShopify(100_000);
+      const { service, queue } = queued(echoing(shopify.outcomes, orderId));
+      await decide(service, verificationId, 'received');
+      queue.kickSync.mockClear();
+      await service.sync(orgA, deposit.id, {
+        trigger: 'follow_up',
+        followUps: 3,
+      });
+      expect((await syncRow(deposit.id)).store_sync_state).toBe('pending');
+      expect(queue.kickSync).not.toHaveBeenCalled();
+      expect(
+        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+      ).toBe(true);
+    });
+
+    it('backs off when Shopify is unavailable and retries safely through the sweep', async () => {
+      await settings({ discountOrder: true });
+      const { verificationId, deposit } = await waiting();
+      const shopify = fakeShopify(100_000);
+      const depositOutcome = jest
+        .fn(shopify.outcomes.depositOutcome)
+        .mockResolvedValueOnce({ outcome: 'unavailable' });
+      const { service, queue } = queued({
+        depositOutcome,
+      });
+      await decide(service, verificationId, 'received');
+      queue.kickSync.mockClear();
+      await service.sync(orgA, deposit.id, { trigger: 'decision' });
+      const row = await syncRow(deposit.id);
+      expect(row.store_sync_state).toBe('pending');
+      expect(Date.parse(row.next_sync_at ?? '')).toBeGreaterThan(Date.now());
+      expect(queue.kickSync).not.toHaveBeenCalled();
+      expect(await statusOf(verificationId)).toBe('awaiting_deposit');
+
+      await service.sync(orgA, deposit.id, { trigger: 'sweep' });
+      expect(depositOutcome).toHaveBeenCalledTimes(1);
+
+      await client`UPDATE verification_deposits SET next_sync_at = now() - interval '1 second' WHERE id = ${deposit.id}`;
+      expect(
+        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+      ).toBe(true);
+      await service.sync(orgA, deposit.id, { trigger: 'sweep' });
+      expect(await statusOf(verificationId)).toBe('confirmed');
+      expect(
+        shopify.operations.filter(({ kind }) => kind === 'commit'),
+      ).toHaveLength(1);
+    });
+
+    it('skips a pass while another worker holds the lease, and the sweep recovers an expired lease', async () => {
+      const { verificationId, deposit } = await waiting();
+      const shopify = fakeShopify(100_000);
+      const { service } = queued(shopify.outcomes);
+      await decide(service, verificationId, 'received');
+      await client`UPDATE verification_deposits SET sync_lease_until = now() + interval '5 minutes' WHERE id = ${deposit.id}`;
+      await service.sync(orgA, deposit.id, { trigger: 'order_changed' });
+      expect(shopify.operations).toEqual([]);
+      expect(
+        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+      ).toBe(false);
+
+      // A worker that died mid-sync: its lease runs out and the sweep finds it.
+      await client`UPDATE verification_deposits SET sync_lease_until = now() - interval '1 second' WHERE id = ${deposit.id}`;
+      expect(
+        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+      ).toBe(true);
+      await service.sync(orgA, deposit.id, { trigger: 'sweep' });
+      expect(await statusOf(verificationId)).toBe('confirmed');
+    });
+
+    it('applies one of two concurrent decisions and replays a repeated key without a second action', async () => {
+      const { verificationId, deposit } = await waiting();
+      const { service } = queued(fakeShopify(100_000).outcomes);
+      const input = (idempotencyKey: string) => ({
+        action: 'received' as const,
+        expectedRevision: deposit.revision,
+        idempotencyKey,
+      });
+      const results = await Promise.allSettled([
+        service.decide(owner(), verificationId, input(randomUUID())),
+        service.decide(owner(), verificationId, input(randomUUID())),
+      ]);
+      expect(
+        results.filter(({ status }) => status === 'fulfilled'),
+      ).toHaveLength(1);
+      const rejected = results.find(({ status }) => status === 'rejected') as
+        | PromiseRejectedResult
+        | undefined;
+      expect(rejected?.reason).toMatchObject({
+        response: { code: 'DEPOSIT_STATE_CONFLICT' },
+      });
+
+      const key = randomUUID();
+      const other = await waiting();
+      for (let attempt = 0; attempt < 2; attempt++)
+        await service.decide(owner(), other.verificationId, {
+          action: 'received',
+          expectedRevision: other.deposit.revision,
+          idempotencyKey: key,
+        });
+      for (const id of [deposit.id, other.deposit.id]) {
+        const [actions] = await client<
+          { count: number }[]
+        >`SELECT count(*)::int AS count FROM verification_deposit_actions WHERE deposit_id = ${id}`;
+        expect(actions.count).toBe(1);
+        const [row] = await client<
+          { revision: number; state: string }[]
+        >`SELECT revision, state FROM verification_deposits WHERE id = ${id}`;
+        expect(row).toEqual({
+          revision: deposit.revision + 1,
+          state: 'received',
+        });
+      }
+    });
+
+    it('never cancels an accepted deposit automatically, even past its old deadline', async () => {
+      await settings({ autoCancelUnpaid: true });
+      const { verificationId, deposit } = await waiting();
+      const shopify = fakeShopify(100_000);
+      const { service } = queued(shopify.outcomes);
+      await decide(service, verificationId, 'received');
+      await client`UPDATE verification_deposits SET due_at = now() - interval '1 hour', next_sync_at = NULL WHERE id = ${deposit.id}`;
+      await service.sync(orgA, deposit.id);
+      expect(shopify.dispatched).toEqual([]);
+      const [row] = await client<
+        { overdue_at: string | null; cancel_claimed_at: string | null }[]
+      >`SELECT overdue_at, cancel_claimed_at FROM verification_deposits WHERE id = ${deposit.id}`;
+      expect(row).toEqual({ overdue_at: null, cancel_claimed_at: null });
+      expect(await statusOf(verificationId)).not.toBe('canceled');
     });
   });
 });

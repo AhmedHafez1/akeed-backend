@@ -13,6 +13,7 @@ import { ShopifyBillingWebhookService } from './services/shopify-billing-webhook
 import { ShopifyGdprWebhookService } from './services/shopify-gdpr-webhook.service';
 import { ShopifyAuthController } from './shopify-auth.controller.js';
 import { ShopifyOrderWebhookService } from './services/shopify-order-webhook.service';
+import { DepositQueueModule } from '../../../modules/deposits/deposit-queue';
 import { ShopifyHmacGuard } from './guards/shopify-hmac.guard';
 import { PhoneService } from '../../../shared/services/phone.service';
 import { SHOPIFY_SUBSCRIPTION_SYNC_QUEUE } from './subscription-sync/shopify-subscription-sync.constants';
@@ -43,6 +44,7 @@ import { ShopifyUsageReportingService } from './usage-reporting/shopify-usage-re
     HttpModule,
     ShopifyCommerceModule,
     ConfigModule,
+    DepositQueueModule,
     BullModule.registerQueue({ name: SHOPIFY_SUBSCRIPTION_SYNC_QUEUE }),
     BullModule.registerQueue({ name: SHOPIFY_UNINSTALL_RETENTION_QUEUE }),
     BullModule.registerQueue({ name: SHOPIFY_OFFLINE_CREDENTIALS_QUEUE }),
