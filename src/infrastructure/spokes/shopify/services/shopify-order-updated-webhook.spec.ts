@@ -95,6 +95,50 @@ describe('ShopifyOrderWebhookService.handleOrderUpdated', () => {
     );
   });
 
+  it('marks tracked deposits changed and queues one settled re-check each', async () => {
+    const ingest = jest
+      .fn<Promise<{ enqueued: boolean }>, [IngestCall]>()
+      .mockResolvedValue({ enqueued: true });
+    const markOrderChanged = jest
+      .fn<Promise<string[]>, [string, string, string]>()
+      .mockResolvedValueOnce(['deposit-1', 'deposit-2'])
+      .mockResolvedValueOnce([]);
+    const kickSync = jest.fn(() => Promise.resolve());
+    const service = new ShopifyOrderWebhookService(
+      { ingest } as never,
+      {
+        get: jest.fn((key: string) =>
+          key === 'depositRequests' ? { enabled: true } : undefined,
+        ),
+      } as never,
+      { markOrderChanged } as never,
+      { kickSync } as never,
+    );
+    await service.handleOrderUpdated(payload, 'shop.myshopify.com', 'w-1');
+    const admit = ingest.mock.calls[0][0].admit as unknown as (
+      integration: unknown,
+    ) => Promise<string | null>;
+    const integration = {
+      orgId: 'org-1',
+      id: 'integration-1',
+      shippingNotificationsEnabled: false,
+    };
+
+    await expect(admit(integration)).resolves.toBeNull();
+    expect(markOrderChanged).toHaveBeenCalledWith(
+      'org-1',
+      'integration-1',
+      '820982911946154508',
+    );
+    expect(kickSync.mock.calls).toEqual([
+      ['org-1', 'deposit-1', 'order_changed', 3_000],
+      ['org-1', 'deposit-2', 'order_changed', 3_000],
+    ]);
+
+    await expect(admit(integration)).resolves.toBe('shipping_feature_off');
+    expect(kickSync).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['evil.example.com', '1'],
     ['shop.myshopify.com', ''],

@@ -79,6 +79,11 @@ export function depositActions(
   return actions;
 }
 
+/** Whether a decision leaves store work for the sync (every action but the refund check). */
+export function depositActionSyncs(action: DepositAction): boolean {
+  return action !== 'mark_refund_reviewed';
+}
+
 export const SYNC_PENDING = {
   storeSyncState: 'pending',
   nextSyncAt: null,

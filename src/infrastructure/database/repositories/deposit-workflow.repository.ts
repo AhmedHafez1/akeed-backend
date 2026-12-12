@@ -424,8 +424,8 @@ export class DepositWorkflowRepository {
     orgId: string,
     integrationId: string,
     externalOrderId: string,
-  ) {
-    const updated = await this.db.execute(sql`
+  ): Promise<string[]> {
+    const updated = await this.db.execute<{ id: string }>(sql`
       UPDATE verification_deposits d SET store_sync_state = 'pending', next_sync_at = now(), sync_attempts = 0,
         remote_revision = d.remote_revision + 1
       FROM orders o, verifications v
@@ -436,7 +436,38 @@ export class DepositWorkflowRepository {
         AND d.state <> 'voided'
       RETURNING d.id
     `);
-    return updated.length > 0;
+    return updated.map((row) => row.id);
+  }
+
+  /** Where one deposit's store sync stands, read after a pass ends. */
+  async syncState(orgId: string, depositId: string) {
+    const [row] = await this.db
+      .select({
+        state: verificationDeposits.state,
+        storeSyncState: verificationDeposits.storeSyncState,
+        nextSyncAt: verificationDeposits.nextSyncAt,
+        syncAttempts: verificationDeposits.syncAttempts,
+        handoffState: verificationDeposits.handoffState,
+        decidedAt: verificationDeposits.decidedAt,
+        integrationId: verificationDeposits.integrationId,
+        verificationId: verificationDeposits.verificationId,
+        verificationStatus: verifications.status,
+      })
+      .from(verificationDeposits)
+      .innerJoin(
+        verifications,
+        and(
+          eq(verifications.id, verificationDeposits.verificationId),
+          eq(verifications.orgId, verificationDeposits.orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(verificationDeposits.id, depositId),
+          eq(verificationDeposits.orgId, orgId),
+        ),
+      );
+    return row;
   }
 
   async setVerification(
