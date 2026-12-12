@@ -410,6 +410,104 @@ describe('boundPostgresClient', () => {
       await assertion;
       expect(raw.unsafe).toHaveBeenCalledTimes(1);
     });
+
+    describe('with a shorter read deadline', () => {
+      const shortReads = { ...retrying, readTimeoutMs: 300 };
+
+      it('gives up on the first run at the read deadline and gives the retry the full one', async () => {
+        const first = fakeQuery();
+        const second = fakeQuery();
+        const raw = fakeClient([first, second]);
+        const onTimeout = timeoutSpy();
+        const client = boundPostgresClient(raw, { ...shortReads, onTimeout });
+
+        const awaited = Promise.resolve(
+          client.unsafe('select * from whatsapp_connections'),
+        );
+        await started();
+        jest.advanceTimersByTime(299);
+        expect(onTimeout).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(1);
+        expect(onTimeout).toHaveBeenCalledWith(
+          'query',
+          300,
+          expect.objectContaining({
+            retry: true,
+            statement: 'select whatsapp_connections',
+          }),
+        );
+        await started();
+        expect(raw.unsafe).toHaveBeenCalledTimes(2);
+
+        // The retry is a slow but healthy read: it may use the full deadline.
+        jest.advanceTimersByTime(999);
+        second.settle.resolve('rows');
+
+        await expect(awaited).resolves.toBe('rows');
+        expect(onTimeout).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps the statement deadline for statements that are not retried', async () => {
+        const first = fakeQuery();
+        const onTimeout = timeoutSpy();
+        const client = boundPostgresClient(fakeClient([first]), {
+          ...shortReads,
+          onTimeout,
+        });
+
+        const awaited = Promise.resolve(
+          client.unsafe('select * from orders for update'),
+        );
+        const assertion = expect(awaited).rejects.toEqual(
+          new DatabaseTimeoutError('query', 1_000),
+        );
+        await started();
+        jest.advanceTimersByTime(300);
+        expect(onTimeout).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(700);
+
+        await assertion;
+      });
+
+      it('keeps the statement deadline for reads inside a transaction', async () => {
+        const inner = fakeQuery();
+        const raw = fakeClient([inner]);
+        const onTimeout = timeoutSpy();
+        const client = boundPostgresClient(raw, { ...shortReads, onTimeout });
+
+        const transaction = client.begin((tx: typeof raw) =>
+          Promise.resolve(tx.unsafe('select 1')),
+        );
+        await started();
+        jest.advanceTimersByTime(300);
+        expect(onTimeout).not.toHaveBeenCalled();
+        inner.settle.resolve('rows');
+
+        await expect(transaction).resolves.toBe('rows');
+      });
+
+      it('never lets the read deadline exceed the statement deadline', async () => {
+        const first = fakeQuery();
+        const second = fakeQuery();
+        const onTimeout = timeoutSpy();
+        const client = boundPostgresClient(fakeClient([first, second]), {
+          ...retrying,
+          readTimeoutMs: 60_000,
+          onTimeout,
+        });
+
+        void Promise.resolve(client.unsafe('select 1'));
+        await started();
+        jest.advanceTimersByTime(1_000);
+
+        expect(onTimeout).toHaveBeenCalledWith(
+          'query',
+          1_000,
+          expect.objectContaining({ retry: true }),
+        );
+        second.settle.resolve('rows');
+      });
+    });
   });
 
   describe('moving to a replacement pool', () => {
