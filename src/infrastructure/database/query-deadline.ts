@@ -38,6 +38,13 @@ export interface DeadlineDetails {
 
 export interface QueryDeadlines {
   queryTimeoutMs: number;
+  /**
+   * Deadline for the first run of a plain read that is retried. A stuck
+   * connection costs a read this long instead of `queryTimeoutMs`; its one
+   * retry has the full `queryTimeoutMs`, so a slow but healthy read still
+   * finishes. Defaults to `queryTimeoutMs`.
+   */
+  readTimeoutMs?: number;
   transactionTimeoutMs: number;
   /**
    * Called at every missed deadline. A read that is retried waits for the
@@ -194,6 +201,7 @@ function bindDeadline<T extends Thenable>(
   reissue?: () => T,
   move?: MoveOnRetirement<T>,
   statement?: string,
+  timeoutMs = deadlines.queryTimeoutMs,
 ): T {
   const originalThen = query.then;
   let bounded: Promise<unknown> | undefined;
@@ -213,27 +221,19 @@ function bindDeadline<T extends Thenable>(
           retry: !!reissue,
         };
         if (!reissue) {
-          reject(new DatabaseTimeoutError('query', deadlines.queryTimeoutMs));
-          void deadlines.onTimeout?.(
-            'query',
-            deadlines.queryTimeoutMs,
-            details,
-          );
+          reject(new DatabaseTimeoutError('query', timeoutMs));
+          void deadlines.onTimeout?.('query', timeoutMs, details);
           cancelQuietly(query);
           return;
         }
         retrying = true;
-        const decided = deadlines.onTimeout?.(
-          'query',
-          deadlines.queryTimeoutMs,
-          details,
-        );
+        const decided = deadlines.onTimeout?.('query', timeoutMs, details);
         cancelQuietly(query);
         Promise.resolve(decided)
           .catch(() => undefined)
           .then(() => reissue())
           .then(resolve, reject);
-      }, deadlines.queryTimeoutMs);
+      }, timeoutMs);
       // When the pool is replaced, a read, or a statement the driver never
       // sent, runs on the replacement at once instead of waiting out its
       // deadline on the stuck pool. A sent write stays: it may have run.
@@ -350,6 +350,12 @@ export function boundPostgresClient<T extends object>(
       reissue,
       move,
       statementShape(statement),
+      reissue
+        ? Math.min(
+            deadlines.readTimeoutMs ?? deadlines.queryTimeoutMs,
+            deadlines.queryTimeoutMs,
+          )
+        : deadlines.queryTimeoutMs,
     );
   };
   return new Proxy(client, {
