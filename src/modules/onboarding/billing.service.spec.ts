@@ -616,7 +616,7 @@ describe('BillingService', () => {
         ['lite', 150, 0],
         ['basic', 400, 2000],
         ['pro', 1500, 30000],
-        ['business', 3000, 30000],
+        ['business', 4000, 30000],
       ]);
       const byId = new Map(result.plans.map((plan) => [plan.id, plan]));
       expect(byId.get('lite')).toMatchObject({
@@ -741,6 +741,12 @@ describe('BillingService', () => {
           allowanceCountryCode: 'EG',
           billingActivatedAt: '2026-11-01T00:00:00Z',
         }),
+      ).toMatchObject({ pro: 1500, business: 4000 });
+    });
+
+    it('keeps the Mexican Scale allowance at 3,000', async () => {
+      expect(
+        await planAllowances({ allowanceCountryCode: 'MX' }),
       ).toMatchObject({ pro: 1500, business: 3000 });
     });
 
