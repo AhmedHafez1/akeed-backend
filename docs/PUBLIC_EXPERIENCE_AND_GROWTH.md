@@ -144,7 +144,7 @@ The pricing and FAQ sections report Google Analytics events through `features/ma
 
 ### Shopify: monthly plans
 
-Shopify merchants subscribe to a plan billed by Shopify, and the page links to the plans instead of repeating them (a copy once drifted from the backend). The authoritative plan definitions are in `ONBOARDING_AND_BILLING.md` (Starter 40 one-time; Lite, Basic, Pro and Scale per month by country, up to 150, 400, 1,500 and 3,000).
+Shopify merchants subscribe to a plan billed by Shopify, and the page links to the plans instead of repeating them (a copy once drifted from the backend). The authoritative plan definitions are in `ONBOARDING_AND_BILLING.md` (Starter 40 one-time; Lite, Basic, Pro and Scale per month by country, up to 150, 400, 1,500 and 4,000).
 
 ## Legal Pages
 

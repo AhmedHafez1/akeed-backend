@@ -77,7 +77,10 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
     );
     await client.unsafe(migration.split('--> statement-breakpoint')[0]);
     await client.unsafe(
-      `ALTER TABLE "${namespace}".integration_monthly_usage ADD COLUMN own_number_consumed integer NOT NULL DEFAULT 0`,
+      `ALTER TABLE "${namespace}".integration_monthly_usage
+        ADD COLUMN own_number_consumed integer NOT NULL DEFAULT 0,
+        ADD COLUMN overage_consumed integer NOT NULL DEFAULT 0,
+        ADD COLUMN overage_micros bigint NOT NULL DEFAULT 0`,
     );
     await migrateAllowanceCountry();
   });
@@ -500,13 +503,61 @@ describe('provider-neutral entitlement PostgreSQL contract', () => {
         ]);
       });
 
+      it('raises an exhausted 3,000-message Scale allowance in the same period', async () => {
+        fakeDate();
+        const store = await shopifyStore({
+          plan: 'business',
+          activatedAt: NEW_ACTIVATION,
+          allowanceCountry: 'EG',
+          limit: 3000,
+          consumed: 3000,
+        });
+        const periodStart = dateOf(NEW_ACTIVATION);
+
+        expect(await service.reserveVerificationSlot(store)).toMatchObject({
+          allowed: true,
+          consumedCount: 3001,
+          includedLimit: 4000,
+          periodStart,
+        });
+        expect(await usageOf(store.id)).toEqual([
+          {
+            period_start: periodStart,
+            included_limit: 4000,
+            consumed_count: 3001,
+          },
+        ]);
+
+        await client`UPDATE ${client(namespace)}.integration_monthly_usage SET consumed_count = 3999 WHERE integration_id = ${store.id}`;
+        const results = await Promise.all(
+          Array.from({ length: 2 }, () =>
+            service.reserveVerificationSlot(store),
+          ),
+        );
+        expect(results.filter((result) => result.allowed)).toHaveLength(1);
+        expect(results).toContainEqual(
+          expect.objectContaining({
+            allowed: false,
+            reason: 'plan_limit_reached',
+          }),
+        );
+        expect(await usageOf(store.id)).toEqual([
+          {
+            period_start: periodStart,
+            included_limit: 4000,
+            consumed_count: 4000,
+          },
+        ]);
+      });
+
       it.each([
         ['KW', OLD_ACTIVATION, 2500],
         ['MA', OLD_ACTIVATION, 2500],
-        ['EG', OLD_ACTIVATION, 3000],
+        ['EG', OLD_ACTIVATION, 4000],
         ['KW', NEW_ACTIVATION, 1000],
         ['MA', NEW_ACTIVATION, 2000],
-        ['EG', NEW_ACTIVATION, 3000],
+        ['EG', NEW_ACTIVATION, 4000],
+        ['MX', NEW_ACTIVATION, 3000],
       ])(
         'gives a Scale store in %s activated %s a limit of %i',
         async (country, activatedAt, limit) => {

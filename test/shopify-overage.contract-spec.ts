@@ -243,15 +243,16 @@ describe('0120 extra-message schema', () => {
   });
 });
 
-/** A Pro store in Egypt on App Pricing with the meter, its allowance used up. */
-async function exhaustedProStore(
+/** An Egyptian store on App Pricing with the meter, and saved period usage. */
+async function exhaustedMeteredStore(
   authorization: { status?: 'on' | 'off'; capMicros?: number } | null = {},
+  planId: 'pro' | 'business' = 'pro',
 ) {
   const fixture = await store();
   await h.db
     .update(tables.integrations)
     .set({
-      billingPlanId: 'pro',
+      billingPlanId: planId,
       billingActivatedAt: new Date(Date.now() - 86_400_000).toISOString(),
       allowanceCountryCode: 'EG',
       shopifyHostedBilling: true,
@@ -264,7 +265,7 @@ async function exhaustedProStore(
       orgId: fixture.orgId,
       status: authorization.status ?? 'on',
       capMicros: authorization.capMicros ?? 25_000_000,
-      consentedRateMicros: 25_000,
+      consentedRateMicros: planId === 'business' ? 20_000 : 25_000,
       consentedAt: new Date().toISOString(),
     });
   const first = await h.verification(fixture);
@@ -307,7 +308,7 @@ async function claimOne(fixture: { orgId: string; integrationId: string }) {
 
 describe('extra-message reservation', () => {
   it('charges one extra message past the allowance and settles it on acceptance', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const { dispatch } = await claimOne(fixture);
     expect(dispatch).toMatchObject({ billingPool: 'overage', billingCost: 1 });
     expect(await usageOf(fixture.usageId)).toMatchObject({
@@ -338,11 +339,61 @@ describe('extra-message reservation', () => {
     ).toBe(30 * 60_000);
   });
 
+  it('uses the expanded Scale allowance before charging extra messages', async () => {
+    const fixture = await exhaustedMeteredStore({}, 'business');
+    const usageTable = tables.integrationMonthlyUsage;
+    const usageRow = eq(usageTable.id, fixture.usageId);
+    const original = await usageOf(fixture.usageId);
+    const priorCharge = await charge(fixture, {
+      periodStart: original.periodStart,
+      planId: 'business',
+      rateMicros: 20_000,
+      amountMicros: 20_000,
+      destinationCountry: 'EG',
+    });
+    await h.db
+      .update(usageTable)
+      .set({
+        includedLimit: 3000,
+        consumedCount: 3000,
+        overageConsumed: 1,
+        overageMicros: 20_000,
+      })
+      .where(usageRow);
+
+    const included = await claimOne(fixture);
+    expect(included.dispatch).toMatchObject({
+      billingPool: 'akeed',
+      billingCost: 1,
+    });
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      periodStart: original.periodStart,
+      includedLimit: 4000,
+      consumedCount: 3001,
+      overageConsumed: 1,
+      overageMicros: 20_000,
+    });
+
+    await h.db.update(usageTable).set({ consumedCount: 4000 }).where(usageRow);
+    const extra = await claimOne(fixture);
+    expect(extra.dispatch).toMatchObject({
+      billingPool: 'overage',
+      billingCost: 1,
+    });
+    expect(await usageOf(fixture.usageId)).toMatchObject({
+      periodStart: original.periodStart,
+      consumedCount: 4000,
+      overageConsumed: 2,
+      overageMicros: 40_000,
+    });
+    expect(await chargesFor(priorCharge.dispatchId)).toEqual([priorCharge]);
+  });
+
   it.each([
     ['switched off', { status: 'off' as const }],
     ['never authorized', null],
   ])('keeps the limit when extra messages are %s', async (_name, auth) => {
-    const fixture = await exhaustedProStore(auth);
+    const fixture = await exhaustedMeteredStore(auth);
     const { result } = await claimOne(fixture);
     expect(result).toMatchObject({
       outcome: 'blocked',
@@ -356,7 +407,7 @@ describe('extra-message reservation', () => {
   });
 
   it('keeps the limit without the meter on the Shopify subscription', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     await h.db
       .update(tables.integrations)
       .set({ shopifyHostedUsageMetered: false })
@@ -369,7 +420,7 @@ describe('extra-message reservation', () => {
 
   it('never lets concurrent sends pass the cap', async () => {
     // $1 cap at $0.025: 40 extra messages; 39 are already used.
-    const fixture = await exhaustedProStore({ capMicros: 1_000_000 });
+    const fixture = await exhaustedMeteredStore({ capMicros: 1_000_000 });
     await h.db
       .update(tables.integrationMonthlyUsage)
       .set({ overageConsumed: 39, overageMicros: 975_000 })
@@ -390,7 +441,7 @@ describe('extra-message reservation', () => {
   });
 
   it('releases an extra message that failed before it was reported', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const { dispatch } = await claimOne(fixture);
     await h.acceptance(dispatch!);
     await h.dispatches.recordProviderStatus(
@@ -412,7 +463,7 @@ describe('extra-message reservation', () => {
   });
 
   it('queues a reversal for a failure after the charge was reported', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const { dispatch } = await claimOne(fixture);
     await h.acceptance(dispatch!);
     const [charge] = await chargesFor(dispatch!.id);
@@ -434,7 +485,7 @@ describe('extra-message reservation', () => {
   });
 
   it('refunds nothing when a failure arrives after delivery', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const { dispatch } = await claimOne(fixture);
     await h.acceptance(dispatch!);
     await h.dispatches.recordProviderStatus(
@@ -480,7 +531,7 @@ describe('extra-message reservation', () => {
   });
 
   it('releases a send without a message id and charges it again if it was accepted', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const { dispatch } = await claimOne(fixture);
     await h.dispatches.markFailedProviderOutcome(dispatch!.id, 'timeout');
     expect(await usageOf(fixture.usageId)).toMatchObject({
@@ -499,7 +550,7 @@ describe('extra-message reservation', () => {
   });
 
   it('pauses extra messages when a downgrade raises the rate above the agreed one', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     await h.db
       .update(tables.integrations)
       .set({ billingPlanId: 'lite' })
@@ -524,7 +575,7 @@ describe('extra-message reservation', () => {
   });
 
   it('keeps the limit during a Shopify free trial', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     await h.db
       .update(tables.integrations)
       .set({
@@ -549,7 +600,7 @@ describe('extra-message reservation', () => {
         standaloneCreditBillingConfigService(),
       ),
     );
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const result = await off.claim(await h.verification(fixture));
     expect(result).toMatchObject({
       outcome: 'blocked',
@@ -558,7 +609,7 @@ describe('extra-message reservation', () => {
   });
 
   it('never re-stamps billing activation or the Akeed period', async () => {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     const [before] = await h.db
       .select()
       .from(tables.integrations)
@@ -625,7 +676,7 @@ describe('extra-message reporting to Shopify', () => {
 
   /** A settled extra message on a store whose Shopify cycle is known. */
   async function settledCharge() {
-    const fixture = await exhaustedProStore();
+    const fixture = await exhaustedMeteredStore();
     await h.db
       .update(tables.integrations)
       .set({
