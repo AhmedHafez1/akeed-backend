@@ -214,6 +214,8 @@ export class DepositWorkflowService {
     orgId: string,
     depositId: string,
     job: {
+      /** Operator-only. Never forwarded from queue data. */
+      reviewedRevision?: number;
       trigger?: DepositSyncTrigger;
       followUps?: number;
       queueWaitMs?: number;
@@ -240,7 +242,17 @@ export class DepositWorkflowService {
     const stats: SyncStats = { calls: {} };
     this.stats.set(depositId, stats);
     try {
-      await this.runSync(orgId, depositId);
+      if (
+        job.reviewedRevision !== undefined &&
+        !(await this.deposits.recoveryCandidate(
+          orgId,
+          depositId,
+          job.reviewedRevision,
+          lease,
+        ))
+      )
+        return;
+      await this.runSync(orgId, depositId, job.reviewedRevision);
     } catch (error) {
       stats.error = normalizeError(error);
       throw error;
@@ -339,10 +351,16 @@ export class DepositWorkflowService {
       );
   }
 
-  private async runSync(orgId: string, depositId: string) {
+  private async runSync(
+    orgId: string,
+    depositId: string,
+    reviewedRevision?: number,
+  ) {
     const context = await this.deposits.context(orgId, depositId);
     if (!context?.active) return;
     let row = context.deposit;
+    if (reviewedRevision !== undefined && row.revision !== reviewedRevision)
+      return;
     if (
       row.state !== 'received' &&
       row.confirmationCycle !== context.cycle &&
@@ -387,24 +405,28 @@ export class DepositWorkflowService {
     if (
       row.dueAt &&
       Date.parse(row.dueAt) <= Date.now() &&
-      !row.overdueAt &&
+      (!row.overdueAt || reviewedRevision !== undefined) &&
       (row.state === 'requested' || row.state === 'receipt_rejected')
     ) {
+      // The merchant switch controls creation only. Existing requests carry
+      // their own deadline and opt-in revision. The global kill switch still wins.
       const auto =
         readDepositRequestsConfig(this.config).enabled &&
         row.state === 'requested' &&
         !row.lastReceiptAt &&
         context.delivered &&
-        context.options.enabled &&
+        context.verificationStatus === 'awaiting_deposit' &&
         context.options.autoCancelUnpaid &&
         row.autoCancelRevision !== null &&
         row.autoCancelRevision === context.settings?.autoCancelRevision &&
         order.unpaid &&
         order.unshipped;
+      if (reviewedRevision !== undefined && !auto) return;
       const overdue = await this.deposits.update(
         row,
         {
-          overdueAt: new Date().toISOString(),
+          ...SYNC_PENDING,
+          overdueAt: row.overdueAt ?? new Date().toISOString(),
           desiredStoreTag: 'deposit_not_paid',
           ...(auto
             ? {
@@ -658,6 +680,19 @@ export class DepositWorkflowService {
       return;
     }
     const result = await this.outcomes.dispatch(command);
+    this.logger[result.status.endsWith('failure') ? 'warn' : 'log'](
+      buildBackendLog(DepositWorkflowService.name, {
+        action: 'deposit-cancellation-dispatch',
+        outcome: result.status.endsWith('failure') ? 'failure' : 'success',
+        orgId: row.orgId,
+        depositId: row.id,
+        source: row.cancelSource,
+        providerOutcome: result.status,
+        deadlineLagMs: row.dueAt
+          ? Date.now() - Date.parse(row.dueAt)
+          : undefined,
+      }),
+    );
     switch (result.status) {
       case 'applied':
       case 'accepted_without_reference':
@@ -692,7 +727,10 @@ export class DepositWorkflowService {
           canceledAt: now,
           cancelClaimedAt: null,
           cancelOperationId: null,
-          cancelSource: row.cancelSource ?? 'store',
+          cancelSource: row.cancelOperationId
+            ? (row.cancelSource ?? 'store')
+            : 'store',
+          ...SYNC_PENDING,
           dueAt: null,
           handoffState: null,
           handoffAt: null,
@@ -712,7 +750,19 @@ export class DepositWorkflowService {
       if (!canceled) return;
       row = canceled;
     }
-    await this.deposits.setVerification(row, 'canceled');
+    if (await this.deposits.setVerification(row, 'canceled'))
+      this.logger.log(
+        buildBackendLog(DepositWorkflowService.name, {
+          action: 'deposit-cancellation',
+          outcome: 'success',
+          orgId: row.orgId,
+          depositId: row.id,
+          source: row.cancelSource,
+          durationMs: row.overdueAt
+            ? Date.now() - Date.parse(row.overdueAt)
+            : undefined,
+        }),
+      );
     const cleared = await this.apply(context, {
       kind: 'publish',
       balance: null,
