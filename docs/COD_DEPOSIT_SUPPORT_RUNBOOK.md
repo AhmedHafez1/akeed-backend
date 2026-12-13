@@ -76,7 +76,7 @@ Never edit deposit rows by hand in production. Give the owner read-only SQL and 
 
 ## 7. Switching it off
 
-- **One store:** the merchant turns off Settings › Deposit. Staff have no per-store deposit switch; to stop one store against its will, the global switch is the only lever. New confirmations get the normal thank-you. Waiting orders stay visible; receipts still arrive and the merchant can accept, ask again, waive or cancel.
+- **One store:** the merchant turns off Settings › Deposit. Staff have no per-store deposit switch; to stop one store against its will, the global switch is the only lever. New confirmations get the normal thank-you. Queued requests still go out. Existing orders keep their deadlines and remain available for receipt review, waiver and cancellation. Unpaid requests can still be cancelled automatically if the store opted in for that request and has kept that policy on. Switching automatic cancellation off and on again leaves older orders for merchant review. The no-reply setting has no effect here.
 - **Everyone:** set `DEPOSIT_REQUESTS_ENABLED=false` and redeploy. New requests stop and the Deposit tab disappears. Waiting orders keep their records and stay in Needs action, and merchants can still accept (without a receipt), waive, confirm the COD amount or cancel. While the switch is off:
 
   | Stops while off | Effect |
@@ -99,3 +99,14 @@ Filter by `module` and `action`:
 | `deposit-request-recovery` | Resending lost requests. |
 | `deposit-deadline-enqueue` | Scheduling the unpaid deadline. |
 | `deposit-maintenance-schedule` | The maintenance sweep. |
+| `deposit-deadlines` | Counts of waiting and locally eligible orders. Investigate `DEPOSIT_OVERDUE_UNRESOLVED` after 15 minutes. Check Shopify before acting. |
+| `deposit-cancellation-dispatch` | Provider response and time since the deadline. Acceptance alone does not confirm cancellation. |
+| `deposit-cancellation` | Cancellation verified on the store and recorded in Akeed. |
+
+## 9. Recover a missed deadline
+
+Check the current request, policy revision, delivery, receipts, decisions, claims and audit events. Check Shopify for payment, fulfillment and cancellation. If a dispatch may already have reached Shopify, reconcile it through sync and never send a second cancellation.
+
+From the backend runtime on the approved network, run `node dist/scripts/recover-overdue-deposit.js --dry-run ORG_UUID:DEPOSIT_UUID:REVISION`. Use the deposit row revision, not the settings revision. Only previously marked overdue requests qualify. The dry run uses existing credentials and makes no writes. If credentials are expired, use the normal authorized renewal process.
+
+Obtain owner approval for the current list, restocking and notifications. Recheck the list and run the same command with `--execute` for approved rows only. Each order goes through the leased worker. Confirm Shopify cancellation, a voided deposit, canceled verification, automatic source, one dispatch and success event, and synced status. Treat an uncertain result as a reconciliation case.

@@ -58,8 +58,7 @@ export class DepositMaintenanceScheduler implements OnApplicationBootstrap {
       );
       await this.queue.upsertJobScheduler(
         SWEEP_WORK,
-        // Each run costs four queries even with nothing due, so it runs once a
-        // minute: a deposit reply or receipt check waits at most that long.
+        // A deposit reply or receipt check waits at most a minute.
         { every: 60_000 },
         {
           name: SWEEP_WORK,
@@ -170,6 +169,18 @@ export class DepositMaintenanceProcessor extends WorkerHost {
           },
         })),
       ]);
+      const counts = await this.workflowRows.deadlineHealth();
+      if (counts.awaiting)
+        this.logger[counts.stuck ? 'error' : 'log'](
+          buildBackendLog(DepositMaintenanceProcessor.name, {
+            action: 'deposit-deadlines',
+            outcome: counts.stuck ? 'failure' : 'success',
+            ...counts,
+            ...(counts.stuck
+              ? { errorCode: 'DEPOSIT_OVERDUE_UNRESOLVED' }
+              : {}),
+          }),
+        );
       return;
     }
     if (job.name !== SWEEP) return;
