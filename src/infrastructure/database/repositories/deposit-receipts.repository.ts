@@ -115,10 +115,11 @@ export class DepositReceiptsRepository {
     if (!order.length) return 'ignored';
     const [locked] = await db.execute<{
       state: string;
+      cancel_operation_id: string | null;
       cancel_claimed_at: string | null;
       cancel_source: string | null;
     }>(sql`
-      SELECT state, cancel_claimed_at, cancel_source FROM verification_deposits
+      SELECT state, cancel_operation_id, cancel_claimed_at, cancel_source FROM verification_deposits
       WHERE id = ${candidate.id} AND org_id = ${candidate.org_id} FOR UPDATE
     `);
     if (
@@ -131,7 +132,13 @@ export class DepositReceiptsRepository {
         ))
     )
       return 'ignored';
-    if (locked.cancel_claimed_at && !candidate.quoted) return 'prompt';
+    // Until dispatch is fenced, a matched receipt wins over an automatic claim.
+    const interrupt =
+      locked.cancel_source === 'automatic' &&
+      !locked.cancel_operation_id &&
+      !!locked.cancel_claimed_at;
+    if (locked.cancel_claimed_at && !interrupt && !candidate.quoted)
+      return 'prompt';
 
     const inserted = await db.execute(sql`
       INSERT INTO verification_deposit_receipts
@@ -145,7 +152,9 @@ export class DepositReceiptsRepository {
     if (inserted.length) {
       await db.execute(sql`
         UPDATE verification_deposits
-        SET last_receipt_at = greatest(last_receipt_at, ${input.receivedAt}::timestamptz),
+        SET cancel_claimed_at = CASE WHEN ${interrupt} THEN NULL ELSE cancel_claimed_at END,
+            cancel_source = CASE WHEN ${interrupt} THEN NULL ELSE cancel_source END,
+            last_receipt_at = greatest(last_receipt_at, ${input.receivedAt}::timestamptz),
             request_dispatch_id = coalesce(request_dispatch_id, ${candidate.dispatch_id}),
             refund_reviewed_at = CASE WHEN canceled_at IS NOT NULL THEN NULL ELSE refund_reviewed_at END,
             revision = revision + 1, updated_at = now(),

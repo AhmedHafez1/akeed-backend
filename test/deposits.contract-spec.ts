@@ -639,6 +639,235 @@ describe('COD deposits against PostgreSQL', () => {
     });
   });
 
+  describe('unpaid deposit deadlines after switching off new requests', () => {
+    const overdue = { dueAt: ago(2 * HOUR), autoCancelRevision: 4 };
+    const configure = () =>
+      settings({
+        enabled: false,
+        autoCancelUnpaid: true,
+        autoCancelRevision: 4,
+        autoCancelRestock: true,
+        autoCancelNotifyCustomer: true,
+      });
+    function store() {
+      const shop = fakeShopify(100_000);
+      const inspectForCancellation = jest.fn(() =>
+        Promise.resolve({
+          state: 'cancellable',
+        }),
+      );
+      const dispatch = jest.fn((command: { action: string }) => {
+        shop.dispatched.push(command.action);
+        return Promise.resolve(
+          command.action === 'automatic_no_reply_cancellation'
+            ? {
+                status: 'pending_provider_operation',
+                providerOperationId: 'job',
+              }
+            : { status: 'applied' },
+        );
+      });
+      const outcomes = { ...shop.outcomes, inspectForCancellation, dispatch };
+      return {
+        ...shop,
+        dispatch,
+        inspectForCancellation,
+        outcomes,
+        service: workflow(outcomes),
+      };
+    }
+
+    it('cancels once with no-reply off and verifies Shopify before finishing after a restart', async () => {
+      await configure();
+      const { deposit, verificationId } = await waiting({ deposit: overdue });
+      const shop = store();
+      await Promise.all([
+        shop.service.sync(orgA, deposit.id),
+        shop.service.sync(orgA, deposit.id),
+      ]);
+      expect(shop.dispatch).toHaveBeenCalledTimes(1);
+      expect(shop.dispatch.mock.calls[0][0]).toMatchObject({
+        cancellation: { restock: true, notifyCustomer: true },
+      });
+      expect(await statusOf(verificationId)).toBe('awaiting_deposit');
+      expect(
+        (await deposits.dueWork()).some((row) => row.id === deposit.id),
+      ).toBe(true);
+      shop.order.canceled = true;
+      const restarted = workflow(shop.outcomes);
+      await restarted.sync(orgA, deposit.id);
+      await restarted.sync(orgA, deposit.id);
+      expect(
+        shop.dispatched.filter((a) => a === 'automatic_no_reply_cancellation'),
+      ).toHaveLength(1);
+      expect((await deposits.context(orgA, deposit.id))?.deposit).toMatchObject(
+        {
+          state: 'voided',
+          voidReason: 'order_canceled',
+          cancelSource: 'automatic',
+          storeSyncState: 'synced',
+        },
+      );
+      expect(
+        await client`SELECT status,cancellation_source FROM verifications WHERE id=${verificationId}`,
+      ).toMatchObject([
+        {
+          status: 'canceled',
+          cancellation_source: 'automatic_deposit_overdue',
+        },
+      ]);
+      const events = await client<
+        { event: string }[]
+      >`SELECT event FROM verification_auto_cancellation_events WHERE verification_id=${verificationId} ORDER BY event`;
+      expect(events.map((e) => e.event)).toEqual([
+        'dispatch_started',
+        'succeeded',
+      ]);
+    });
+
+    it.each([
+      ['missing opt-in', { autoCancelRevision: null }],
+      ['old policy', { autoCancelRevision: 3 }],
+      ['pending receipt', { lastReceiptAt: ago(1000) }],
+      ['receipt review', { state: 'receipt_received' as const }],
+      ['future deadline', { dueAt: ago(-HOUR) }],
+      ['already marked', { overdueAt: ago(HOUR) }],
+    ] as const)('protects %s', async (_, patch) => {
+      await configure();
+      const { deposit } = await waiting({ deposit: { ...overdue, ...patch } });
+      const shop = store();
+      await shop.service.sync(orgA, deposit.id);
+      expect(shop.dispatch).not.toHaveBeenCalled();
+      const current = await deposits.context(orgA, deposit.id);
+      expect(Date.parse(current!.deposit.dueAt!)).toBe(
+        Date.parse(deposit.dueAt!),
+      );
+    });
+
+    it.each(['paid', 'fulfilled', 'canceled', 'opted-out', 'policy-changed'])(
+      'protects %s during inspection',
+      async (reason) => {
+        await configure();
+        const { deposit, verificationId } = await waiting({ deposit: overdue });
+        const shop = store();
+        if (reason === 'paid')
+          Object.assign(shop.order, { unpaid: false, paid: true });
+        if (reason === 'fulfilled') shop.order.unshipped = false;
+        if (reason === 'canceled') shop.order.canceled = true;
+        if (reason === 'opted-out') await settings({ autoCancelUnpaid: false });
+        if (reason === 'policy-changed')
+          shop.inspectForCancellation.mockImplementationOnce(async () => {
+            await settings({ autoCancelRevision: 5 });
+            return { state: 'cancellable' };
+          });
+        await shop.service.sync(orgA, deposit.id);
+        expect(shop.dispatched).not.toContain(
+          'automatic_no_reply_cancellation',
+        );
+        expect(await statusOf(verificationId)).toBe(
+          reason === 'canceled' ? 'canceled' : 'awaiting_deposit',
+        );
+      },
+    );
+
+    it('lets an incoming receipt stop an automatic claim before dispatch', async () => {
+      await configure();
+      const { deposit } = await waiting({ deposit: overdue });
+      const phoneNumberId = randomUUID();
+      await client`UPDATE verification_message_dispatches SET sender_phone_number_id=${phoneNumberId} WHERE id=${deposit.requestDispatchId}`;
+      const shop = store();
+      shop.inspectForCancellation.mockImplementationOnce(async () => {
+        expect(
+          await receipts.admit(
+            { phoneNumberId, orgId: null, connectionId: null },
+            {
+              from: '201000000001',
+              messageId: randomUUID(),
+              mediaId: 'test',
+              receivedAt: ago(1),
+            },
+          ),
+        ).toBe('matched');
+        return { state: 'cancellable' };
+      });
+      await shop.service.sync(orgA, deposit.id);
+      expect(shop.dispatch).not.toHaveBeenCalled();
+      const current = (await deposits.context(orgA, deposit.id))?.deposit;
+      expect(current?.cancelClaimedAt).toBeNull();
+      expect(current?.lastReceiptAt).toBeTruthy();
+    });
+
+    it('rechecks an ambiguous Shopify result without repeating the mutation', async () => {
+      await configure();
+      const { deposit, verificationId } = await waiting({ deposit: overdue });
+      const shop = store();
+      shop.dispatch.mockRejectedValueOnce(new Error('lost response'));
+      await expect(shop.service.sync(orgA, deposit.id)).rejects.toThrow(
+        'lost response',
+      );
+      expect(await statusOf(verificationId)).toBe('awaiting_deposit');
+      expect((await deposits.dueWork()).some((r) => r.id === deposit.id)).toBe(
+        true,
+      );
+      await workflow(shop.outcomes).sync(orgA, deposit.id);
+      expect(shop.dispatch).toHaveBeenCalledTimes(1);
+      shop.order.canceled = true;
+      await client`UPDATE verification_deposits SET next_sync_at=now() WHERE id=${deposit.id}`;
+      await workflow(shop.outcomes).sync(orgA, deposit.id);
+      expect(await statusOf(verificationId)).toBe('canceled');
+    });
+
+    it('holds the marked backlog and queues only an approved revision once per tenant', async () => {
+      await configure();
+      await settings(
+        { enabled: false, autoCancelUnpaid: true, autoCancelRevision: 4 },
+        orgB,
+        integrationB,
+      );
+      for (const [orgId, integrationId, other] of [
+        [orgA, integrationA, orgB],
+        [orgB, integrationB, orgA],
+      ]) {
+        const { deposit } = await waiting({
+          orgId,
+          integrationId,
+          deposit: {
+            ...overdue,
+            overdueAt: ago(HOUR),
+            storeSyncState: 'synced',
+          },
+        });
+        const shop = store();
+        await shop.service.sync(orgId, deposit.id);
+        expect(shop.dispatch).not.toHaveBeenCalled();
+        const recover = () =>
+          shop.service.sync(orgId, deposit.id, {
+            reviewedRevision: deposit.revision,
+          });
+        expect(
+          await deposits.recoveryCandidate(other, deposit.id, deposit.revision),
+        ).toBe(false);
+        expect(
+          await deposits.recoveryCandidate(
+            orgId,
+            deposit.id,
+            deposit.revision + 1,
+          ),
+        ).toBe(false);
+        expect(
+          await deposits.recoveryCandidate(orgId, deposit.id, deposit.revision),
+        ).toBe(true);
+        expect((await deposits.deadlineHealth()).stuck).toBeGreaterThan(0);
+        await Promise.all([recover(), recover()]);
+        await recover();
+        expect(
+          (await deposits.dueWork()).some((r) => r.id === deposit.id),
+        ).toBe(true);
+        expect(shop.dispatch).toHaveBeenCalledTimes(1);
+      }
+    });
+  });
+
   describe('tenancy and receipts', () => {
     it('hides one store’s deposit from another store, for reads and decisions', async () => {
       const { verificationId } = await waiting();
