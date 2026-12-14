@@ -185,19 +185,27 @@ function setup(
     (...[, query, variables]: [unknown, string, Record<string, unknown>]) => {
       if (query.includes('query CustomerOrderEditorCatalog'))
         return {
-          productVariants: {
+          products: {
             nodes: [
-              catalogVariant,
               {
-                ...catalogVariant,
-                id: newVariant,
-                inventoryQuantity: 0,
-                availableForSale: false,
+                ...catalogVariant.product,
+                variants: {
+                  nodes: [
+                    catalogVariant,
+                    {
+                      ...catalogVariant,
+                      id: newVariant,
+                      inventoryQuantity: 0,
+                      availableForSale: false,
+                    },
+                  ],
+                },
               },
               {
-                ...catalogVariant,
-                id: oldVariant,
-                product: { ...catalogVariant.product, onlineStoreUrl: null },
+                ...catalogVariant.product,
+                id: 'gid://shopify/Product/31',
+                onlineStoreUrl: null,
+                variants: { nodes: [{ ...catalogVariant, id: oldVariant }] },
               },
             ],
             pageInfo: { hasNextPage: true, endCursor: 'fixture-next' },
@@ -397,9 +405,27 @@ describe('Shopify customer order editor', () => {
       source.connection,
       expect.stringContaining('CustomerOrderEditorCatalog'),
       {
-        query: 'status:active published_status:published title:"Canvas tote"',
+        query: 'status:active published_status:published Canvas tote*',
         after: 'fixture-cursor',
       },
+    );
+  });
+
+  it.each([
+    ['', 'status:active published_status:published'],
+    ['  snow ', 'status:active published_status:published snow*'],
+    [
+      'title:"x" OR (red)',
+      'status:active published_status:published title x red*',
+    ],
+    ['قميص أحمر', 'status:active published_status:published قميص أحمر*'],
+  ])('searches products by name for %j', async (search, query) => {
+    const { adapter, graphql } = setup({ pilot: '*' });
+    await adapter.catalog(source, search);
+    expect(graphql).toHaveBeenLastCalledWith(
+      source.connection,
+      expect.stringMatching(/products\(first:12/),
+      { query, after: undefined },
     );
   });
 
