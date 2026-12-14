@@ -35,7 +35,22 @@ export interface OrderEditLine {
   variantTitle: string;
   quantity: number;
   removable?: boolean;
-  options: { id: string; title: string; available: boolean }[];
+  /**
+   * The current variant's size, age and color, each with every value the
+   * offered variants have, in the store's own order.
+   */
+  attributes: (OrderEditAttribute & { values: string[] })[];
+  options: {
+    id: string;
+    title: string;
+    available: boolean;
+    attributes: OrderEditAttribute[];
+  }[];
+}
+
+export interface OrderEditAttribute {
+  name: string;
+  value: string;
 }
 
 export interface EditableOrder {

@@ -406,6 +406,16 @@ describe('Shopify customer order editor', () => {
       return (await adapter.load(source))!.lines[0].options;
     };
 
+    it('describes the current variant by its size and color only', async () => {
+      const { adapter } = setup();
+      const [line] = (await adapter.load(source))!.lines;
+      // The wool variant is not offered, so its values are not listed.
+      expect(line.attributes).toEqual([
+        { name: 'Size', value: 'Medium', values: ['Medium', 'Large'] },
+        { name: 'Color', value: 'Olive', values: ['Olive', 'Sand'] },
+      ]);
+    });
+
     it('offers a variant that changes both size and color', async () => {
       const both = {
         id: newVariant,
@@ -420,6 +430,10 @@ describe('Shopify customer order editor', () => {
         id: newVariant,
         title: 'Large / Sand',
         available: true,
+        attributes: [
+          { name: 'Size', value: 'Large' },
+          { name: 'Color', value: 'Sand' },
+        ],
       });
     });
 

@@ -29,6 +29,7 @@ import { ShopifyApiService } from './shopify-api.service';
 import { isShopifyManualUnpaidCod } from './shopify-payment-signals';
 import {
   swapExclusion,
+  swappableAttributes,
   variantSellable,
   type SwapExclusion,
   type SwapVariant,
@@ -194,6 +195,46 @@ function quantitiesOf(
   return quantities;
 }
 
+/**
+ * Free-text words for Shopify search, the last one as a prefix so a partly
+ * typed name still matches. Search-syntax characters are dropped.
+ */
+function catalogSearchTerms(search: string): string {
+  const words = search
+    .normalize('NFKC')
+    .replace(/[\\"'():*!<>=~^{}[\]-]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word && !/^(and|or|not)$/i.test(word))
+    .slice(0, 8);
+  if (words.length) words[words.length - 1] += '*';
+  return words.join(' ');
+}
+
+/** Each size, age or color of the line, with the values on offer in store order. */
+function lineAttributes(
+  current: Variant,
+  variants: Variant[],
+  offered: Set<string>,
+) {
+  const shown = variants.filter(
+    ({ id }) => id === current.id || offered.has(id),
+  );
+  if (!shown.some(({ id }) => id === current.id)) shown.unshift(current);
+  return swappableAttributes(current).map(({ name, value }) => ({
+    name,
+    value,
+    values: [
+      ...new Set(
+        shown.flatMap((variant) =>
+          variant.selectedOptions
+            .filter((option) => option.name === name)
+            .map((option) => option.value),
+        ),
+      ),
+    ],
+  }));
+}
+
 function catalogAvailable(variant: CatalogVariant): boolean {
   return (
     variant.product.status === 'ACTIVE' &&
@@ -304,24 +345,31 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
     );
   }
 
+  /**
+   * Searches products, not variants: on productVariants Shopify's `title`
+   * filter matches the variant title ("Red"), never the product name.
+   */
   async catalog(source: OrderEditSource, search: string, after?: string) {
-    const term = search.replace(/[\\"]/g, '\\$&');
-    const { productVariants } = await this.query<{
-      productVariants: {
-        nodes: CatalogVariant[];
+    type CatalogProduct = CatalogVariant['product'] & {
+      variants: { nodes: Variant[] };
+    };
+    const { products } = await this.query<{
+      products: {
+        nodes: CatalogProduct[];
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
       };
     }>(
       source,
       `query CustomerOrderEditorCatalog($query:String!, $after:String) {
-        productVariants(first:24, after:$after, query:$query) {
-          nodes { ${CATALOG_VARIANT_FIELDS} } pageInfo { hasNextPage endCursor }
+        products(first:12, after:$after, query:$query, sortKey:RELEVANCE) {
+          nodes { id title status onlineStoreUrl variants(first:50) { nodes { ${VARIANT_FIELDS} } } }
+          pageInfo { hasNextPage endCursor }
         }
       }`,
       {
         query: [
           'status:active published_status:published',
-          term && `title:"${term}"`,
+          catalogSearchTerms(search),
         ]
           .filter(Boolean)
           .join(' '),
@@ -329,13 +377,18 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
       },
     );
     return {
-      items: productVariants.nodes.filter(catalogAvailable).map((variant) => ({
-        variantId: variant.id,
-        title: variant.product.title,
-        variantTitle: variant.title,
-      })),
-      nextCursor: productVariants.pageInfo.hasNextPage
-        ? productVariants.pageInfo.endCursor
+      items: products.nodes
+        .flatMap(({ variants, ...product }) =>
+          variants.nodes.map((variant) => ({ ...variant, product })),
+        )
+        .filter(catalogAvailable)
+        .map((variant) => ({
+          variantId: variant.id,
+          title: variant.product.title,
+          variantTitle: variant.title,
+        })),
+      nextCursor: products.pageInfo.hasNextPage
+        ? products.pageInfo.endCursor
         : null,
     };
   }
@@ -437,6 +490,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
                   id: candidate.id,
                   title: candidate.title,
                   available: sellable,
+                  attributes: swappableAttributes(candidate),
                 },
               ];
             })
@@ -450,6 +504,13 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
           variantTitle: line.variantTitle ?? '',
           quantity: line.currentQuantity,
           removable: editable,
+          attributes: current
+            ? lineAttributes(
+                current,
+                variants,
+                new Set(options.map(({ id }) => id)),
+              )
+            : [],
           options,
         };
       }),

@@ -153,11 +153,20 @@ export class CustomerOrderEditorService {
       total,
       ...(productEdits && { productEdits }),
       lines: lines.map(
-        ({ id, title, variantTitle, quantity, options, removable }) => ({
+        ({
           id,
           title,
           variantTitle,
           quantity,
+          attributes,
+          options,
+          removable,
+        }) => ({
+          id,
+          title,
+          variantTitle,
+          quantity,
+          attributes,
           options,
           ...(productEdits && { removable: Boolean(removable) }),
         }),
