@@ -17,6 +17,12 @@ export interface DatabaseResilienceConfig {
   maxLifetimeSeconds: number;
   /** Milliseconds an application statement may take, pool wait included. */
   queryTimeoutMs: number;
+  /**
+   * Milliseconds the first run of a plain read outside a transaction may take
+   * before it runs once more with `queryTimeoutMs`, on a replaced pool when
+   * the old one is stuck.
+   */
+  readTimeoutMs: number;
   /** Milliseconds a whole transaction may take, BEGIN to COMMIT. */
   transactionTimeoutMs: number;
   /** Milliseconds `select 1` may take in the health check and the watchdog. */
@@ -43,6 +49,7 @@ export const DATABASE_RESILIENCE_DEFAULTS: DatabaseResilienceConfig = {
   connectTimeoutSeconds: 10,
   maxLifetimeSeconds: 900,
   queryTimeoutMs: 15_000,
+  readTimeoutMs: 5_000,
   transactionTimeoutMs: 60_000,
   pingTimeoutMs: 3_000,
   watchdogEnabled: true,
@@ -58,6 +65,7 @@ const INTEGER_VARS = {
   DATABASE_CONNECT_TIMEOUT_SECONDS: 'connectTimeoutSeconds',
   DATABASE_MAX_LIFETIME_SECONDS: 'maxLifetimeSeconds',
   DATABASE_QUERY_TIMEOUT_MS: 'queryTimeoutMs',
+  DATABASE_READ_TIMEOUT_MS: 'readTimeoutMs',
   DATABASE_TRANSACTION_TIMEOUT_MS: 'transactionTimeoutMs',
   DATABASE_PING_TIMEOUT_MS: 'pingTimeoutMs',
   DATABASE_POOL_WATCHDOG_INTERVAL_MS: 'watchdogIntervalMs',
@@ -109,6 +117,17 @@ export function parseDatabaseResilienceConfig(
       errors.push(
         'DATABASE_TRANSACTION_TIMEOUT_MS must be at least DATABASE_QUERY_TIMEOUT_MS.',
       );
+    }
+    if (parsed.readTimeoutMs > parsed.queryTimeoutMs) {
+      // The default follows a lower statement deadline; a value set here
+      // that exceeds it is a mistake.
+      if (readText(config, 'DATABASE_READ_TIMEOUT_MS')) {
+        errors.push(
+          'DATABASE_READ_TIMEOUT_MS must be at most DATABASE_QUERY_TIMEOUT_MS.',
+        );
+      } else {
+        parsed.readTimeoutMs = parsed.queryTimeoutMs;
+      }
     }
     if (parsed.pingTimeoutMs >= parsed.watchdogIntervalMs) {
       errors.push(

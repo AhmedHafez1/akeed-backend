@@ -11,6 +11,7 @@ describe('parseDatabaseResilienceConfig', () => {
       connectTimeoutSeconds: 10,
       maxLifetimeSeconds: 900,
       queryTimeoutMs: 15_000,
+      readTimeoutMs: 5_000,
       transactionTimeoutMs: 60_000,
       pingTimeoutMs: 3_000,
       watchdogEnabled: true,
@@ -29,6 +30,7 @@ describe('parseDatabaseResilienceConfig', () => {
         DATABASE_CONNECT_TIMEOUT_SECONDS: '5',
         DATABASE_MAX_LIFETIME_SECONDS: ' 600 ',
         DATABASE_QUERY_TIMEOUT_MS: '20000',
+        DATABASE_READ_TIMEOUT_MS: '4000',
         DATABASE_TRANSACTION_TIMEOUT_MS: '45000',
         DATABASE_PING_TIMEOUT_MS: '3000',
         DATABASE_POOL_WATCHDOG: 'false',
@@ -43,6 +45,7 @@ describe('parseDatabaseResilienceConfig', () => {
       connectTimeoutSeconds: 5,
       maxLifetimeSeconds: 600,
       queryTimeoutMs: 20_000,
+      readTimeoutMs: 4_000,
       transactionTimeoutMs: 45_000,
       pingTimeoutMs: 3_000,
       watchdogEnabled: false,
@@ -68,6 +71,7 @@ describe('parseDatabaseResilienceConfig', () => {
   it.each([
     ['DATABASE_QUERY_TIMEOUT_MS', '0'],
     ['DATABASE_QUERY_TIMEOUT_MS', '-5'],
+    ['DATABASE_READ_TIMEOUT_MS', '0'],
     ['DATABASE_CONNECT_TIMEOUT_SECONDS', '2.5'],
     ['DATABASE_POOL_WATCHDOG_FAILURES', 'four'],
     ['DATABASE_POOL_RECYCLE_DEADLINES', '0'],
@@ -94,6 +98,22 @@ describe('parseDatabaseResilienceConfig', () => {
         DATABASE_TRANSACTION_TIMEOUT_MS: '30000',
       }),
     ).toThrow('DATABASE_TRANSACTION_TIMEOUT_MS must be at least');
+  });
+
+  it('rejects a read deadline longer than the statement deadline', () => {
+    expect(() =>
+      parseDatabaseResilienceConfig({
+        DATABASE_QUERY_TIMEOUT_MS: '4000',
+        DATABASE_READ_TIMEOUT_MS: '5000',
+      }),
+    ).toThrow('DATABASE_READ_TIMEOUT_MS must be at most');
+  });
+
+  it('lowers the default read deadline to a lower statement deadline', () => {
+    expect(
+      parseDatabaseResilienceConfig({ DATABASE_QUERY_TIMEOUT_MS: '3000' })
+        .readTimeoutMs,
+    ).toBe(3_000);
   });
 
   it('rejects a ping deadline that overlaps the next check', () => {

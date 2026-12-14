@@ -13,6 +13,10 @@ import { readShippingNotificationsConfig } from '../../../../shared/config/shipp
 import { DepositWorkflowRepository } from '../../../database/repositories/deposit-workflow.repository';
 import { readDepositRequestsConfig } from '../../../../shared/config/deposit-requests.config';
 import { projectShopifyOrderUpdate } from './shopify-shipping-event.mapper';
+import {
+  DEPOSIT_ECHO_SETTLE_MS,
+  DepositDeadlineQueue,
+} from '../../../../modules/deposits/deposit-queue';
 
 interface WebhookAck {
   received: boolean;
@@ -37,6 +41,7 @@ export class ShopifyOrderWebhookService {
     private readonly queueProducer: WebhookQueueProducer,
     private readonly config: ConfigService,
     @Optional() private readonly deposits?: DepositWorkflowRepository,
+    @Optional() private readonly depositQueue?: DepositDeadlineQueue,
   ) {}
 
   async handleOrderCreate(
@@ -161,9 +166,19 @@ export class ShopifyOrderWebhookService {
           return shippingEnabled ? null : 'shipping_feature_off';
         return depositsEnabled
           .markOrderChanged(integration.orgId, integration.id, externalOrderId)
-          .then((tracked) =>
-            shippingEnabled || tracked ? null : 'shipping_feature_off',
-          );
+          .then((tracked) => {
+            // Re-check each tracked deposit once this burst of updates settles.
+            for (const depositId of tracked)
+              void this.depositQueue?.kickSync(
+                integration.orgId,
+                depositId,
+                'order_changed',
+                DEPOSIT_ECHO_SETTLE_MS,
+              );
+            return shippingEnabled || tracked.length > 0
+              ? null
+              : 'shipping_feature_off';
+          });
       },
     });
 

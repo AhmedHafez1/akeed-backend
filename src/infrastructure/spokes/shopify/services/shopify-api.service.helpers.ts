@@ -7,6 +7,31 @@ export interface GraphQLErrorItem {
   extensions?: { code?: unknown };
 }
 
+/** A customer order editor request that Shopify answered with GraphQL errors. */
+export class ShopifyOrderEditGraphqlError extends Error {
+  constructor(
+    readonly operation: string,
+    readonly codes: string[],
+  ) {
+    super('Shopify order editor response unavailable');
+    this.name = 'ShopifyOrderEditGraphqlError';
+  }
+}
+
+export function graphqlOperationName(query: string): string {
+  return /^\s*(?:query|mutation)\s+(\w+)/.exec(query)?.[1] ?? 'anonymous';
+}
+
+export function graphqlErrorCodes(errors: GraphQLErrorItem[] = []): string[] {
+  return [
+    ...new Set(
+      errors.map(({ extensions }) =>
+        typeof extensions?.code === 'string' ? extensions.code : 'UNKNOWN',
+      ),
+    ),
+  ];
+}
+
 export interface GraphQLUserError {
   field?: string[];
   message: string;

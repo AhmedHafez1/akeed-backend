@@ -212,6 +212,10 @@ export function creditUsageHarness(
       ALTER TABLE whatsapp_message_texts ADD CONSTRAINT whatsapp_message_texts_language_check CHECK (language IN ('ar', 'en', 'ur', 'es', 'fr', 'tr'))`);
     await migrate('0112_deposit_requests.sql');
     await migrate('0113_deposit_receipts_and_handoff.sql');
+    // Every dispatch claim reads the order-editor flag, including paid replies.
+    await migrate('0124_customer_order_editor.sql');
+    await migrate('0125_customer_inquiries.sql');
+    await migrate('0126_customer_inquiry_attribution.sql');
   }
 
   async function merchant(quantity = 3, platformType = 'standalone') {

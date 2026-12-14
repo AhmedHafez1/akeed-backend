@@ -289,7 +289,10 @@ export class DepositWorkflowRepository {
   async fenceCancellation(row: VerificationDepositRecord) {
     return this.db.transaction(async (tx) => {
       const [current] = await tx
-        .select({ status: verifications.status })
+        .select({
+          status: verifications.status,
+          cycle: verifications.confirmationCycle,
+        })
         .from(verifications)
         .where(
           and(
@@ -298,7 +301,11 @@ export class DepositWorkflowRepository {
           ),
         )
         .for('update');
-      if (current?.status !== 'awaiting_deposit') return undefined;
+      if (
+        current?.status !== 'awaiting_deposit' ||
+        current.cycle !== row.confirmationCycle
+      )
+        return undefined;
       const [claimed] = await tx
         .update(verificationDeposits)
         .set({
@@ -315,13 +322,19 @@ export class DepositWorkflowRepository {
         AND r.org_id = ${row.orgId} AND r.state = 'pending')`,
             row.cancelSource === 'automatic'
               ? sql`${verificationDeposits.state} = 'requested'
+        AND ${verificationDeposits.dueAt} <= now()
         AND ${verificationDeposits.lastReceiptAt} IS NULL
+        AND ${verificationDeposits.cancelSource} = 'automatic'
+        AND EXISTS (SELECT 1 FROM integrations i
+          WHERE i.id = ${row.integrationId} AND i.org_id = ${row.orgId} AND i.is_active)
         AND EXISTS (SELECT 1 FROM integration_deposit_settings s
           WHERE s.integration_id = ${row.integrationId} AND s.org_id = ${row.orgId}
-            AND s.enabled AND s.auto_cancel_unpaid AND s.auto_cancel_revision = ${row.autoCancelRevision})
+            AND s.auto_cancel_unpaid AND s.auto_cancel_revision = ${row.autoCancelRevision}
+            FOR SHARE)
         AND EXISTS (SELECT 1 FROM verification_message_dispatches m
           WHERE m.id = ${row.requestDispatchId} AND m.org_id = ${row.orgId}
-            AND (m.delivered_at IS NOT NULL OR m.read_at IS NOT NULL))`
+            AND m.verification_id = ${row.verificationId} AND m.integration_id = ${row.integrationId}
+            AND m.kind = 'deposit_request' AND (m.delivered_at IS NOT NULL OR m.read_at IS NOT NULL))`
               : undefined,
           ),
         )
@@ -409,6 +422,66 @@ export class DepositWorkflowRepository {
         AND vm.failed_at IS NOT NULL AND vm.delivered_at IS NULL AND vm.read_at IS NULL`);
   }
 
+  /** Only the operator dry run and explicit recovery use this check.
+   * Normal sweeps never revisit deadlines already marked overdue. */
+  async recoveryCandidate(
+    orgId: string,
+    id: string,
+    revision: number,
+    lease?: string,
+  ) {
+    const rows = await this.db.execute(sql`
+      SELECT d.id FROM verification_deposits d WHERE d.org_id=${orgId} AND d.id=${id} AND d.revision=${revision}
+      AND d.overdue_at IS NOT NULL AND d.cancel_source IS NULL AND d.state='requested' AND d.due_at <= now()
+      AND d.last_receipt_at IS NULL AND d.canceled_at IS NULL
+      AND d.cancel_claimed_at IS NULL AND d.cancel_operation_id IS NULL
+      AND (d.sync_lease_until IS NULL OR d.sync_lease_until <= now() OR d.sync_lease_until = ${lease ?? null}::timestamptz)
+      AND EXISTS (SELECT 1 FROM verifications v
+        JOIN orders o ON o.id=v.order_id AND o.org_id=v.org_id
+        JOIN integrations i ON i.id=o.integration_id AND i.org_id=o.org_id AND i.is_active
+        JOIN integration_deposit_settings s ON s.integration_id=i.id AND s.org_id=i.org_id
+        JOIN verification_message_dispatches m ON m.verification_id=v.id AND m.org_id=v.org_id AND m.integration_id=i.id
+        WHERE v.id=d.verification_id AND v.org_id=d.org_id AND v.status='awaiting_deposit'
+        AND v.confirmation_cycle=d.confirmation_cycle AND o.id=d.order_id AND i.id=d.integration_id
+        AND m.id=d.request_dispatch_id AND m.kind='deposit_request'
+        AND (m.delivered_at IS NOT NULL OR m.read_at IS NOT NULL)
+        AND s.auto_cancel_unpaid AND s.auto_cancel_revision=d.auto_cancel_revision)
+      AND NOT EXISTS (SELECT 1 FROM verification_deposit_receipts r WHERE r.org_id=d.org_id AND r.deposit_id=d.id)
+      AND NOT EXISTS (SELECT 1 FROM verification_auto_cancellation_events e WHERE e.org_id=d.org_id
+        AND e.verification_id=d.verification_id AND e.event='dispatch_started' AND e.detail->>'depositId'=d.id::text)`);
+    return rows.length === 1;
+  }
+
+  async deadlineHealth() {
+    // Store payment and fulfillment are checked live by the worker, never inferred here.
+    const [counts] = await this.db.execute<{
+      eligible: number;
+      unclaimed: number;
+      stuck: number;
+      disabled: number;
+      awaiting: number;
+    }>(sql`
+      WITH waiting AS (
+        SELECT d.due_at, d.cancel_claimed_at, s.enabled,
+          d.state='requested' AND d.due_at <= now() AND d.last_receipt_at IS NULL
+          AND s.auto_cancel_unpaid AND s.auto_cancel_revision=d.auto_cancel_revision
+          AND (m.delivered_at IS NOT NULL OR m.read_at IS NOT NULL) AS candidate
+        FROM verification_deposits d
+        JOIN verifications v ON v.id=d.verification_id AND v.org_id=d.org_id
+          AND v.confirmation_cycle=d.confirmation_cycle AND v.status='awaiting_deposit'
+        JOIN integrations i ON i.id=d.integration_id AND i.org_id=d.org_id AND i.is_active
+        JOIN integration_deposit_settings s ON s.integration_id=i.id AND s.org_id=i.org_id
+        LEFT JOIN verification_message_dispatches m ON m.id=d.request_dispatch_id AND m.org_id=d.org_id
+        WHERE d.canceled_at IS NULL
+      )
+      SELECT count(*)::int AS awaiting, count(*) FILTER (WHERE NOT enabled)::int AS disabled,
+        count(*) FILTER (WHERE candidate)::int AS eligible,
+        count(*) FILTER (WHERE candidate AND cancel_claimed_at IS NULL)::int AS unclaimed,
+        count(*) FILTER (WHERE candidate AND due_at < now()-interval '15 minutes')::int AS stuck
+      FROM waiting`);
+    return counts;
+  }
+
   async dueWork() {
     return this.db.execute<{ id: string; org_id: string }>(sql`
       SELECT d.id, d.org_id FROM verification_deposits d
@@ -424,8 +497,8 @@ export class DepositWorkflowRepository {
     orgId: string,
     integrationId: string,
     externalOrderId: string,
-  ) {
-    const updated = await this.db.execute(sql`
+  ): Promise<string[]> {
+    const updated = await this.db.execute<{ id: string }>(sql`
       UPDATE verification_deposits d SET store_sync_state = 'pending', next_sync_at = now(), sync_attempts = 0,
         remote_revision = d.remote_revision + 1
       FROM orders o, verifications v
@@ -436,7 +509,38 @@ export class DepositWorkflowRepository {
         AND d.state <> 'voided'
       RETURNING d.id
     `);
-    return updated.length > 0;
+    return updated.map((row) => row.id);
+  }
+
+  /** Where one deposit's store sync stands, read after a pass ends. */
+  async syncState(orgId: string, depositId: string) {
+    const [row] = await this.db
+      .select({
+        state: verificationDeposits.state,
+        storeSyncState: verificationDeposits.storeSyncState,
+        nextSyncAt: verificationDeposits.nextSyncAt,
+        syncAttempts: verificationDeposits.syncAttempts,
+        handoffState: verificationDeposits.handoffState,
+        decidedAt: verificationDeposits.decidedAt,
+        integrationId: verificationDeposits.integrationId,
+        verificationId: verificationDeposits.verificationId,
+        verificationStatus: verifications.status,
+      })
+      .from(verificationDeposits)
+      .innerJoin(
+        verifications,
+        and(
+          eq(verifications.id, verificationDeposits.verificationId),
+          eq(verifications.orgId, verificationDeposits.orgId),
+        ),
+      )
+      .where(
+        and(
+          eq(verificationDeposits.id, depositId),
+          eq(verificationDeposits.orgId, orgId),
+        ),
+      );
+    return row;
   }
 
   async setVerification(

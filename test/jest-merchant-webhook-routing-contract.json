@@ -1,6 +1,6 @@
 {
   "rootDir": "..",
-  "testRegex": "test/merchant-webhook-routing\\.contract-spec\\.ts$",
+  "testRegex": "test/(merchant-webhook-routing|customer-inquiry-attribution)\\.contract-spec\\.ts$",
   "moduleFileExtensions": ["js", "json", "ts"],
   "transform": { "^.+\\.ts$": "ts-jest" },
   "testEnvironment": "node",

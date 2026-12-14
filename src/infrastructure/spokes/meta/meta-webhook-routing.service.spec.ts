@@ -7,6 +7,14 @@ import {
   WHATSAPP_TEMPLATE_CONFIG,
   parseWhatsappTemplateConfig,
 } from '../../../shared/config/whatsapp-template.config';
+import {
+  CUSTOMER_INQUIRY_CONFIG,
+  parseCustomerInquiryConfig,
+} from '../../../shared/config/customer-inquiry.config';
+
+const validateEnvSubset = (env: Record<string, unknown>) => ({
+  [CUSTOMER_INQUIRY_CONFIG]: parseCustomerInquiryConfig(env),
+});
 
 const conn = {
   id: 'connection-a',
@@ -178,7 +186,58 @@ describe('signed Meta webhook routing', () => {
         from_user_id: 'synthetic-user',
         from: undefined,
       }),
+      { windowDays: 7 },
     );
+  });
+
+  it('passes the configured attribution window and logs the outcome without customer content', async () => {
+    const s = setup();
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    const config = new ConfigService({
+      WA_PHONE_NUMBER_ID: 'system-phone',
+      [WHATSAPP_TEMPLATE_CONFIG]: parseWhatsappTemplateConfig({
+        WA_BUSINESS_ACCOUNT_ID: '999',
+      }),
+      ...validateEnvSubset({ CUSTOMER_INQUIRY_ATTRIBUTION_WINDOW_DAYS: '3' }),
+    });
+    const router = new MetaWebhookRoutingService(
+      config,
+      s.connections as never,
+      s.customers as never,
+      s.messages as never,
+      s.templates as never,
+      s.lifecycle as never,
+    );
+    s.customers.admit.mockResolvedValue({
+      allowed: true,
+      retainText: true,
+      verificationId: null,
+      inquiryOutcome: 'inquiry_admitted',
+      inquiryVia: 'inferred',
+      inquiryOrgId: 'org-b',
+    } as never);
+    await router.prepare(
+      payload(
+        'messages',
+        {
+          metadata: { phone_number_id: 'system-phone' },
+          messages: [{ ...message, from: '201000000009' }],
+        },
+        '999',
+      ),
+    );
+    expect(s.customers.admit).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: null }),
+      expect.anything(),
+      { windowDays: 3 },
+    );
+    const line = JSON.stringify(log.mock.calls);
+    expect(line).toContain('customer-message-classification');
+    expect(line).toContain('inferred');
+    expect(line).toContain('shared');
+    expect(line).toContain('org-b');
+    for (const secret of ['hello-private', '201000000009', 'incoming-1'])
+      expect(line).not.toContain(secret);
   });
 
   it.each(['smb_message_echoes', 'history', 'smb_app_state_sync', 'unknown'])(
@@ -274,6 +333,7 @@ describe('signed Meta webhook routing', () => {
     expect(s.customers.admit).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: null }),
       expect.anything(),
+      { windowDays: 7 },
     );
   });
 

@@ -1,3 +1,12 @@
+import { CustomerInquiriesRepository } from '../src/infrastructure/database/repositories/customer-inquiries.repository';
+import { CustomerMessagesController } from '../src/modules/verifications/customer-messages.controller';
+import { PhoneService } from '../src/shared/services/phone.service';
+import { customerRecipientHash } from '../src/shared/messaging/change-request-messaging';
+import {
+  integrations,
+  orders,
+  verificationMessageDispatches,
+} from '../src/infrastructure/database/schema';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -82,6 +91,267 @@ const event = (
 describe('merchant webhook routing PostgreSQL contract', () => {
   beforeAll(() => h.setup());
   afterAll(() => h.teardown());
+
+  const inquiries = new CustomerInquiriesRepository(h.db);
+  const controller = new CustomerMessagesController(
+    inquiries,
+    new PhoneService(),
+  );
+  async function inquiryFixture(
+    own = false,
+    kind: 'initial' | 'acknowledgment' | 'follow_up' = 'initial',
+  ) {
+    const f = await fixture();
+    const { orgId } = f.source;
+    const { verificationId } = f.input;
+    const user = {
+      orgId,
+      userId: randomUUID(),
+      role: 'viewer' as const,
+      source: 'supabase' as const,
+    };
+    const route: ReceivingNumber = own
+      ? { ...f.route, signupGeneration: f.connection.signupGeneration }
+      : {
+          orgId: null,
+          connectionId: null,
+          phoneNumberId: '80000',
+          wabaId: '90000',
+        };
+    if (kind === 'acknowledgment')
+      await h.db
+        .update(integrations)
+        .set({
+          acknowledgmentEnabled: true,
+          acknowledgmentEnabledAt: new Date(Date.now() - 1000).toISOString(),
+        })
+        .where(eq(integrations.id, f.source.integrationId));
+    const dispatch = await h.dispatches.claim({
+      ...f.input,
+      ...(kind === 'acknowledgment'
+        ? { repliedAt: new Date().toISOString() }
+        : {}),
+      kind,
+      recipientHash: customerRecipientHash(phone),
+      ...(own
+        ? {
+            sender: {
+              kind: 'merchant_own' as const,
+              connectionId: f.connection.id,
+              reason: 'own_number' as const,
+              units: 1 as const,
+            },
+          }
+        : {}),
+    });
+    if (dispatch.outcome !== 'claimed') throw new Error(dispatch.outcome);
+    await h.db
+      .update(verificationMessageDispatches)
+      .set({
+        providerMessageId: f.quotedId,
+        senderPhoneNumberId: route.phoneNumberId,
+        state: 'accepted',
+        resolvedLanguage: 'ar',
+      })
+      .where(eq(verificationMessageDispatches.id, dispatch.dispatch.id));
+    const quote = (body = 'When will it arrive?') => ({
+      ...incoming(body),
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      context: { id: f.quotedId },
+    });
+    return {
+      ...f,
+      route,
+      quote,
+      user,
+      orgId,
+      verificationId,
+      dispatchId: dispatch.dispatch.id,
+    };
+  }
+
+  it.each([true, false])(
+    'deduplicates verified text and acknowledges only displayed IDs (owned %s)',
+    async (own) => {
+      const f = await inquiryFixture(own);
+      const other = await inquiryFixture();
+      const first = f.quote();
+      await Promise.all([
+        customers.admit(f.route, first),
+        customers.admit(f.route, first),
+      ]);
+      await customers.admit(other.route, other.quote());
+      expect(await inquiries.summary(f.orgId)).toMatchObject({
+        unread_count: 1,
+        unread_order_count: 1,
+      });
+      const page = await controller.history(f.user, f.verificationId, {});
+      expect(page.reply).toEqual({ phone, language: 'ar', shared: !own });
+      expect(page.data).toHaveLength(1);
+      const ids = page.data.map((item) => item.id);
+      await customers.admit(f.route, f.quote('Another question'));
+      await expect(
+        controller.history(other.user, f.verificationId, {}),
+      ).rejects.toMatchObject({ status: 404 });
+      await expect(
+        controller.markRead(other.user, f.verificationId, { message_ids: ids }),
+      ).rejects.toMatchObject({ status: 404 });
+      await controller.markRead(other.user, other.verificationId, {
+        message_ids: ids,
+      });
+      expect((await inquiries.summary(f.orgId)).unread_count).toBe(2);
+      await Promise.all(
+        [1, 2].map(() =>
+          controller.markRead(f.user, f.verificationId, { message_ids: ids }),
+        ),
+      );
+      await customers.admit(f.route, first);
+      expect((await inquiries.summary(f.orgId)).unread_count).toBe(1);
+      expect((await inquiries.summary(other.orgId)).unread_count).toBe(1);
+      expect(
+        (await inquiries.forList(f.orgId, [f.verificationId])).get(
+          f.verificationId,
+        ),
+      ).toMatchObject({ count: 2, unread_count: 1 });
+      const latest = await controller.history(f.user, f.verificationId, {
+        limit: 1,
+      });
+      const earlier = await controller.history(f.user, f.verificationId, {
+        limit: 1,
+        cursor: latest.next_cursor!,
+      });
+      expect(earlier.data[0].id).not.toBe(latest.data[0].id);
+      expect(
+        (await inquiries.page(f.orgId, 'unread', 30, undefined, '20100')).total,
+      ).toBe(1);
+      await controller.markRead(f.user, f.verificationId, {
+        message_ids: [latest.data[0].id, earlier.data[0].id],
+      });
+      expect((await inquiries.page(f.orgId, 'unread', 30)).total).toBe(0);
+      expect((await inquiries.page(f.orgId, 'any', 30)).total).toBe(1);
+    },
+  );
+
+  it('only admits quotes of confirmations and reminders, keeping exports scoped to matched senders', async () => {
+    const other = await inquiryFixture(false, 'acknowledgment');
+    await customers.admit(other.route, other.quote('Ignored'));
+    expect((await inquiries.summary(other.orgId)).unread_count).toBe(0);
+    const f = await inquiryFixture(true, 'follow_up');
+    const request = f.quote('Delivery tomorrow?');
+    const router = new MetaWebhookRoutingService(
+      new ConfigService({
+        [WHATSAPP_TEMPLATE_CONFIG]: parseWhatsappTemplateConfig({}),
+      }),
+      connections,
+      customers,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    await router.prepare(
+      Buffer.from(
+        JSON.stringify({
+          entry: [
+            {
+              id: f.route.wabaId,
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: f.route.phoneNumberId },
+                    messages: [request],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(
+      (await controller.history(f.user, f.verificationId, {})).data,
+    ).toMatchObject([{ body: 'Delivery tomorrow?' }]);
+    const matches = await new OrdersRepository(
+      h.db as never,
+    ).findShopifyCustomerOrders(f.orgId, f.source.integrationId, {
+      phones: [phone],
+      externalOrderIds: [],
+    });
+    expect(matches.flatMap((order) => order.customerInquiries)).toMatchObject([
+      { body: 'Delivery tomorrow?' },
+    ]);
+  });
+
+  it('refuses messages without identity, accepted sources, correct generation and exact context', async () => {
+    const f = await inquiryFixture(true);
+    for (const message of [
+      f.quote('yes'),
+      f.quote('لا'),
+      { ...f.quote(), from: '+201234567890' },
+      { ...f.quote(), from: undefined },
+      { ...f.quote(), type: 'audio' },
+      { ...f.quote(), timestamp: 'invalid' },
+    ])
+      await customers.admit(f.route, message);
+    const stale = f.quote();
+    await customers.admit({ ...f.route, signupGeneration: 99 }, stale);
+    await customers.admit(f.route, stale);
+    await customers.admit({ ...f.route, wabaId: 'other' }, f.quote());
+    await customers.admit({ ...f.route, phoneNumberId: 'other' }, f.quote());
+    await customers.admit(
+      { ...f.route, orgId: null, connectionId: null },
+      f.quote(),
+    );
+    await h.db
+      .update(verificationMessageDispatches)
+      .set({ state: 'sending' })
+      .where(eq(verificationMessageDispatches.id, f.dispatchId));
+    await customers.admit(f.route, f.quote());
+    expect((await inquiries.summary(f.orgId)).unread_count).toBe(0);
+    // Without a quote, only a successful send can name the order.
+    await customers.admit(f.route, { ...f.quote(), context: undefined });
+    expect((await inquiries.summary(f.orgId)).unread_count).toBe(0);
+    await h.db
+      .update(verificationMessageDispatches)
+      .set({ state: 'accepted', acceptedAt: new Date().toISOString() })
+      .where(eq(verificationMessageDispatches.id, f.dispatchId));
+    await customers.admit(f.route, { ...f.quote(), context: undefined });
+    expect((await inquiries.summary(f.orgId)).unread_count).toBe(1);
+  });
+
+  it('keeps completed orders discoverable, withholds a changed contact and enforces expiry and erasure before purge', async () => {
+    const f = await inquiryFixture();
+    const [v] = await h.db
+      .update(verifications)
+      .set({ status: 'confirmed', createdAt: '2020-01-01T00:00:00Z' })
+      .where(eq(verifications.id, f.verificationId))
+      .returning();
+    const msg = f.quote();
+    await customers.admit(f.route, msg);
+    expect((await inquiries.page(f.orgId, 'unread', 20)).items[0].id).toBe(
+      v.id,
+    );
+    await h.db
+      .update(orders)
+      .set({ customerPhone: '+201111111111' })
+      .where(eq(orders.id, v.orderId));
+    expect((await controller.history(f.user, v.id, {})).reply).toBeNull();
+    await h.db
+      .update(customerMessages)
+      .set({ expiresAt: '2020-01-01T00:00:00Z' })
+      .where(eq(customerMessages.providerMessageId, msg.id));
+    expect((await inquiries.summary(f.orgId)).unread_count).toBe(0);
+    await customers.purge();
+    const fresh = f.quote();
+    await customers.admit(f.route, fresh);
+    await new OrdersRepository(h.db as never).redactShopifyCustomer(
+      f.orgId,
+      f.source.integrationId,
+      { phones: ['+201111111111'], externalOrderIds: [] },
+    );
+    expect((await customers.admit(f.route, fresh)).allowed).toBe(false);
+    expect((await controller.history(f.user, v.id, {})).data).toEqual([]);
+  });
 
   it('admits a quote and a username without a phone, retaining its scoped identity', async () => {
     const f = await fixture();

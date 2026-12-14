@@ -45,7 +45,7 @@ describe('onboarding.service.helpers', () => {
     });
 
     it("returns Scale's highest country allowance", () => {
-      expect(resolveIncludedVerificationsLimit('business')).toBe(3000);
+      expect(resolveIncludedVerificationsLimit('business')).toBe(4000);
     });
   });
 
@@ -98,7 +98,7 @@ describe('onboarding.service.helpers', () => {
       expect(plan.id).toBe('business');
       expect(plan.name).toBe('Akeed Scale');
       expect(plan.amount).toBe(49.99);
-      expect(plan.includedVerifications).toBe(3000);
+      expect(plan.includedVerifications).toBe(4000);
     });
 
     it('passes testMode through', () => {

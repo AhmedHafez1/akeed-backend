@@ -182,6 +182,7 @@ export const databasePoolProvider: Provider = {
           connectTimeoutSeconds: pool.connect_timeout,
           maxLifetimeSeconds: pool.max_lifetime,
           queryTimeoutMs: resilience.queryTimeoutMs,
+          readTimeoutMs: resilience.readTimeoutMs,
           transactionTimeoutMs: resilience.transactionTimeoutMs,
           poolRecycle: resilience.recycleEnabled,
         }),
@@ -226,9 +227,11 @@ export const drizzleProvider: Provider = {
     const logger = new Logger('DatabaseProvider');
     const bounded = boundPostgresClient(control.client, {
       queryTimeoutMs: resilience.queryTimeoutMs,
+      readTimeoutMs: resilience.readTimeoutMs,
       transactionTimeoutMs: resilience.transactionTimeoutMs,
       // A plain read outside a transaction is retried once, after a stuck
-      // pool has been replaced, instead of failing the request.
+      // pool has been replaced, instead of failing the request. Its first run
+      // has the shorter read deadline, so a stuck connection costs less.
       retryReads: true,
       onTimeout: (scope, timeoutMs, { caller, statement, retry }) => {
         const requestId = currentRequestContext()?.requestId;

@@ -115,7 +115,7 @@ A source whose spoke registers a setup contributor (EasyOrders and WooCommerce) 
 
 ## Billing Plans
 
-Plan definitions are in `akeed-backend/src/modules/onboarding/onboarding.service.helpers.ts`.
+Plan definitions are in `src/shared/billing/billing-plan.ts`.
 
 | Plan    | Plan ID    | Monthly price | Included confirmations | Billing type             |
 | ------- | ---------- | ------------: | ---------------------: | ------------------------ |
@@ -123,7 +123,7 @@ Plan definitions are in `akeed-backend/src/modules/onboarding/onboarding.service
 | Lite    | `lite`     |       `$3.99` |  `60` to `150` monthly by country | Shopify recurring charge |
 | Basic   | `basic`    |       `$9.99` | `150` to `400` monthly by country | Shopify recurring charge |
 | Pro     | `pro`      |      `$22.99` | `400` to `1500` monthly by country | Shopify recurring charge |
-| Scale   | `business` |      `$49.99` | `1000` to `3000` monthly by country | Shopify recurring charge |
+| Scale   | `business` |      `$49.99` | `1000` to `4000` monthly by country | Shopify recurring charge |
 
 ### Allowances by country
 
@@ -134,7 +134,7 @@ On Shopify, the paid plans' Akeed-number allowance depends on the store's countr
 | Lite | 150 | 120 | 60 |
 | Basic | 400 | 300 | 150 |
 | Pro | 1,500 | 800 | 400 |
-| Scale | 3,000 | 2,000 | 1,000 |
+| Scale | 4,000 in DZ, CO, EG, IN, TR; 3,000 in BR, IQ, MX | 2,000 | 1,000 |
 
 The country is `integrations.allowance_country_code`, stamped once at the first plan activation from the merchant's WhatsApp number, else the shop country. Starter, the price and the own-number pool are the same everywhere. Sources that are not Shopify keep fixed allowances (Basic 300, Pro 1,000, Scale 2,500).
 
@@ -295,7 +295,7 @@ A send from the merchant's own WhatsApp number costs less than one from the Akee
 | Lite | 60 to 150 by country | none |
 | Basic | 150 to 400 by country | 2,000 |
 | Pro | 400 to 1,500 by country | unlimited (fair-use cap 30,000) |
-| Scale | 1,000 to 3,000 by country | unlimited (fair-use cap 30,000) |
+| Scale | 1,000 to 4,000 by country | unlimited (fair-use cap 30,000) |
 
 The plan id resolves the own-number pool and the plan with the store's country resolves the Akeed pool (`billing-plan.ts`, see [Allowances by country](#allowances-by-country)); the own-number pool is not a multiple of the Akeed pool. Both pools share the plan's 30-day period, and Starter's stay one-time. Every own-number pool is finite: Pro and Scale show theirs as unlimited, and past the hidden 30,000 cap sends draw from the Akeed pool. Meta bills the merchant separately for those messages.
 

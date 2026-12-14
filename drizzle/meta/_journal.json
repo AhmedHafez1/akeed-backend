@@ -883,6 +883,20 @@
       "when": 1797638400000,
       "tag": "0124_customer_order_editor",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1797724800000,
+      "tag": "0125_customer_inquiries",
+      "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1797811200000,
+      "tag": "0126_customer_inquiry_attribution",
+      "breakpoints": true
     }
   ]
 }

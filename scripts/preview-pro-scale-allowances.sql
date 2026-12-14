@@ -1,13 +1,13 @@
 -- Read-only preview of the Pro and Scale country allowances.
 --
--- Lists every Shopify store on Pro (`pro`) or Scale (`business`) with the
--- allowance it has today and the one it gets after the release. It only reads;
--- it writes nothing and needs no rollback. Run it against production before the
--- release, and again after it to confirm.
+-- Compares the former flat allowances for Shopify Pro (`pro`) and Scale
+-- (`business`) with the current country policy. For a stored period, compare
+-- latest_period_limit with new_limit to preview a change to its allowance.
 --
 -- Keep the two settings below in step with `billing-plan.ts`:
 --   cutoff = PRO_SCALE_ALLOWANCE_EFFECTIVE_AT
---   the country lists = BASIC_ALLOWANCE_COUNTRIES in basic-allowance-countries.ts
+--   the country lists = BASIC_ALLOWANCE_COUNTRIES and SCALE_EXTENDED_ALLOWANCE
+--   in basic-allowance-countries.ts
 --
 -- Outcomes:
 --   raised           the store gets more messages than today (low-cost country)
@@ -64,7 +64,12 @@ priced AS (
     CASE g.plan WHEN 'pro' THEN 1000 ELSE 2500 END AS old_limit,
     CASE g.plan
       WHEN 'pro' THEN CASE g.country_group WHEN 'low' THEN 1500 WHEN 'expensive' THEN 400 ELSE 800 END
-      ELSE CASE g.country_group WHEN 'low' THEN 3000 WHEN 'expensive' THEN 1000 ELSE 2000 END
+      ELSE CASE
+        WHEN g.country IN ('EG', 'TR', 'IN', 'CO', 'DZ') THEN 4000
+        WHEN g.country_group = 'low' THEN 3000
+        WHEN g.country_group = 'expensive' THEN 1000
+        ELSE 2000
+      END
     END AS country_limit
   FROM grouped g
 ),

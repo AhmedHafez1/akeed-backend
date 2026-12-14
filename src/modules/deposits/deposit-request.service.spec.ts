@@ -108,17 +108,20 @@ describe('DepositRequestService.send', () => {
     });
   });
 
-  it('shows the cancellation hours only with auto-cancel on', async () => {
-    const { service, followUps } = setup({
-      deposit: { ...pendingDeposit, autoCancelRevision: 1 },
-      settings: { autoCancelUnpaid: true },
-    });
-    await service.send(JOB);
-    const [request] = followUps.handle.mock.calls[0] as [
-      { deposit: { overdueHours: number | null } },
-    ];
-    expect(request.deposit.overdueHours).toBe(12);
-  });
+  it.each([true, false])(
+    'keeps a queued deadline when automatic cancellation is on and new requests enabled is %s',
+    async (enabled) => {
+      const { service, followUps } = setup({
+        deposit: { ...pendingDeposit, autoCancelRevision: 1 },
+        settings: { enabled, autoCancelUnpaid: true },
+      });
+      await service.send(JOB);
+      const [request] = followUps.handle.mock.calls[0] as [
+        { deposit: { overdueHours: number | null } },
+      ];
+      expect(request.deposit.overdueHours).toBe(12);
+    },
+  );
 
   it('sends nothing once the record moved on', async () => {
     const { service, followUps } = setup({

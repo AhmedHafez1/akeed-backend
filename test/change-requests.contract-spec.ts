@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { DepositConfirmPlanner } from '../src/modules/deposits/deposit-confirm-planner';
 import { DepositWorkflowService } from '../src/modules/deposits/deposit-workflow.service';
+import type { DepositDeadlineQueue } from '../src/modules/deposits/deposit-queue';
 import type {
   DepositCommerceOperation,
   DepositCommerceResult,
@@ -1156,13 +1157,21 @@ describe('change requests against PostgreSQL', () => {
           );
         },
       };
+      const depositQueue = {
+        schedule: jest.fn(() => Promise.resolve()),
+        kickSync: jest.fn(() => Promise.resolve()),
+        kickReplies: jest.fn(() => Promise.resolve()),
+      } satisfies Pick<
+        DepositDeadlineQueue,
+        'schedule' | 'kickSync' | 'kickReplies'
+      >;
       const workflow = new DepositWorkflowService(
         deposits,
         receipts,
         {} as never,
         fake as never,
         new ConfigService({ depositRequests: { enabled: true } }),
-        {} as never,
+        depositQueue as unknown as DepositDeadlineQueue,
       );
       const user = {
         userId: 'synthetic-merchant',
@@ -1212,7 +1221,7 @@ describe('change requests against PostgreSQL', () => {
       totalMinor = 12_000;
       expect(
         await deposits.markOrderChanged(orgA, integrationA, 'ext-' + orderId),
-      ).toBe(true);
+      ).toEqual([deposit.id]);
       await dueNow(deposit.id);
       await workflow.sync(orgA, deposit.id);
       expect(await workflow.get(user, verificationId)).toMatchObject({

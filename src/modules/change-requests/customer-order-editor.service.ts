@@ -138,15 +138,15 @@ export class CustomerOrderEditorService {
   async load(token: string) {
     const context = await this.context(token);
     this.assertOpen(context);
+    const productEdits = await this.provider
+      .productEditsAvailable(orderSource(context))
+      .catch(() => false);
     const order = await this.providerRead(() =>
-      this.provider.load(orderSource(context)),
+      this.provider.load(orderSource(context), { priceChanges: productEdits }),
     );
     if (!order)
       throw new ConflictException({ code: 'CUSTOMER_ORDER_EDIT_INELIGIBLE' });
     const { number, revision, total, lines } = order;
-    const productEdits = await this.provider
-      .productEditsAvailable(orderSource(context))
-      .catch(() => false);
     return {
       number,
       revision,
@@ -567,6 +567,7 @@ export class CustomerOrderEditorService {
   }
 
   private async fail(attempt: Attempt, code: string) {
+    this.submitLog(attempt, 'failure', code);
     const finished = await this.editor.finish(attempt, 'failed', code);
     return this.result(
       finished
@@ -576,6 +577,7 @@ export class CustomerOrderEditorService {
   }
 
   private async confirm(attempt: Attempt) {
+    this.submitLog(attempt, 'success');
     if (!(await this.editor.finish(attempt, 'confirmed')))
       return this.result(await this.editor.refreshAttempt(attempt));
     await this.finalizeConfirmation(attempt);
@@ -606,6 +608,23 @@ export class CustomerOrderEditorService {
       status,
       occurredAt: new Date().toISOString(),
     });
+  }
+
+  private submitLog(
+    attempt: Attempt,
+    outcome: 'success' | 'failure',
+    errorCode?: string,
+  ) {
+    this.logger.log(
+      buildBackendLog(CustomerOrderEditorService.name, {
+        action: 'customer-order-edit-submit',
+        outcome,
+        orgId: attempt.orgId,
+        verificationId: attempt.verificationId,
+        attemptId: attempt.id,
+        ...(errorCode ? { errorCode } : {}),
+      }),
+    );
   }
 
   private pendingLog(attempt: Attempt) {

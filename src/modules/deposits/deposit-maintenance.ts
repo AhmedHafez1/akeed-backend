@@ -16,13 +16,16 @@ import { DepositRequestService } from './deposit-request.service';
 import {
   DEPOSIT_MAINTENANCE_QUEUE,
   DEPOSIT_DEADLINE_JOB,
+  DEPOSIT_REPLIES_JOB,
+  DEPOSIT_SYNC_JOB,
+  type DepositSyncJobData,
 } from './deposit-queue';
 const SWEEP = 'send-stale-deposit-requests';
 const SWEEP_WORK = 'sweep-deposit-work';
 const FETCH_RECEIPT = 'deposit_receipt_fetch';
-const SYNC_DEPOSIT = 'deposit_sync';
+const SYNC_DEPOSIT = DEPOSIT_SYNC_JOB;
 const CLEANUP_RECEIPTS = 'deposit_receipt_cleanup';
-const SEND_REPLIES = 'deposit_replies';
+const SEND_REPLIES = DEPOSIT_REPLIES_JOB;
 /** A request job runs within seconds; older pending records lost theirs. */
 const STALE_PENDING_MS = 15 * 60 * 1000;
 
@@ -55,8 +58,7 @@ export class DepositMaintenanceScheduler implements OnApplicationBootstrap {
       );
       await this.queue.upsertJobScheduler(
         SWEEP_WORK,
-        // Each run costs four queries even with nothing due, so it runs once a
-        // minute: a deposit reply or receipt check waits at most that long.
+        // A deposit reply or receipt check waits at most a minute.
         { every: 60_000 },
         {
           name: SWEEP_WORK,
@@ -105,8 +107,20 @@ export class DepositMaintenanceProcessor extends WorkerHost {
       return;
     }
     if (job.name === SYNC_DEPOSIT || job.name === DEPOSIT_DEADLINE_JOB) {
-      const { id, orgId } = job.data as { id: string; orgId: string };
-      await this.workflow.sync(orgId, id);
+      const data = job.data as DepositSyncJobData;
+      await this.workflow.sync(data.orgId, data.id, {
+        trigger:
+          job.name === DEPOSIT_DEADLINE_JOB
+            ? 'deadline'
+            : (data.trigger ?? 'sweep'),
+        followUps: data.followUps ?? 0,
+        queueWaitMs: Math.max(
+          0,
+          (job.processedOn ?? Date.now()) -
+            job.timestamp -
+            (job.opts.delay ?? 0),
+        ),
+      });
       return;
     }
     if (job.name === CLEANUP_RECEIPTS) {
@@ -155,6 +169,18 @@ export class DepositMaintenanceProcessor extends WorkerHost {
           },
         })),
       ]);
+      const counts = await this.workflowRows.deadlineHealth();
+      if (counts.awaiting)
+        this.logger[counts.stuck ? 'error' : 'log'](
+          buildBackendLog(DepositMaintenanceProcessor.name, {
+            action: 'deposit-deadlines',
+            outcome: counts.stuck ? 'failure' : 'success',
+            ...counts,
+            ...(counts.stuck
+              ? { errorCode: 'DEPOSIT_OVERDUE_UNRESOLVED' }
+              : {}),
+          }),
+        );
       return;
     }
     if (job.name !== SWEEP) return;

@@ -63,7 +63,7 @@ export interface OrderEditCatalogPage {
 export interface OrderEditTarget {
   quantities: Record<string, number>;
   total: OrderEditMoney;
-  shipping?: { rateHandle: string; price: OrderEditMoney };
+  shipping?: { title: string; price: OrderEditMoney }[];
 }
 
 export interface PreparedCustomerOrderEdit {
@@ -91,7 +91,11 @@ export interface CustomerOrderEditorPort {
     source: OrderEditSource,
     draft: ProductOrderEditDraft,
   ): Promise<PreparedProductOrderEdit | null>;
-  load(source: OrderEditSource): Promise<EditableOrder | null>;
+  /** priceChanges offers same-product swaps at a different price. */
+  load(
+    source: OrderEditSource,
+    options?: { priceChanges?: boolean },
+  ): Promise<EditableOrder | null>;
   prepare(
     source: OrderEditSource,
     changes: CustomerOrderEditChanges,
