@@ -24,6 +24,7 @@ import {
   blockedOrderCutoff,
   type HeldOrdersState,
 } from '../../shared/verification/capacity-block';
+import { CustomerInquiriesRepository } from '../../infrastructure/database/repositories/customer-inquiries.repository';
 import { OrdersRepository } from '../../infrastructure/database/repositories/orders.repository';
 import { VerificationsRepository } from '../../infrastructure/database/repositories/verifications.repository';
 import { integrations } from '../../infrastructure/database/schema';
@@ -53,6 +54,7 @@ import {
 } from '../orders/services/dashboard-date-range';
 
 import {
+  decodeMessageCursor,
   decodeCursor,
   encodeCursor,
 } from '../orders/services/pagination.helpers';
@@ -363,6 +365,7 @@ export class VerificationsService {
     @Optional() private readonly deposits?: DepositWorkflowRepository,
     @Optional()
     private readonly customerCancellations?: CustomerCancellationsRepository,
+    @Optional() private readonly inquiries?: CustomerInquiriesRepository,
   ) {}
 
   async listByOrg(
@@ -407,10 +410,14 @@ export class VerificationsService {
     query: GetVerificationsQueryDto,
     timings: DashboardReadTimings,
   ): Promise<PaginatedResponse<VerificationListItemDto>> {
-    const statuses = this.parseStatuses(query.status);
+    const statuses = query.messages
+      ? undefined
+      : this.parseStatuses(query.status);
     const dateRange = query.date_range ?? DEFAULT_STATS_DATE_RANGE;
     const limit = query.limit ?? DEFAULT_VERIFICATIONS_PAGE_SIZE;
-    const cursor = decodeCursor(query.cursor);
+    const cursor = query.messages
+      ? decodeMessageCursor(query.cursor)
+      : decodeCursor(query.cursor);
 
     // The reporting timezone has to be known before the date range can be
     // resolved, so this read is not part of the parallel batch below.
@@ -440,6 +447,7 @@ export class VerificationsService {
     // A held order has no verification, so it belongs to no outcome tab, and
     // it has not been messaged, so a search for "who did we message" skips it.
     const wantsHeld =
+      !query.messages &&
       (!statuses || statuses.includes(HELD_STATUS)) &&
       !tab &&
       !searchDigits &&
@@ -447,7 +455,18 @@ export class VerificationsService {
     const importBatchId = query.importBatchId;
     const reason = query.reason;
     const refinement = { tab, searchDigits, reason, withActionReason: true };
-    const reuseTabCount = !statuses && !searchDigits && !reason;
+    const reuseTabCount =
+      !query.messages && !statuses && !searchDigits && !reason;
+    const messagePage = query.messages
+      ? await this.inquiries!.page(
+          orgId,
+          query.messages,
+          limit,
+          cursor,
+          searchDigits,
+        )
+      : undefined;
+    const messageIds = messagePage?.items.map((item) => item.id);
 
     const pageStartedAt = Date.now();
     const [
@@ -458,28 +477,38 @@ export class VerificationsService {
       budget,
       tabCounts,
     ] = await Promise.all([
-      wantsVerifications
-        ? this.verificationsRepo.findByOrg(
-            orgId,
-            verificationStatuses,
-            filterPeriod,
-            {
-              cursor,
+      messageIds
+        ? messageIds.length
+          ? this.verificationsRepo.findByOrg(orgId, undefined, undefined, {
+              verificationIds: messageIds,
               limit: limit + 1,
+              withActionReason: true,
+            })
+          : []
+        : wantsVerifications
+          ? this.verificationsRepo.findByOrg(
+              orgId,
+              verificationStatuses,
+              filterPeriod,
+              {
+                cursor,
+                limit: limit + 1,
+                importBatchId,
+                ...refinement,
+              },
+            )
+          : [],
+      messagePage
+        ? messagePage.total
+        : wantsVerifications && !reuseTabCount
+          ? this.verificationsRepo.countByOrg(
+              orgId,
+              verificationStatuses,
+              filterPeriod,
               importBatchId,
-              ...refinement,
-            },
-          )
-        : [],
-      wantsVerifications && !reuseTabCount
-        ? this.verificationsRepo.countByOrg(
-            orgId,
-            verificationStatuses,
-            filterPeriod,
-            importBatchId,
-            refinement,
-          )
-        : 0,
+              refinement,
+            )
+          : 0,
       wantsHeld
         ? this.verificationsRepo.findHeldByOrg(orgId, filterPeriod, {
             cursor,
@@ -494,6 +523,10 @@ export class VerificationsService {
     timings.pageMs = Date.now() - pageStartedAt;
     const totalCount = reuseTabCount ? tabCounts[tab ?? 'all'] : filteredCount;
 
+    if (messageIds)
+      verifications.sort(
+        (a, b) => messageIds.indexOf(a.id) - messageIds.indexOf(b.id),
+      );
     const merged = mergeByRecency(
       verifications,
       heldRows.map(toHeldListRow),
@@ -504,7 +537,9 @@ export class VerificationsService {
 
     const nextCursor =
       hasMore && items.length > 0
-        ? encodeCursor(items[items.length - 1])
+        ? encodeCursor(
+            messagePage?.items[items.length - 1] ?? items[items.length - 1],
+          )
         : null;
 
     // One query for the page. Sources that do not track synchronization
@@ -521,6 +556,7 @@ export class VerificationsService {
       shippingOf,
       deposits,
       customerCancellations,
+      inquiries,
     ] = await Promise.all([
       this.outcomeSyncs?.findByCorrelationIds(orgId, verificationIds) ?? [],
       this.loadCustomerHistory(orgId, items),
@@ -533,6 +569,7 @@ export class VerificationsService {
         orgId,
         verificationIds,
       ) ?? Promise.resolve<CustomerCancellationRow[]>([]),
+      this.inquiries?.forList(orgId, verificationIds),
     ]);
     const customerCancellationByVerification = new Map(
       customerCancellations.map(
@@ -579,6 +616,9 @@ export class VerificationsService {
             changeRequestOf(verification.id),
           ),
           id: verification.id,
+          ...(!isHeldRow(verification) && inquiries?.has(verification.id)
+            ? { customer_messages: inquiries.get(verification.id) }
+            : {}),
           ...depositSummary(deposits?.get(verification.id)),
           status: verification.status as VerificationStatus,
           reason: readVerificationReason(verification.metadata),

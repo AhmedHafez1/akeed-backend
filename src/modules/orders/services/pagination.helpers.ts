@@ -1,3 +1,4 @@
+import { isUUID } from 'class-validator';
 import { BadRequestException } from '@nestjs/common';
 
 interface CursorPayload {
@@ -31,4 +32,18 @@ export function decodeCursor(cursor?: string): CursorPayload | undefined {
   } catch {
     throw new BadRequestException('Invalid cursor');
   }
+}
+
+export function decodeMessageCursor(cursor?: string) {
+  const value = decodeCursor(cursor);
+  if (
+    value &&
+    (!isUUID(value.id) ||
+      !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/.test(
+        value.createdAt,
+      ) ||
+      !Number.isFinite(Date.parse(value.createdAt)))
+  )
+    throw new BadRequestException('Invalid message cursor');
+  return value;
 }

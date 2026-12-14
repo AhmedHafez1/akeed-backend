@@ -61,6 +61,7 @@ import { UsageAlertsRepository } from './repositories/usage-alerts.repository';
 import { PlanRequiredNoticesRepository } from './repositories/plan-required-notices.repository';
 import { TipsCampaignsRepository } from './repositories/tips-campaigns.repository';
 import { MetaWebhookEventsRepository } from './repositories/meta-webhook-events.repository';
+import { CustomerInquiriesRepository } from './repositories/customer-inquiries.repository';
 import { CustomerMessagesRepository } from './repositories/customer-messages.repository';
 import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-reports.repository';
 import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-overage-authorizations.repository';
@@ -71,6 +72,7 @@ import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-o
     CreditUsageRepository,
     WhatsappSenderReadRepository,
     CustomerMessagesRepository,
+    CustomerInquiriesRepository,
     CreditAccountingRepository,
     PeriodicPlanAccounting,
     PrepaidCreditAccounting,
@@ -136,6 +138,7 @@ import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-o
     WhatsappSenderReadRepository,
     WhatsappSenderAlertsRepository,
     CustomerMessagesRepository,
+    CustomerInquiriesRepository,
     CreditAccountingRepository,
     PeriodicPlanAccounting,
     PrepaidCreditAccounting,

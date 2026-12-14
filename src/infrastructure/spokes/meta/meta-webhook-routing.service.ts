@@ -168,6 +168,18 @@ export class MetaWebhookRoutingService {
                 );
                 continue;
               }
+              if (admission.inquiryOutcome) {
+                this.logger.log(
+                  buildBackendLog(MetaWebhookRoutingService.name, {
+                    action: 'customer-message-classification',
+                    outcome:
+                      admission.inquiryOutcome === 'inquiry_admitted'
+                        ? 'success'
+                        : 'skipped',
+                    reason: admission.inquiryOutcome,
+                  }),
+                );
+              }
               if (!admission.retainText) {
                 message.text = undefined;
                 // A bound button retains its recipient identity for dispatch validation after durable intake.
