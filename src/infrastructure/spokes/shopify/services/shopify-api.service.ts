@@ -30,6 +30,9 @@ import {
   GET_SUBSCRIPTION_LINE_ITEMS_QUERY,
   getRequestId,
   type GraphQLErrorItem,
+  graphqlErrorCodes,
+  graphqlOperationName,
+  ShopifyOrderEditGraphqlError,
   type GraphQLUserError,
   GET_SHOP_NAME_QUERY,
   JOB_STATUS_QUERY,
@@ -107,7 +110,10 @@ export class ShopifyApiService {
       errors?: GraphQLErrorItem[];
     }>(integration, query, variables, 10_000);
     if (response.data.errors?.length || !response.data.data)
-      throw new Error('Shopify order editor response unavailable');
+      throw new ShopifyOrderEditGraphqlError(
+        graphqlOperationName(query),
+        graphqlErrorCodes(response.data.errors),
+      );
     return response.data.data;
   }
 
