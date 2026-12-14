@@ -122,6 +122,7 @@ export class ShopifyGdprWebhookService {
       paymentMethod: order.paymentMethod,
       rawPayload: order.rawPayload,
       createdAt: order.createdAt,
+      customerInquiries: order.customerInquiries,
       verifications: order.verifications.map((verification) => ({
         id: verification.id,
         status: verification.status,
