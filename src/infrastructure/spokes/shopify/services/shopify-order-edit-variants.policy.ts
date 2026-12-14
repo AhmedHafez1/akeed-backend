@@ -137,6 +137,15 @@ function canonicalPrice(value: string | null): string | null {
 }
 
 /** Why a candidate is not a valid swap, or null when it is one. */
+/** The variant's size, age and color options, in Shopify order. */
+export function swappableAttributes(
+  variant: Pick<SwapVariant, 'selectedOptions'>,
+): { name: string; value: string }[] {
+  return variant.selectedOptions
+    .filter(({ name }) => isSwappableOptionName(name))
+    .map(({ name, value }) => ({ name, value }));
+}
+
 export function swapExclusion(
   original: SwapVariant,
   candidate: SwapVariant,
