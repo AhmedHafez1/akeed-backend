@@ -1383,6 +1383,9 @@ export const verifications = pgTable(
       table.createdAt.asc().nullsLast().op('timestamptz_ops'),
       table.status.asc().nullsLast().op('enum_ops'),
     ),
+    index('idx_verifications_customer_action_event')
+      .on(table.customerActionEventId)
+      .where(sql`${table.customerActionEventId} IS NOT NULL`),
     index('idx_verifications_wa_id').using(
       'btree',
       table.waMessageId.asc().nullsLast().op('text_ops'),
@@ -1586,6 +1589,11 @@ export const verificationMessageDispatches = pgTable(
     index('idx_verification_message_dispatches_accepted_at')
       .on(table.acceptedAt)
       .where(sql`${table.acceptedAt} IS NOT NULL`),
+    index('dispatch_inquiry_recipient_idx')
+      .on(table.recipientHash, table.acceptedAt.desc())
+      .where(
+        sql`${table.state} = 'accepted' AND ${table.failedAt} IS NULL AND ${table.kind} IN ('initial', 'follow_up')`,
+      ),
     check(
       'dispatch_accounting_mode_check',
       sql`accounting_mode IN ('periodic_plan', 'prepaid_credit')`,

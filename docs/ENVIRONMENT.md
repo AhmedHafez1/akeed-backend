@@ -379,6 +379,13 @@ processed inside the request. The worker, sweep and purge run either way, so
 stored events still drain. Startup fails on any other value. See
 [Integrations, webhooks and automation](INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md).
 
+`CUSTOMER_INQUIRY_ATTRIBUTION_WINDOW_DAYS` (default `7`) is how far back a
+customer message that quotes no order may reach for the latest confirmation
+or reminder sent to that customer from the same number. Explicit quotes are
+not limited by it. Startup fails on anything but a whole number from 1 to 30.
+See Customer messages in
+[Integrations, webhooks and automation](INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md).
+
 `META_APP_SECRET` is the App Secret from the Meta app dashboard (App settings >
 Basic). It signs every inbound webhook. **If it does not match, the signature
 guard rejects every delivery, read and reply callback**, and the symptom is not

@@ -65,6 +65,10 @@ import {
   SHOPIFY_OVERAGE_CONFIG,
   parseShopifyOverageConfig,
 } from './shopify-overage.config';
+import {
+  CUSTOMER_INQUIRY_CONFIG,
+  parseCustomerInquiryConfig,
+} from './customer-inquiry.config';
 
 /**
  * Fail-fast validation of the environment the app cannot work without.
@@ -207,5 +211,6 @@ export function validateEnv(
     [DATABASE_RESILIENCE_CONFIG]: parseDatabaseResilienceConfig(config),
     [SHOPIFY_APP_PRICING_CONFIG]: parseShopifyAppPricingConfig(config),
     [SHOPIFY_OVERAGE_CONFIG]: parseShopifyOverageConfig(config),
+    [CUSTOMER_INQUIRY_CONFIG]: parseCustomerInquiryConfig(config),
   };
 }

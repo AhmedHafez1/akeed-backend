@@ -290,7 +290,6 @@ describe('merchant webhook routing PostgreSQL contract', () => {
       { ...f.quote(), from: '+201234567890' },
       { ...f.quote(), from: undefined },
       { ...f.quote(), type: 'audio' },
-      { ...f.quote(), context: undefined },
       { ...f.quote(), timestamp: 'invalid' },
     ])
       await customers.admit(f.route, message);
@@ -309,6 +308,15 @@ describe('merchant webhook routing PostgreSQL contract', () => {
       .where(eq(verificationMessageDispatches.id, f.dispatchId));
     await customers.admit(f.route, f.quote());
     expect((await inquiries.summary(f.orgId)).unread_count).toBe(0);
+    // Without a quote, only a successful send can name the order.
+    await customers.admit(f.route, { ...f.quote(), context: undefined });
+    expect((await inquiries.summary(f.orgId)).unread_count).toBe(0);
+    await h.db
+      .update(verificationMessageDispatches)
+      .set({ state: 'accepted', acceptedAt: new Date().toISOString() })
+      .where(eq(verificationMessageDispatches.id, f.dispatchId));
+    await customers.admit(f.route, { ...f.quote(), context: undefined });
+    expect((await inquiries.summary(f.orgId)).unread_count).toBe(1);
   });
 
   it('keeps completed orders discoverable, withholds a changed contact and enforces expiry and erasure before purge', async () => {
