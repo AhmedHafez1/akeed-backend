@@ -1174,7 +1174,10 @@ describe('Capacity renewal offer', () => {
 });
 
 describe('Listing fetch size', () => {
-  function buildService(repo: { findByOrg: jest.Mock; countByOrg: jest.Mock }) {
+  function buildService(
+    repo: { findByOrg: jest.Mock; countByOrg: jest.Mock },
+    inquiries?: { page: jest.Mock; forList: jest.Mock },
+  ) {
     return new VerificationsService(
       withHeldDefaults(repo) as never,
       {
@@ -1200,8 +1203,71 @@ describe('Listing fetch size', () => {
         new ShopifyOutcomeAdapter({} as never),
       ]),
       { finalizeVerification: jest.fn() } as never,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      inquiries as never,
     );
   }
+
+  it('uses inquiry recency, message counts and the message cursor across order dates', async () => {
+    const latest = '2026-12-14T12:00:00.000Z';
+    const ids = [
+      'e09b4aa1-fad7-4829-a93e-948be17130a6',
+      'e09b4aa1-fad7-4829-a93e-948be17130a7',
+    ];
+    const counts = { count: 3, unread_count: 1, latest_received_at: latest };
+    const inquiries = {
+      page: jest.fn().mockResolvedValue({
+        total: 2,
+        items: ids.map((id) => ({ id, createdAt: latest })),
+      }),
+      forList: jest.fn().mockResolvedValue(new Map([[ids[0], counts]])),
+    };
+    const repo = {
+      findByOrg: jest.fn().mockResolvedValue(
+        [...ids].reverse().map((id) => ({
+          id,
+          orderId: id,
+          status: 'confirmed',
+          createdAt: '2020-01-01T00:00:00Z',
+          order: { orgId: 'org-1', integrationId: 'int-1' },
+        })),
+      ),
+      countByOrg: jest.fn(),
+    };
+    const service = buildService(repo, inquiries);
+    const query = {
+      messages: 'unread' as const,
+      limit: 1,
+      date_range: 'today' as const,
+    };
+    const page = await service.listByOrg('org-1', query);
+    expect(repo.findByOrg).toHaveBeenCalledWith(
+      'org-1',
+      undefined,
+      undefined,
+      expect.objectContaining({ verificationIds: ids }),
+    );
+    expect(page.data).toMatchObject([
+      { id: ids[0], customer_messages: counts },
+    ]);
+    expect(page.total_count).toBe(2);
+    expect(repo.countByOrg).not.toHaveBeenCalled();
+    await service.listByOrg('org-1', { ...query, cursor: page.next_cursor! });
+    expect(inquiries.page).toHaveBeenLastCalledWith(
+      'org-1',
+      'unread',
+      1,
+      { id: ids[0], createdAt: latest },
+      undefined,
+    );
+  });
 
   // The client sends its own page size; this is what a caller that does not
   // gets. It is deliberately a screenful, because the table pages with
