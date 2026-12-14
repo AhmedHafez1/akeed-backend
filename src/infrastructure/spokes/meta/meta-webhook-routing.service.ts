@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { readDepositRequestsConfig } from '../../../shared/config/deposit-requests.config';
+import { readCustomerInquiryConfig } from '../../../shared/config/customer-inquiry.config';
 import { CUSTOMER_SERVICE_WINDOW_MS } from '../../../shared/messaging/message-texts.types';
 import { DepositReceiptsRepository } from '../../database/repositories/deposit-receipts.repository';
 import type { DrizzleDB } from '../../database/database.provider';
@@ -159,7 +160,11 @@ export class MetaWebhookRoutingService {
               }
               const message = this.message(raw);
               if (!message) continue;
-              const admission = await customers.admit(receiver, message);
+              const admission = await customers.admit(
+                receiver,
+                message,
+                readCustomerInquiryConfig(this.config),
+              );
               if (!admission.allowed) {
                 this.skip(
                   admission.reason ?? 'message_refused',
@@ -169,6 +174,7 @@ export class MetaWebhookRoutingService {
                 continue;
               }
               if (admission.inquiryOutcome) {
+                // No phone, text or message ID: only how the order was or was not found.
                 this.logger.log(
                   buildBackendLog(MetaWebhookRoutingService.name, {
                     action: 'customer-message-classification',
@@ -177,6 +183,10 @@ export class MetaWebhookRoutingService {
                         ? 'success'
                         : 'skipped',
                     reason: admission.inquiryOutcome,
+                    via: admission.inquiryVia,
+                    receiver: receiver.orgId ? 'own' : 'shared',
+                    orgId:
+                      admission.inquiryOrgId ?? receiver.orgId ?? undefined,
                   }),
                 );
               }
@@ -298,7 +308,11 @@ export class MetaWebhookRoutingService {
               : []) {
               const message = this.message(asRecord(item));
               if (!message) continue;
-              const admission = await this.customers.admit(receiver, message);
+              const admission = await this.customers.admit(
+                receiver,
+                message,
+                readCustomerInquiryConfig(this.config),
+              );
               if (!admission.allowed) {
                 this.skip(
                   admission.reason ?? 'message_refused',
