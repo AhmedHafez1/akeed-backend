@@ -423,6 +423,7 @@ export class CustomerOrderEditorService {
   }
 
   private async fail(attempt: Attempt, code: string) {
+    this.submitLog(attempt, 'failure', code);
     const finished = await this.editor.finish(attempt, 'failed', code);
     return this.result(
       finished
@@ -432,6 +433,7 @@ export class CustomerOrderEditorService {
   }
 
   private async confirm(attempt: Attempt) {
+    this.submitLog(attempt, 'success');
     if (!(await this.editor.finish(attempt, 'confirmed')))
       return this.result(await this.editor.refreshAttempt(attempt));
     await this.finalizeConfirmation(attempt);
@@ -462,6 +464,23 @@ export class CustomerOrderEditorService {
       status,
       occurredAt: new Date().toISOString(),
     });
+  }
+
+  private submitLog(
+    attempt: Attempt,
+    outcome: 'success' | 'failure',
+    errorCode?: string,
+  ) {
+    this.logger.log(
+      buildBackendLog(CustomerOrderEditorService.name, {
+        action: 'customer-order-edit-submit',
+        outcome,
+        orgId: attempt.orgId,
+        verificationId: attempt.verificationId,
+        attemptId: attempt.id,
+        ...(errorCode ? { errorCode } : {}),
+      }),
+    );
   }
 
   private pendingLog(attempt: Attempt) {

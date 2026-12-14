@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { classifyCodStatus } from '../../../../shared/commerce/payment-signals';
 import {
@@ -13,9 +13,23 @@ import {
   type OrderEditTarget,
   type PreparedCustomerOrderEdit,
 } from '../../../../shared/ports/customer-order-editor.port';
-import { toOrderGid } from './shopify-api.service.helpers';
+import {
+  buildBackendLog,
+  normalizeError,
+} from '../../../../shared/logging/backend-log.util';
+import {
+  ShopifyOrderEditGraphqlError,
+  graphqlOperationName,
+  toOrderGid,
+} from './shopify-api.service.helpers';
 import { ShopifyApiService } from './shopify-api.service';
 import { isShopifyManualUnpaidCod } from './shopify-payment-signals';
+import {
+  swapExclusion,
+  variantSellable,
+  type SwapExclusion,
+  type SwapVariant,
+} from './shopify-order-edit-variants.policy';
 
 const STABLE_ORDER_EDIT_VERSIONS = new Set([
   '2026-01',
@@ -24,8 +38,8 @@ const STABLE_ORDER_EDIT_VERSIONS = new Set([
   '2026-10',
 ]);
 const MONEY = '{ presentmentMoney { amount currencyCode } }';
-const SIZE_OR_COLOR =
-  /^(?:size|colou?r|المقاس|مقاس|اللون|لون|talla|color|taille|couleur|beden|renk|سائز|رنگ)$/iu;
+const VARIANT_FIELDS =
+  'id title price inventoryQuantity inventoryPolicy availableForSale selectedOptions { name value }';
 type MoneyBag = { presentmentMoney: OrderEditMoney };
 type MutationErrors = { userErrors: { field?: string[]; message: string }[] };
 type CalculatedLine = {
@@ -42,11 +56,18 @@ type Staged = MutationErrors & {
     totalOutstandingSet: MoneyBag;
   } | null;
 };
-type Variant = {
-  id: string;
-  title: string;
-  inventoryQuantity: number | null;
-  selectedOptions: { name: string; value: string }[];
+type Variant = SwapVariant;
+type LineExclusion =
+  | 'no_variant'
+  | 'duplicate_variant_line'
+  | 'product_missing';
+type LineDiagnostics = {
+  productId: string | null;
+  optionNames: string[];
+  retrieved: number;
+  eligible: number;
+  available: number;
+  excluded: Partial<Record<SwapExclusion | LineExclusion, number>>;
 };
 type ShopifyLine = {
   id: string;
@@ -75,13 +96,13 @@ const ORDER = `query CustomerOrderEditorOrder($id: ID!) {
     paymentGatewayNames currentTotalPriceSet ${MONEY} totalOutstandingSet ${MONEY}
     lineItems(first:250) {
       pageInfo { hasNextPage }
-      nodes { id title variantTitle currentQuantity variant { id title inventoryQuantity selectedOptions { name value } product { id } } }
+      nodes { id title variantTitle currentQuantity variant { ${VARIANT_FIELDS} product { id } } }
     }
   }
 }`;
 const VARIANTS = `query CustomerOrderEditorVariants($id: ID!, $after: String) {
   product(id:$id) { variants(first:100, after:$after) {
-    nodes { id title inventoryQuantity selectedOptions { name value } }
+    nodes { ${VARIANT_FIELDS} }
     pageInfo { hasNextPage endCursor }
   } }
 }`;
@@ -105,23 +126,6 @@ export function sameOrderEditMoney(
     left.currencyCode === right.currencyCode &&
     amount === canonicalAmount(right.amount)
   );
-}
-
-function canSwap(original: Variant, candidate: Variant): boolean {
-  if (
-    candidate.id === original.id ||
-    original.selectedOptions.length !== candidate.selectedOptions.length
-  )
-    return false;
-  return original.selectedOptions.every(({ name, value }) => {
-    const next = candidate.selectedOptions.find(
-      (option) => option.name === name,
-    );
-    return (
-      next !== undefined &&
-      (next.value === value || SIZE_OR_COLOR.test(name.trim()))
-    );
-  });
 }
 
 function quantitiesOf(
@@ -149,6 +153,8 @@ function sameQuantities(
 
 @Injectable()
 export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
+  private readonly logger = new Logger(ShopifyOrderEditorAdapter.name);
+
   constructor(
     private readonly api: ShopifyApiService,
     private readonly config: ConfigService,
@@ -160,16 +166,45 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
     );
   }
 
-  private query<T>(
+  private async query<T>(
     source: OrderEditSource,
     query: string,
     variables: Record<string, unknown>,
   ) {
-    return this.api.customerOrderEditGraphql<T>(
-      source.connection,
-      query,
-      variables,
+    try {
+      return await this.api.customerOrderEditGraphql<T>(
+        source.connection,
+        query,
+        variables,
+      );
+    } catch (error) {
+      this.logger.warn(
+        buildBackendLog(ShopifyOrderEditorAdapter.name, {
+          action: 'customer-order-edit-shopify-graphql',
+          outcome: 'failure',
+          orgId: source.connection.orgId,
+          shopifyOrderId: source.externalOrderId,
+          operation: graphqlOperationName(query),
+          ...(error instanceof ShopifyOrderEditGraphqlError
+            ? { graphqlErrorCodes: error.codes }
+            : normalizeError(error)),
+        }),
+      );
+      throw error;
+    }
+  }
+
+  private refused(source: OrderEditSource, reason: string) {
+    this.logger.log(
+      buildBackendLog(ShopifyOrderEditorAdapter.name, {
+        action: 'customer-order-edit-prepare',
+        outcome: 'skipped',
+        orgId: source.connection.orgId,
+        shopifyOrderId: source.externalOrderId,
+        reason,
+      }),
     );
+    return null;
   }
 
   private async order(source: OrderEditSource) {
@@ -237,6 +272,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
           (variantOccurrences.get(variant.id) ?? 0) + 1,
         );
     }
+    const diagnostics: LineDiagnostics[] = [];
     const lines = await Promise.all(
       liveLines.map(async (line) => {
         const current = line.variant;
@@ -246,7 +282,42 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
         if (editable && productId && !available.has(productId))
           available.set(productId, this.variants(source, productId));
         const variants =
-          editable && productId ? await available.get(productId) : [];
+          editable && productId ? ((await available.get(productId)) ?? []) : [];
+        const diagnostic: LineDiagnostics = {
+          productId,
+          optionNames: current?.selectedOptions.map(({ name }) => name) ?? [],
+          retrieved: variants.length,
+          eligible: 0,
+          available: 0,
+          excluded: {},
+        };
+        const exclude = (reason: SwapExclusion | LineExclusion) => {
+          diagnostic.excluded[reason] = (diagnostic.excluded[reason] ?? 0) + 1;
+        };
+        if (!current) exclude('no_variant');
+        else if (!editable) exclude('duplicate_variant_line');
+        else if (!variants.length) exclude('product_missing');
+        const options = current
+          ? variants.flatMap((candidate) => {
+              if (candidate.id === current.id) return [];
+              const reason = swapExclusion(current, candidate);
+              if (reason) {
+                exclude(reason);
+                return [];
+              }
+              const sellable = variantSellable(candidate, line.currentQuantity);
+              diagnostic.eligible += 1;
+              if (sellable) diagnostic.available += 1;
+              return [
+                {
+                  id: candidate.id,
+                  title: candidate.title,
+                  available: sellable,
+                },
+              ];
+            })
+          : [];
+        diagnostics.push(diagnostic);
         return {
           id: line.id,
           productId,
@@ -254,18 +325,20 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
           title: line.title,
           variantTitle: line.variantTitle ?? '',
           quantity: line.currentQuantity,
-          options: current
-            ? (variants ?? [])
-                .filter((candidate) => canSwap(current, candidate))
-                .map((candidate) => ({
-                  id: candidate.id,
-                  title: candidate.title,
-                  available:
-                    candidate.inventoryQuantity !== null &&
-                    candidate.inventoryQuantity >= line.currentQuantity,
-                }))
-            : [],
+          options,
         };
+      }),
+    );
+    this.logger.log(
+      buildBackendLog(ShopifyOrderEditorAdapter.name, {
+        action: 'customer-order-edit-load',
+        outcome: lines.some(({ options }) => options.length)
+          ? 'success'
+          : 'skipped',
+        orgId: source.connection.orgId,
+        shopifyOrderId: source.externalOrderId,
+        lineCount: lines.length,
+        lines: diagnostics,
       }),
     );
     const revision = createHash('sha256')
@@ -276,7 +349,35 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
 
   async load(source: OrderEditSource) {
     const order = await this.order(source);
-    return order ? this.snapshot(source, order) : null;
+    if (!order) return this.refusedLoad(source, 'order_unavailable');
+    return (
+      (await this.snapshot(source, order)) ??
+      this.refusedLoad(source, 'order_ineligible', {
+        financialStatus: order.displayFinancialStatus,
+        fulfillmentStatus: order.displayFulfillmentStatus,
+        cancelled: order.cancelledAt !== null,
+        closed: order.closed,
+        merchantEditable: order.merchantEditable,
+      })
+    );
+  }
+
+  private refusedLoad(
+    source: OrderEditSource,
+    reason: string,
+    details: Record<string, unknown> = {},
+  ) {
+    this.logger.log(
+      buildBackendLog(ShopifyOrderEditorAdapter.name, {
+        action: 'customer-order-edit-load',
+        outcome: 'skipped',
+        orgId: source.connection.orgId,
+        shopifyOrderId: source.externalOrderId,
+        reason,
+        ...details,
+      }),
+    );
+    return null;
   }
 
   async prepare(
@@ -284,14 +385,15 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
     changes: CustomerOrderEditChanges,
   ): Promise<PreparedCustomerOrderEdit | null> {
     const order = await this.order(source);
-    if (!order) return null;
+    if (!order) return this.refused(source, 'order_unavailable');
     const current = await this.snapshot(source, order);
-    if (!current) return null;
+    if (!current) return this.refused(source, 'order_ineligible');
     if (current.revision !== changes.revision) throw new OrderEditStaleError();
     const replacements = new Map(
       changes.variants.map(({ lineId, variantId }) => [lineId, variantId]),
     );
-    if (replacements.size !== changes.variants.length) return null;
+    if (replacements.size !== changes.variants.length)
+      return this.refused(source, 'duplicate_line');
     const removals: { variantId: string; quantity: number }[] = [];
     const additions = new Map<
       string,
@@ -302,7 +404,8 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
       const option = line?.options.find(
         (candidate) => candidate.id === variantId,
       );
-      if (!line?.variantId || !line.productId || !option) return null;
+      if (!line?.variantId || !line.productId || !option)
+        return this.refused(source, 'variant_not_offered');
       if (!option.available) throw new OrderEditVariantUnavailableError();
       removals.push({ variantId: line.variantId, quantity: line.quantity });
       additions.set(variantId, {
@@ -314,10 +417,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
       const candidate = (await this.variants(source, productId)).find(
         (variant) => variant.id === variantId,
       );
-      if (
-        candidate?.inventoryQuantity == null ||
-        candidate.inventoryQuantity < quantity
-      )
+      if (!candidate || !variantSellable(candidate, quantity))
         throw new OrderEditVariantUnavailableError();
     }
     const target: OrderEditTarget = {
@@ -342,7 +442,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
       !calculated ||
       calculated.lineItems?.pageInfo.hasNextPage
     )
-      return null;
+      return this.refused(source, 'begin_rejected');
     const id = calculated.id;
     const originals = calculated.lineItems?.nodes ?? [];
     const initialQuantity = calculated.subtotalLineItemsQuantity;
@@ -350,7 +450,8 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
       const matches = originals.filter(
         (item) => item.variant?.id === variantId,
       );
-      if (matches.length !== 1 || matches[0].quantity !== quantity) return null;
+      if (matches.length !== 1 || matches[0].quantity !== quantity)
+        return this.refused(source, 'line_match_ambiguous');
       calculated = await this.stage(
         source,
         'orderEditSetQuantity',
@@ -358,7 +459,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
         'lineItemId:$line, quantity:$quantity, restock:true',
         { id, line: matches[0].id, quantity: 0 },
       );
-      if (!calculated) return null;
+      if (!calculated) return this.refused(source, 'stage_rejected');
     }
     for (const [variant, { quantity }] of additions) {
       calculated = await this.stage(
@@ -368,7 +469,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
         'variantId:$variant, quantity:$quantity, allowDuplicates:true',
         { id, variant, quantity },
       );
-      if (!calculated) return null;
+      if (!calculated) return this.refused(source, 'stage_rejected');
     }
     if (
       calculated.subtotalLineItemsQuantity !== initialQuantity ||
@@ -381,7 +482,7 @@ export class ShopifyOrderEditorAdapter implements CustomerOrderEditorPort {
         calculated.totalOutstandingSet.presentmentMoney,
       )
     )
-      return null;
+      return this.refused(source, 'staged_total_changed');
     return { sessionId: id, target };
   }
 
