@@ -312,117 +312,174 @@ describe('customer order edit timing', () => {
     return edits.issue({ orgId, dispatchId, eventId, now });
   }
 
-  it('sends one private reminder link and recovers an uncertain save without repeating the Shopify commit', async () => {
-    const { reminder, verificationId } = await eligibleOrder();
-    const total = { amount: '100.00', currencyCode: 'EGP' };
-    const provider = {
-      available: () => true,
-      load: jest.fn().mockResolvedValue({
+  it.each([false, true])(
+    'recovers an uncertain Shopify commit from a private link (product edits: %s)',
+    async (productEdits) => {
+      const { reminder, verificationId } = await eligibleOrder();
+      const total = { amount: '100.00', currencyCode: 'EGP' };
+      const provider = {
+        available: () => true,
+        productEditsAvailable: jest.fn().mockResolvedValue(productEdits),
+        catalog: jest.fn(),
+        prepareProductEdit: jest.fn(),
+        load: jest.fn().mockResolvedValue({
+          number: '1001',
+          revision: 'revision',
+          lines: [],
+          total,
+        }),
+        prepare: jest.fn().mockResolvedValue({
+          sessionId: 'calculated-1',
+          target: { quantities: { large: 1 }, total },
+        }),
+        commit: jest
+          .fn()
+          .mockRejectedValue(new Error('synthetic Shopify timeout')),
+        verify: jest.fn().mockResolvedValue(true),
+      };
+      const sendFreeFormText = jest
+        .fn<
+          Promise<{ outcome: 'accepted'; providerMessageId: string }>,
+          [{ body: string }]
+        >()
+        .mockResolvedValue({
+          outcome: 'accepted',
+          providerMessageId: 'synthetic-link-message',
+        });
+      const dispatches = {
+        claim: jest.fn().mockResolvedValue({
+          outcome: 'claimed',
+          dispatch: { ...reminder, id: randomUUID() },
+        }),
+        markAccepted: jest.fn(),
+      };
+      const hub = { finalizeVerification: jest.fn() };
+      const editor = new CustomerOrderEditorService(
+        edits,
+        provider,
+        { sendFreeFormText } as never,
+        dispatches as never,
+        { planForConfirm: jest.fn().mockResolvedValue(null) } as never,
+        hub as never,
+        new ConfigService({
+          SHOPIFY_TOKEN_ENCRYPTION_KEY: '00'.repeat(32),
+          FRONTEND_DASHBOARD_URL: 'https://fixture.example',
+        }),
+        { recordMessageStatus: jest.fn() } as never,
+      );
+      const inboundId = randomUUID();
+      expect(
+        await editor.handleChangeButton(
+          reminder,
+          inboundId,
+          new Date().toISOString(),
+        ),
+      ).toBe(true);
+      expect(
+        await editor.handleChangeButton(
+          reminder,
+          inboundId,
+          new Date().toISOString(),
+        ),
+      ).toBe(true);
+      expect(sendFreeFormText).toHaveBeenCalledTimes(1);
+      const [text] = sendFreeFormText.mock.calls[0];
+      const url = new URL(text.body.split('\n').at(-1)!);
+      expect(url.href).toMatch(/^https:\/\/fixture\.example\/en\/order-edit#/);
+      const token = url.hash.slice(1);
+      expect(await editor.load(token)).toEqual({
         number: '1001',
         revision: 'revision',
         lines: [],
         total,
-      }),
-      prepare: jest.fn().mockResolvedValue({
-        sessionId: 'calculated-1',
-        target: { quantities: { large: 1 }, total },
-      }),
-      commit: jest
-        .fn()
-        .mockRejectedValue(new Error('synthetic Shopify timeout')),
-      verify: jest.fn().mockResolvedValue(true),
-    };
-    const sendFreeFormText = jest
-      .fn<
-        Promise<{ outcome: 'accepted'; providerMessageId: string }>,
-        [{ body: string }]
-      >()
-      .mockResolvedValue({
-        outcome: 'accepted',
-        providerMessageId: 'synthetic-link-message',
+        ...(productEdits && { productEdits: true }),
       });
-    const dispatches = {
-      claim: jest.fn().mockResolvedValue({
-        outcome: 'claimed',
-        dispatch: { ...reminder, id: randomUUID() },
-      }),
-      markAccepted: jest.fn(),
-    };
-    const hub = { finalizeVerification: jest.fn() };
-    const editor = new CustomerOrderEditorService(
-      edits,
-      provider,
-      { sendFreeFormText } as never,
-      dispatches as never,
-      { planForConfirm: jest.fn().mockResolvedValue(null) } as never,
-      hub as never,
-      new ConfigService({
-        SHOPIFY_TOKEN_ENCRYPTION_KEY: '00'.repeat(32),
-        FRONTEND_DASHBOARD_URL: 'https://fixture.example',
-      }),
-      { recordMessageStatus: jest.fn() } as never,
-    );
-    const inboundId = randomUUID();
-    expect(
-      await editor.handleChangeButton(
-        reminder,
-        inboundId,
-        new Date().toISOString(),
-      ),
-    ).toBe(true);
-    expect(
-      await editor.handleChangeButton(
-        reminder,
-        inboundId,
-        new Date().toISOString(),
-      ),
-    ).toBe(true);
-    expect(sendFreeFormText).toHaveBeenCalledTimes(1);
-    const [text] = sendFreeFormText.mock.calls[0];
-    const url = new URL(text.body.split('\n').at(-1)!);
-    expect(url.href).toMatch(/^https:\/\/fixture\.example\/en\/order-edit#/);
-    const token = url.hash.slice(1);
-    expect(await editor.load(token)).toEqual({
-      number: '1001',
-      revision: 'revision',
-      lines: [],
-      total,
-    });
 
-    const submissionId = randomUUID();
-    const changes = {
-      revision: 'revision',
-      variants: [{ lineId: 'shirt', variantId: 'large' }],
-    };
-    expect(await editor.submit(token, submissionId, changes)).toEqual({
-      state: 'pending',
-    });
-    expect(await editor.submit(token, submissionId, changes)).toEqual({
-      state: 'pending',
-    });
-    expect(provider.prepare).toHaveBeenCalledTimes(1);
-    expect(provider.prepare).toHaveBeenCalledWith(expect.anything(), changes);
-    expect(
-      await verificationsRepo.updateStatus(verificationId, 'no_reply'),
-    ).toEqual([]);
-    expect(hub.finalizeVerification).not.toHaveBeenCalled();
-    await db
-      .update(tables.verificationOrderEditAttempts)
-      .set({ submittedAt: ago(HOUR) })
-      .where(
-        eq(tables.verificationOrderEditAttempts.verificationId, verificationId),
+      const submissionId = randomUUID();
+      const changes = {
+        revision: 'revision',
+        variants: [{ lineId: 'shirt', variantId: 'large' }],
+      };
+      const draft = {
+        ...changes,
+        additions: [{ variantId: 'tote', quantity: 1 }],
+        removals: [],
+      };
+      let reviewToken = '';
+      if (productEdits) {
+        const staged = (amount: string) => ({
+          sessionId: 'calculated-2',
+          originalTotal: total,
+          target: {
+            quantities: { large: 1, tote: 1 },
+            total: { ...total, amount },
+          },
+        });
+        provider.prepareProductEdit
+          .mockResolvedValueOnce(staged('120.00'))
+          .mockResolvedValue(staged('130.00'));
+        const review = await editor.review(token, draft);
+        expect(review.difference.amount).toBe('20.00');
+        const changed = await editor.submitProductEdit(
+          token,
+          randomUUID(),
+          draft,
+          review.reviewToken,
+        );
+        expect(changed).toMatchObject({
+          state: 'failed',
+          code: 'CUSTOMER_ORDER_EDIT_TOTAL_CHANGED',
+          review: { updatedTotal: { amount: '130.00' } },
+        });
+        expect(provider.commit).not.toHaveBeenCalled();
+        if (!('review' in changed) || !changed.review)
+          throw new Error('Expected a new review');
+        reviewToken = changed.review.reviewToken;
+      }
+      const submit = () =>
+        productEdits
+          ? editor.submitProductEdit(token, submissionId, draft, reviewToken)
+          : editor.submit(token, submissionId, changes);
+      expect(await submit()).toEqual({
+        state: 'pending',
+      });
+      expect(await submit()).toEqual({
+        state: 'pending',
+      });
+      if (productEdits)
+        expect(provider.prepareProductEdit).toHaveBeenCalledTimes(3);
+      else {
+        expect(provider.prepare).toHaveBeenCalledTimes(1);
+        expect(provider.prepare).toHaveBeenCalledWith(
+          expect.anything(),
+          changes,
+        );
+      }
+      expect(
+        await verificationsRepo.updateStatus(verificationId, 'no_reply'),
+      ).toEqual([]);
+      expect(hub.finalizeVerification).not.toHaveBeenCalled();
+      await db
+        .update(tables.verificationOrderEditAttempts)
+        .set({ submittedAt: ago(HOUR) })
+        .where(
+          eq(
+            tables.verificationOrderEditAttempts.verificationId,
+            verificationId,
+          ),
+        );
+      await editor.recover();
+      expect(await editor.status(token, submissionId)).toEqual({
+        state: 'confirmed',
+      });
+      expect(provider.commit).toHaveBeenCalledTimes(1);
+      expect(hub.finalizeVerification).toHaveBeenCalledWith(
+        verificationId,
+        'confirmed',
+        { skipIfSynced: true },
       );
-    await editor.recover();
-    expect(await editor.status(token, submissionId)).toEqual({
-      state: 'confirmed',
-    });
-    expect(provider.commit).toHaveBeenCalledTimes(1);
-    expect(hub.finalizeVerification).toHaveBeenCalledWith(
-      verificationId,
-      'confirmed',
-      { skipIfSynced: true },
-    );
-  });
+    },
+  );
 
   it.each([
     { enabled: false, excluded: false, schedulesCancellation: false },

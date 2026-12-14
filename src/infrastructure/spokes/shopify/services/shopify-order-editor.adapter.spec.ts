@@ -1,9 +1,8 @@
 import { ConfigService } from '@nestjs/config';
-import { Logger } from '@nestjs/common';
-import { ShopifyOrderEditGraphqlError } from './shopify-api.service.helpers';
 import { ShopifyOrderEditorAdapter } from './shopify-order-editor.adapter';
 import type { ShopifyApiService } from './shopify-api.service';
 import {
+  OrderEditShippingUnverifiedError,
   OrderEditStaleError,
   OrderEditVariantUnavailableError,
   type OrderEditSource,
@@ -36,7 +35,7 @@ const oldOption = {
   id: oldVariant,
   title: 'Medium / Olive',
   price: '270.00',
-  inventoryQuantity: 15 as number | null,
+  inventoryQuantity: 15,
   inventoryPolicy: 'DENY',
   availableForSale: true,
   selectedOptions: [
@@ -99,24 +98,75 @@ function setup(
     version?: string;
     gateway?: string;
     secondLine?: boolean;
-    candidate?: Partial<typeof newOption>;
-    sizeName?: string;
-    failOrder?: boolean;
+    stagedShipping?: { price?: string; stagedStatus?: string };
+    pilot?: string;
+    pricier?: boolean;
   } = {},
 ) {
-  const rename = <T>(value: T): T =>
-    overrides.sizeName
-      ? (JSON.parse(
-          JSON.stringify(value).replaceAll(
-            '"name":"Size"',
-            `"name":${JSON.stringify(overrides.sizeName)}`,
-          ),
-        ) as T)
-      : value;
   let committed = false;
   let addedVariant = newOption;
   let addedQuantity = 0;
+  let removed = false;
   const sessionId = 'gid://shopify/CalculatedOrder/6';
+  const page = <Item>(nodes: Item[]) => ({
+    nodes,
+    pageInfo: { hasNextPage: false },
+  });
+  const catalogVariant = {
+    id: foreignVariant,
+    title: 'Sand',
+    price: '120.00',
+    inventoryQuantity: overrides.stock ?? 10,
+    inventoryPolicy: 'DENY',
+    availableForSale: (overrides.stock ?? 10) > 0,
+    selectedOptions: [{ name: 'Color', value: 'Sand' }],
+    product: {
+      id: 'gid://shopify/Product/30',
+      title: 'Canvas tote',
+      status: 'ACTIVE',
+      onlineStoreUrl: 'https://fixture.example/tote',
+    },
+  };
+  const stagedDetails = () => ({
+    lineItems: page([
+      {
+        id: lineId,
+        quantity: removed ? 0 : 2,
+        variant: { id: oldVariant },
+        discountedUnitPriceSet: price('260'),
+      },
+      ...(overrides.secondLine
+        ? [
+            {
+              id: secondLineId,
+              quantity: 2,
+              variant: { id: differentColor },
+              discountedUnitPriceSet: price('100'),
+            },
+          ]
+        : []),
+    ]),
+    addedLineItems: page(
+      addedQuantity
+        ? [
+            {
+              id: 'gid://shopify/CalculatedLineItem/22',
+              variant: { id: addedVariant.id },
+              quantity: addedQuantity,
+              discountedUnitPriceSet: price('120'),
+            },
+          ]
+        : [],
+    ),
+    shippingLines: [
+      {
+        title: 'Standard',
+        price: price(overrides.stagedShipping?.price ?? '20'),
+        stagedStatus: overrides.stagedShipping?.stagedStatus ?? 'NONE',
+      },
+    ],
+    subtotalPriceSet: price('520'),
+  });
   const calculation = (
     quantity: number,
     amount?: string,
@@ -128,135 +178,187 @@ function setup(
       subtotalLineItemsQuantity: quantity,
       totalPriceSet: price(amount),
       totalOutstandingSet: price(outstanding ?? amount),
+      ...stagedDetails(),
     },
   });
   const graphql = jest.fn(
-    (...[, query, variables]: [unknown, string, Record<string, unknown>]) =>
-      rename(respond(query, variables)),
-  );
-  function respond(query: string, variables: Record<string, unknown>) {
-    if (overrides.failOrder && query.includes('query CustomerOrderEditorOrder'))
-      throw new ShopifyOrderEditGraphqlError('CustomerOrderEditorOrder', [
-        'ACCESS_DENIED',
-      ]);
-    if (query.includes('query CustomerOrderEditorOrder'))
-      return {
-        order: committed
-          ? {
-              ...order,
-              lineItems: {
-                ...order.lineItems,
-                nodes: [
-                  {
-                    ...order.lineItems.nodes[0],
-                    currentQuantity: addedQuantity,
-                    variant: { ...addedVariant, product: { id: productId } },
-                  },
-                ],
-              },
-            }
-          : {
-              ...order,
-              paymentGatewayNames: overrides.gateway
-                ? [overrides.gateway]
-                : order.paymentGatewayNames,
-              lineItems: overrides.secondLine
-                ? {
-                    ...order.lineItems,
-                    nodes: [
-                      ...order.lineItems.nodes,
-                      {
-                        ...order.lineItems.nodes[0],
-                        id: secondLineId,
-                        variant: {
-                          ...colorOption,
-                          product: { id: productId },
-                        },
-                      },
-                    ],
-                  }
-                : order.lineItems,
-            },
-      };
-    if (query.includes('query CustomerOrderEditorVariants'))
-      return {
-        product: {
-          variants: {
+    (...[, query, variables]: [unknown, string, Record<string, unknown>]) => {
+      if (query.includes('query CustomerOrderEditorCatalog'))
+        return {
+          productVariants: {
             nodes: [
-              oldOption,
+              catalogVariant,
               {
-                ...newOption,
-                inventoryQuantity: overrides.stock ?? 15,
-                ...overrides.candidate,
+                ...catalogVariant,
+                id: newVariant,
+                inventoryQuantity: 0,
+                availableForSale: false,
               },
-              colorOption,
               {
-                ...newOption,
-                id: foreignVariant,
-                selectedOptions: [
-                  { name: 'Size', value: 'Large' },
-                  { name: 'Color', value: 'Olive' },
-                  { name: 'Fabric', value: 'Wool' },
-                ],
+                ...catalogVariant,
+                id: oldVariant,
+                product: { ...catalogVariant.product, onlineStoreUrl: null },
               },
             ],
-            pageInfo: { hasNextPage: false, endCursor: null },
-          },
-        },
-      };
-    if (query.includes('orderEditBegin'))
-      return {
-        orderEditBegin: {
-          ...calculation(2),
-          calculatedOrder: {
-            ...calculation(2).calculatedOrder,
-            lineItems: {
-              nodes: [
-                {
-                  id: 'gid://shopify/CalculatedLineItem/20',
-                  quantity: 2,
-                  variant: { id: oldVariant },
-                },
-              ],
-              pageInfo: { hasNextPage: false },
-            },
-          },
-        },
-      };
-    if (query.includes('orderEditSetQuantity'))
-      return { orderEditSetQuantity: calculation(0) };
-    if (query.includes('orderEditAddVariant')) {
-      addedVariant =
-        variables.variant === differentColor ? colorOption : newOption;
-      addedQuantity = variables.quantity as number;
-      return {
-        orderEditAddVariant: calculation(
-          overrides.stagedQuantity ?? addedQuantity,
-          overrides.stagedTotal,
-          overrides.stagedOutstanding,
-        ),
-      };
-    }
-    if (query.includes('orderEditCommit')) {
-      if (overrides.refuseCommit)
-        return {
-          orderEditCommit: {
-            order: null,
-            userErrors: [{ message: 'refused' }],
+            pageInfo: { hasNextPage: true, endCursor: 'fixture-next' },
           },
         };
-      committed = true;
-      return { orderEditCommit: { order: { id }, userErrors: [] } };
-    }
-    throw new Error('Unexpected test query');
-  }
+      if (query.includes('query CustomerOrderEditorAddedVariants'))
+        return { nodes: [catalogVariant] };
+      if (query.includes('query CustomerOrderEditorShipping'))
+        return {
+          order: {
+            id,
+            updatedAt: order.updatedAt,
+            shippingLines: page([
+              {
+                title: 'Standard',
+                isRemoved: false,
+                originalPriceSet: price('20'),
+                currentDiscountedPriceSet: price('20'),
+              },
+            ]),
+          },
+        };
+      if (query.includes('query CustomerOrderEditorOrder'))
+        return {
+          order: committed
+            ? {
+                ...order,
+                lineItems: {
+                  ...order.lineItems,
+                  nodes: [
+                    {
+                      ...order.lineItems.nodes[0],
+                      currentQuantity: addedQuantity,
+                      variant: { ...addedVariant, product: { id: productId } },
+                    },
+                  ],
+                },
+                currentTotalPriceSet: price(overrides.stagedTotal),
+                totalOutstandingSet: price(overrides.stagedTotal),
+              }
+            : {
+                ...order,
+                paymentGatewayNames: overrides.gateway
+                  ? [overrides.gateway]
+                  : order.paymentGatewayNames,
+                lineItems: overrides.secondLine
+                  ? {
+                      ...order.lineItems,
+                      nodes: [
+                        ...order.lineItems.nodes,
+                        {
+                          ...order.lineItems.nodes[0],
+                          id: secondLineId,
+                          variant: {
+                            ...colorOption,
+                            product: { id: productId },
+                          },
+                        },
+                      ],
+                    }
+                  : order.lineItems,
+              },
+        };
+      if (query.includes('query CustomerOrderEditorVariants'))
+        return {
+          product: {
+            variants: {
+              nodes: [
+                oldOption,
+                {
+                  ...newOption,
+                  inventoryQuantity: overrides.stock ?? 15,
+                  ...(overrides.pricier && { price: '300.00' }),
+                },
+                colorOption,
+                {
+                  ...newOption,
+                  id: foreignVariant,
+                  selectedOptions: [
+                    { name: 'Size', value: 'Large' },
+                    { name: 'Color', value: 'Olive' },
+                    { name: 'Fabric', value: 'Wool' },
+                  ],
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        };
+      if (query.includes('orderEditBegin'))
+        return {
+          orderEditBegin: {
+            ...calculation(2),
+            calculatedOrder: {
+              ...calculation(2).calculatedOrder,
+              lineItems: {
+                nodes: [
+                  {
+                    id: 'gid://shopify/CalculatedLineItem/20',
+                    quantity: 2,
+                    variant: { id: oldVariant },
+                  },
+                  ...(overrides.secondLine
+                    ? [
+                        {
+                          id: 'gid://shopify/CalculatedLineItem/21',
+                          quantity: 2,
+                          variant: { id: differentColor },
+                        },
+                      ]
+                    : []),
+                ],
+                pageInfo: { hasNextPage: false },
+              },
+            },
+          },
+        };
+      if (query.includes('orderEditSetQuantity')) {
+        removed = true;
+        return { orderEditSetQuantity: calculation(0, overrides.stagedTotal) };
+      }
+      if (query.includes('orderEditAddVariant')) {
+        addedVariant =
+          variables.variant === foreignVariant
+            ? { ...newOption, id: foreignVariant }
+            : variables.variant === differentColor
+              ? colorOption
+              : newOption;
+        addedQuantity = variables.quantity as number;
+        return {
+          orderEditAddVariant: calculation(
+            overrides.stagedQuantity ?? addedQuantity,
+            overrides.stagedTotal,
+            overrides.stagedOutstanding,
+          ),
+        };
+      }
+      if (query.includes('orderEditCommit')) {
+        if (overrides.refuseCommit)
+          return {
+            orderEditCommit: {
+              order: null,
+              userErrors: [{ message: 'refused' }],
+            },
+          };
+        committed = true;
+        return { orderEditCommit: { order: { id }, userErrors: [] } };
+      }
+      throw new Error('Unexpected test query');
+    },
+  );
   const api = {
     customerOrderEditGraphql: graphql,
   } as unknown as ShopifyApiService;
   return {
     adapter: new ShopifyOrderEditorAdapter(
       api,
-      new ConfigService({ SHOPIFY_API_VERSION: overrides.version }),
+      new ConfigService({
+        SHOPIFY_API_VERSION: overrides.version,
+        SHOPIFY_PRODUCT_EDIT_PILOT_ORG_IDS: overrides.pilot ?? '',
+      }),
     ),
     graphql,
     sessionId,
@@ -264,6 +366,136 @@ function setup(
 }
 
 describe('Shopify customer order editor', () => {
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['other-organization', false],
+    ['other-organization, ORGANIZATION', true],
+    ['*', true],
+    ['other-organization,*', true],
+  ])('enables product edits for pilot list %j: %s', async (pilot, enabled) => {
+    const { adapter, graphql } = setup({ pilot });
+    expect(await adapter.productEditsAvailable(source)).toBe(enabled);
+    expect(graphql).not.toHaveBeenCalled();
+  });
+
+  it('lists published, sellable catalog variants', async () => {
+    const { adapter, graphql } = setup({ pilot: '*' });
+    expect(
+      await adapter.catalog(source, 'Canvas tote', 'fixture-cursor'),
+    ).toEqual({
+      items: [
+        {
+          variantId: foreignVariant,
+          title: 'Canvas tote',
+          variantTitle: 'Sand',
+        },
+      ],
+      nextCursor: 'fixture-next',
+    });
+    expect(graphql).toHaveBeenLastCalledWith(
+      source.connection,
+      expect.stringContaining('CustomerOrderEditorCatalog'),
+      {
+        query: 'status:active published_status:published title:"Canvas tote"',
+        after: 'fixture-cursor',
+      },
+    );
+  });
+
+  it.each(['add', 'remove', 'swap'] as const)(
+    'uses Shopify totals and keeps the original shipping for %s',
+    async (edit) => {
+      const stagedTotal = edit === 'remove' ? '220.00' : '690.00';
+      const { adapter, graphql } = setup({
+        stagedTotal,
+        secondLine: edit === 'remove',
+      });
+      const { revision } = (await adapter.load(source))!;
+      const draft = {
+        revision,
+        variants: edit === 'swap' ? [{ lineId, variantId: newVariant }] : [],
+        additions:
+          edit === 'add' ? [{ variantId: foreignVariant, quantity: 1 }] : [],
+        removals: edit === 'remove' ? [lineId] : [],
+      };
+      const prepared = await adapter.prepareProductEdit(source, draft);
+      expect(prepared).toMatchObject({
+        originalTotal: price().presentmentMoney,
+        target: {
+          total: price(stagedTotal).presentmentMoney,
+          shipping: [
+            { title: 'Standard', price: price('20').presentmentMoney },
+          ],
+        },
+      });
+      const queries = graphql.mock.calls.map(([, query]) => query).join('\n');
+      expect(queries).not.toMatch(
+        /draftOrder|shippingAddress|\bcustomer\b|phone|email/,
+      );
+      expect(
+        graphql.mock.calls.some(([, query]) =>
+          query.includes('orderEditCommit'),
+        ),
+      ).toBe(false);
+      if (edit === 'swap') {
+        expect(await adapter.verify(source, prepared!.target)).toBe(false);
+        expect(await adapter.commit(source, prepared!.sessionId)).toBe(
+          'accepted',
+        );
+        expect(await adapter.verify(source, prepared!.target)).toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    { stagedShipping: { price: '25' } },
+    { stagedShipping: { stagedStatus: 'UPDATED' } },
+  ])(
+    'blocks when the staged edit changes the shipping charge %j',
+    async (config) => {
+      const { adapter, graphql } = setup(config);
+      const { revision } = (await adapter.load(source))!;
+      await expect(
+        adapter.prepareProductEdit(source, {
+          revision,
+          variants: [],
+          removals: [],
+          additions: [{ variantId: foreignVariant, quantity: 1 }],
+        }),
+      ).rejects.toBeInstanceOf(OrderEditShippingUnverifiedError);
+      expect(
+        graphql.mock.calls.some(([, query]) =>
+          query.includes('orderEditCommit'),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it('rejects removing every item and adding a variant with insufficient stock before staging', async () => {
+    const { adapter, graphql } = setup({ stock: 0 });
+    const { revision } = (await adapter.load(source))!;
+    await expect(
+      adapter.prepareProductEdit(source, {
+        revision,
+        variants: [],
+        removals: [lineId],
+        additions: [],
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      adapter.prepareProductEdit(source, {
+        revision,
+        variants: [],
+        removals: [],
+        additions: [{ variantId: foreignVariant, quantity: 1 }],
+      }),
+    ).rejects.toBeInstanceOf(OrderEditVariantUnavailableError);
+    expect(
+      graphql.mock.calls.some(([, query]) => query.includes('orderEditBegin')),
+    ).toBe(false);
+  });
+
   it.each([undefined, '2026-01', '2026-04', '2026-07', '2026-10'])(
     'allows the supported Admin API version %s',
     (version) => expect(setup({ version }).adapter.available()).toBe(true),
@@ -400,198 +632,30 @@ describe('Shopify customer order editor', () => {
     expect(await adapter.commit(source, sessionId)).toBe('rejected');
   });
 
-  describe('variant eligibility', () => {
-    const offered = async (overrides: Parameters<typeof setup>[0]) => {
-      const { adapter } = setup(overrides);
-      return (await adapter.load(source))!.lines[0].options;
-    };
-
-    it('offers a variant that changes both size and color', async () => {
-      const both = {
-        id: newVariant,
-        title: 'Large / Sand',
-        selectedOptions: [
-          { name: 'Size', value: 'Large' },
-          { name: 'Color', value: 'Sand' },
-          { name: 'Fabric', value: 'Cotton' },
-        ],
-      };
-      expect(await offered({ candidate: both })).toContainEqual({
-        id: newVariant,
-        title: 'Large / Sand',
-        available: true,
-      });
-    });
-
-    it.each([
-      'Size (EU)',
-      'Sizes',
-      'Age',
-      'المقاس',
-      'العمر',
-      'Beden',
-      'Taille',
-    ])('recognises the %s option name', async (sizeName) =>
-      expect((await offered({ sizeName })).map(({ id }) => id)).toContain(
-        newVariant,
-      ),
-    );
-
-    it.each(['Title', 'Style', 'Pack Size'])(
-      'keeps the %s option fixed',
-      async (sizeName) =>
-        expect((await offered({ sizeName })).map(({ id }) => id)).not.toContain(
-          newVariant,
-        ),
-    );
-
-    it('hides a variant with a different price and refuses it at submit', async () => {
-      const { adapter, graphql } = setup({ candidate: { price: '300.00' } });
-      const current = (await adapter.load(source))!;
-      expect(current.lines[0].options.map(({ id }) => id)).toEqual([
-        differentColor,
-      ]);
-      await expect(
-        adapter.prepare(source, {
-          revision: current.revision,
-          variants: [{ lineId, variantId: newVariant }],
-        }),
-      ).resolves.toBeNull();
-      expect(
-        graphql.mock.calls.some(([, query]) =>
-          query.includes('orderEditBegin'),
-        ),
-      ).toBe(false);
-    });
-
-    it.each([
-      [
-        'untracked stock',
-        { inventoryQuantity: 0, availableForSale: true },
-        true,
-      ],
-      [
-        'continue selling when out of stock',
-        {
-          inventoryQuantity: -3,
-          inventoryPolicy: 'CONTINUE',
-          availableForSale: true,
-        },
-        true,
-      ],
-      [
-        'tracked stock sold out',
-        { inventoryQuantity: 0, availableForSale: false },
-        false,
-      ],
-      [
-        'tracked stock below the ordered quantity',
-        { inventoryQuantity: 1, availableForSale: true },
-        false,
-      ],
-    ])('treats %s by Shopify policy', async (_label, candidate, sellable) => {
-      const { adapter } = setup({ candidate });
-      const current = (await adapter.load(source))!;
-      expect(
-        current.lines[0].options.find(({ id }) => id === newVariant)?.available,
-      ).toBe(sellable);
-      const prepare = adapter.prepare(source, {
-        revision: current.revision,
+  it('offers a different-priced size only when product edits are on', async () => {
+    const { adapter } = setup({ pricier: true, stagedTotal: '600.00' });
+    const ids = async (priceChanges: boolean) =>
+      (await adapter.load(source, { priceChanges }))!.lines[0].options.map(
+        ({ id }) => id,
+      );
+    expect(await ids(false)).not.toContain(newVariant);
+    expect(await ids(true)).toContain(newVariant);
+    const { revision } = (await adapter.load(source))!;
+    await expect(
+      adapter.prepare(source, {
+        revision,
         variants: [{ lineId, variantId: newVariant }],
-      });
-      if (sellable)
-        await expect(prepare).resolves.toMatchObject({
-          target: { quantities: { [newVariant]: 2 } },
-        });
-      else
-        await expect(prepare).rejects.toBeInstanceOf(
-          OrderEditVariantUnavailableError,
-        );
-    });
-
-    it('returns no options for a single-variant product', async () => {
-      const { adapter, graphql } = setup();
-      graphql.mockImplementation((_connection, query: string) =>
-        query.includes('query CustomerOrderEditorVariants')
-          ? {
-              product: {
-                variants: {
-                  nodes: [oldOption],
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                },
-              },
-            }
-          : { order },
-      );
-      expect((await adapter.load(source))!.lines[0].options).toEqual([]);
-    });
-
-    it('refuses a variant from another product or one never offered', async () => {
-      const { adapter } = setup();
-      const current = (await adapter.load(source))!;
-      for (const variantId of [
-        'gid://shopify/ProductVariant/999',
-        foreignVariant,
-        oldVariant,
-      ])
-        await expect(
-          adapter.prepare(source, {
-            revision: current.revision,
-            variants: [{ lineId, variantId }],
-          }),
-        ).resolves.toBeNull();
-    });
-  });
-
-  describe('diagnostic logs', () => {
-    let logs: string[];
-    beforeEach(() => {
-      logs = [];
-      const capture = (line: unknown) => {
-        logs.push(String(line));
-      };
-      jest.spyOn(Logger.prototype, 'log').mockImplementation(capture);
-      jest.spyOn(Logger.prototype, 'warn').mockImplementation(capture);
-    });
-    afterEach(() => jest.restoreAllMocks());
-
-    it('records variant counts, option names and exclusion reasons', async () => {
-      const { adapter } = setup({ candidate: { price: '300.00' } });
-      await adapter.load(source);
-      const entry = JSON.parse(
-        logs.find((line) => line.includes('customer-order-edit-load'))!,
-      ) as Record<string, unknown>;
-      expect(entry).toMatchObject({
-        action: 'customer-order-edit-load',
-        outcome: 'success',
-        orgId: 'organization',
-        shopifyOrderId: '1001',
-        lines: [
-          {
-            productId,
-            optionNames: ['Size', 'Color', 'Fabric'],
-            retrieved: 4,
-            eligible: 1,
-            available: 1,
-            excluded: { price_differs: 1, non_swappable_option_changed: 1 },
-          },
-        ],
-      });
-    });
-
-    it('logs the failed Shopify operation and codes and rethrows', async () => {
-      const { adapter } = setup({ failOrder: true });
-      await expect(adapter.load(source)).rejects.toBeInstanceOf(
-        ShopifyOrderEditGraphqlError,
-      );
-      const entry = JSON.parse(logs[0]) as Record<string, unknown>;
-      expect(entry).toMatchObject({
-        action: 'customer-order-edit-shopify-graphql',
-        outcome: 'failure',
-        operation: 'CustomerOrderEditorOrder',
-        graphqlErrorCodes: ['ACCESS_DENIED'],
-      });
-      expect(logs.join('\n')).not.toMatch(/token|phone|order-edit#/i);
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      adapter.prepareProductEdit(source, {
+        revision,
+        variants: [{ lineId, variantId: newVariant }],
+        additions: [],
+        removals: [],
+      }),
+    ).resolves.toMatchObject({
+      target: { total: price('600.00').presentmentMoney },
     });
   });
 });

@@ -181,6 +181,22 @@ export function validateEnv(
     errors.push('META_PIXEL_ID must be the numeric Meta Pixel (dataset) ID.');
   }
 
+  const productEditPilot = read('SHOPIFY_PRODUCT_EDIT_PILOT_ORG_IDS')?.trim();
+  if (
+    productEditPilot &&
+    !productEditPilot
+      .split(',')
+      .every(
+        (id) =>
+          id.trim() === '*' ||
+          /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id.trim()),
+      )
+  ) {
+    errors.push(
+      'SHOPIFY_PRODUCT_EDIT_PILOT_ORG_IDS must be * or a comma-separated list of organization UUIDs.',
+    );
+  }
+
   if (errors.length > 0) {
     throw new Error(
       `Invalid environment configuration:\n - ${errors.join('\n - ')}`,

@@ -140,6 +140,7 @@ function canonicalPrice(value: string | null): string | null {
 export function swapExclusion(
   original: SwapVariant,
   candidate: SwapVariant,
+  { priceChanges = false }: { priceChanges?: boolean } = {},
 ): SwapExclusion | null {
   if (original.selectedOptions.length !== candidate.selectedOptions.length)
     return 'option_mismatch';
@@ -151,6 +152,7 @@ export function swapExclusion(
     if (next.value !== value && !isSwappableOptionName(name))
       return 'non_swappable_option_changed';
   }
+  if (priceChanges) return null;
   const price = canonicalPrice(original.price);
   if (price === null || price !== canonicalPrice(candidate.price))
     return 'price_differs';

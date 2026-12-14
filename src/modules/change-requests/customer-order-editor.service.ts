@@ -15,12 +15,15 @@ import { VerificationMessageDispatchesRepository } from '../../infrastructure/da
 import {
   CUSTOMER_ORDER_EDITOR,
   customerOrderEditMode,
+  OrderEditShippingUnverifiedError,
   OrderEditStaleError,
   OrderEditVariantUnavailableError,
   type CustomerOrderEditChanges,
   type CustomerOrderEditorPort,
   type OrderEditTarget,
+  type ProductOrderEditDraft,
   type PreparedCustomerOrderEdit,
+  type PreparedProductOrderEdit,
 } from '../../shared/ports/customer-order-editor.port';
 import {
   MESSAGING_PORT,
@@ -30,6 +33,11 @@ import {
   readOrderEditLink,
   signOrderEditLink,
 } from './customer-order-edit-access';
+import {
+  orderEditDifference,
+  readOrderEditReview,
+  signOrderEditReview,
+} from './customer-order-edit-review';
 import { DepositConfirmPlanner } from '../deposits/deposit-confirm-planner';
 import { VerificationHubService } from '../verification-core/verification-hub.service';
 import {
@@ -56,6 +64,23 @@ type Attempt = NonNullable<
   Awaited<ReturnType<CustomerOrderEditorRepository['claim']>>
 >;
 type SourceDispatch = Context['source'];
+const REVIEW_REQUIRED = 'CUSTOMER_ORDER_EDIT_REVIEW_REQUIRED';
+const TOTAL_CHANGED = 'CUSTOMER_ORDER_EDIT_TOTAL_CHANGED';
+const SHIPPING_UNVERIFIED = 'CUSTOMER_ORDER_EDIT_SHIPPING_UNVERIFIED';
+const EDIT_REJECTED = 'CUSTOMER_ORDER_EDIT_REJECTED';
+
+function editPreparationCode(error: unknown) {
+  if (error instanceof ConflictException) {
+    const detail = error.getResponse() as { code?: string };
+    if (detail.code) return detail.code;
+  }
+  if (error instanceof OrderEditStaleError) return 'CUSTOMER_ORDER_EDIT_STALE';
+  if (error instanceof OrderEditVariantUnavailableError)
+    return 'CUSTOMER_ORDER_EDIT_VARIANT_UNAVAILABLE';
+  if (error instanceof OrderEditShippingUnverifiedError)
+    return SHIPPING_UNVERIFIED;
+  return 'CUSTOMER_ORDER_EDIT_PROVIDER_UNAVAILABLE';
+}
 
 function orderSource(context: Context) {
   return {
@@ -113,8 +138,11 @@ export class CustomerOrderEditorService {
   async load(token: string) {
     const context = await this.context(token);
     this.assertOpen(context);
+    const productEdits = await this.provider
+      .productEditsAvailable(orderSource(context))
+      .catch(() => false);
     const order = await this.providerRead(() =>
-      this.provider.load(orderSource(context)),
+      this.provider.load(orderSource(context), { priceChanges: productEdits }),
     );
     if (!order)
       throw new ConflictException({ code: 'CUSTOMER_ORDER_EDIT_INELIGIBLE' });
@@ -123,20 +151,94 @@ export class CustomerOrderEditorService {
       number,
       revision,
       total,
-      lines: lines.map(({ id, title, variantTitle, quantity, options }) => ({
-        id,
-        title,
-        variantTitle,
-        quantity,
-        options,
-      })),
+      ...(productEdits && { productEdits }),
+      lines: lines.map(
+        ({ id, title, variantTitle, quantity, options, removable }) => ({
+          id,
+          title,
+          variantTitle,
+          quantity,
+          options,
+          ...(productEdits && { removable: Boolean(removable) }),
+        }),
+      ),
     };
+  }
+
+  async catalog(token: string, search: string, after?: string) {
+    const context = await this.context(token);
+    this.assertOpen(context);
+    await this.assertProductEdits(context);
+    return this.providerRead(() =>
+      this.provider.catalog(orderSource(context), search, after),
+    );
+  }
+
+  async review(token: string, draft: ProductOrderEditDraft) {
+    const context = await this.context(token);
+    this.assertOpen(context);
+    await this.assertProductEdits(context);
+    if (await this.needsDeposit(context.verification.id, context.link.orgId))
+      throw new ConflictException({ code: 'CUSTOMER_ORDER_EDIT_INELIGIBLE' });
+    try {
+      const prepared = await this.provider.prepareProductEdit(
+        orderSource(context),
+        draft,
+      );
+      if (!prepared) throw new ConflictException({ code: EDIT_REJECTED });
+      return this.buildReview(context, draft, prepared);
+    } catch (error) {
+      const code = editPreparationCode(error);
+      if (code === 'CUSTOMER_ORDER_EDIT_PROVIDER_UNAVAILABLE')
+        throw new ServiceUnavailableException({ code });
+      throw new ConflictException({ code });
+    }
   }
 
   async submit(
     token: string,
     submissionId: string,
     changes: CustomerOrderEditChanges,
+  ) {
+    return this.submitPrepared(token, submissionId, (context) =>
+      this.provider.prepare(orderSource(context), changes),
+    );
+  }
+
+  async submitProductEdit(
+    token: string,
+    submissionId: string,
+    draft: ProductOrderEditDraft,
+    reviewToken: string,
+  ) {
+    return this.submitPrepared(token, submissionId, async (context) => {
+      await this.assertProductEdits(context);
+      const reviewed = readOrderEditReview(
+        this.secret(),
+        context.link.id,
+        draft,
+        reviewToken,
+      );
+      if (!reviewed) throw new ConflictException({ code: REVIEW_REQUIRED });
+      const prepared = await this.provider.prepareProductEdit(
+        orderSource(context),
+        draft,
+      );
+      if (!prepared) return null;
+      const latest = this.buildReview(context, draft, prepared);
+      if (
+        !this.sameTotal(reviewed.originalTotal, latest.originalTotal) ||
+        !this.sameTotal(reviewed.updatedTotal, latest.updatedTotal)
+      )
+        throw new ConflictException({ code: TOTAL_CHANGED, review: latest });
+      return prepared;
+    });
+  }
+
+  private async submitPrepared(
+    token: string,
+    submissionId: string,
+    prepare: (context: Context) => Promise<PreparedCustomerOrderEdit | null>,
   ) {
     const context = await this.context(token);
     const previous = await this.editor.attemptFor(context, submissionId);
@@ -153,16 +255,17 @@ export class CustomerOrderEditorService {
     }
     let prepared: PreparedCustomerOrderEdit | null;
     try {
-      prepared = await this.provider.prepare(source, changes);
+      prepared = await prepare(context);
     } catch (error) {
-      if (error instanceof OrderEditStaleError)
-        return this.fail(attempt, 'CUSTOMER_ORDER_EDIT_STALE');
-      return this.fail(
-        attempt,
-        error instanceof OrderEditVariantUnavailableError
-          ? 'CUSTOMER_ORDER_EDIT_VARIANT_UNAVAILABLE'
-          : 'CUSTOMER_ORDER_EDIT_PROVIDER_UNAVAILABLE',
-      );
+      const code = editPreparationCode(error);
+      const failed = await this.fail(attempt, code);
+      if (failed.code === TOTAL_CHANGED && error instanceof ConflictException) {
+        const { review } = error.getResponse() as {
+          review?: ReturnType<CustomerOrderEditorService['buildReview']>;
+        };
+        if (review) return { ...failed, review };
+      }
+      return failed;
     }
     if (!prepared) return this.fail(attempt, 'CUSTOMER_ORDER_EDIT_REJECTED');
     if (await this.needsDeposit(context.verification.id, context.link.orgId))
@@ -184,6 +287,47 @@ export class CustomerOrderEditorService {
       this.pendingLog(submitted);
     }
     return this.result(submitted);
+  }
+
+  private async assertProductEdits(context: Context) {
+    const allowed = await this.providerRead(() =>
+      this.provider.productEditsAvailable(orderSource(context)),
+    );
+    if (!allowed)
+      throw new ConflictException({
+        code: 'CUSTOMER_ORDER_EDIT_PRODUCT_EDITS_UNAVAILABLE',
+      });
+  }
+
+  private buildReview(
+    context: Context,
+    draft: ProductOrderEditDraft,
+    prepared: PreparedProductOrderEdit,
+  ) {
+    const totals = {
+      originalTotal: prepared.originalTotal,
+      updatedTotal: prepared.target.total,
+    };
+    const difference = orderEditDifference(totals);
+    if (!difference) throw new ConflictException({ code: EDIT_REJECTED });
+    return {
+      ...totals,
+      difference,
+      reviewToken: signOrderEditReview(
+        this.secret(),
+        context.link.id,
+        draft,
+        totals,
+      ),
+    };
+  }
+
+  private sameTotal(
+    originalTotal: OrderEditTarget['total'],
+    updatedTotal: OrderEditTarget['total'],
+  ) {
+    const difference = orderEditDifference({ originalTotal, updatedTotal });
+    return Boolean(difference && /^0(?:\.0+)?$/.test(difference.amount));
   }
 
   async status(token: string, submissionId: string) {

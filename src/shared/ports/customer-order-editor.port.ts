@@ -34,6 +34,7 @@ export interface OrderEditLine {
   title: string;
   variantTitle: string;
   quantity: number;
+  removable?: boolean;
   options: { id: string; title: string; available: boolean }[];
 }
 
@@ -49,9 +50,20 @@ export interface CustomerOrderEditChanges {
   variants: { lineId: string; variantId: string }[];
 }
 
+export interface ProductOrderEditDraft extends CustomerOrderEditChanges {
+  removals: string[];
+  additions: { variantId: string; quantity: number }[];
+}
+
+export interface OrderEditCatalogPage {
+  items: { variantId: string; title: string; variantTitle: string }[];
+  nextCursor: string | null;
+}
+
 export interface OrderEditTarget {
   quantities: Record<string, number>;
   total: OrderEditMoney;
+  shipping?: { title: string; price: OrderEditMoney }[];
 }
 
 export interface PreparedCustomerOrderEdit {
@@ -59,12 +71,31 @@ export interface PreparedCustomerOrderEdit {
   target: OrderEditTarget;
 }
 
+export interface PreparedProductOrderEdit extends PreparedCustomerOrderEdit {
+  originalTotal: OrderEditMoney;
+}
+
 export class OrderEditStaleError extends Error {}
 export class OrderEditVariantUnavailableError extends Error {}
+export class OrderEditShippingUnverifiedError extends Error {}
 
 export interface CustomerOrderEditorPort {
   available(): boolean;
-  load(source: OrderEditSource): Promise<EditableOrder | null>;
+  productEditsAvailable(source: OrderEditSource): Promise<boolean>;
+  catalog(
+    source: OrderEditSource,
+    search: string,
+    after?: string,
+  ): Promise<OrderEditCatalogPage>;
+  prepareProductEdit(
+    source: OrderEditSource,
+    draft: ProductOrderEditDraft,
+  ): Promise<PreparedProductOrderEdit | null>;
+  /** priceChanges offers same-product swaps at a different price. */
+  load(
+    source: OrderEditSource,
+    options?: { priceChanges?: boolean },
+  ): Promise<EditableOrder | null>;
   prepare(
     source: OrderEditSource,
     changes: CustomerOrderEditChanges,

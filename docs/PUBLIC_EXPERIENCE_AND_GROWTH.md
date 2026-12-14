@@ -445,7 +445,7 @@ Footer link groups:
 | `write_order_edits` | Order modifications.            |
 | `read_orders`       | Order data for COD detection.   |
 | `write_orders`      | Order cancellation and tagging. |
-| `read_products`     | Product data (future use).      |
+| `read_products`     | Variant availability and product choices in the customer order editor. |
 
 ### Registered Webhooks
 
