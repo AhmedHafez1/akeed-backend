@@ -118,6 +118,7 @@ npm run db:push
   - `SHOPIFY_API_KEY` and `SHOPIFY_API_SECRET`
   - `SHOPIFY_SCOPES` (e.g., `read_orders,write_orders`). The COD deposit order-edit path also needs `write_order_edits` and Shopify permission to apply discounts. The merchant handoff path uses the order metafield through `write_orders`.
   - `SHOPIFY_API_VERSION` (e.g., `2026-01`)
+  - `SHOPIFY_PRODUCT_EDIT_PILOT_ORG_IDS` (comma-separated organization UUIDs, blank by default). Allows product edits and COD total review for eligible Shopify customers when Automatic mode is enabled and the store has granted the optional `write_draft_orders` scope for shipping quotes. Publish the optional scope in the Shopify app configuration and have the participating merchant grant it in Shopify Admin before adding the organization. Removing an organization from the list disables product edits for it.
   - `API_URL` (base URL used for OAuth callback and webhook addresses)
   - `SHOPIFY_REDIRECT_URI` (usually `${API_URL}/api/auth/shopify/callback`)
   - `SHOPIFY_TOKEN_ENCRYPTION_KEY` (required, AES-256-GCM key used to encrypt `integrations.access_token` and the refresh token in `shopify_offline_credentials` at rest; supported formats: 32-byte UTF-8, 64-char hex, or base64-encoded 32-byte key. It also encrypts outbound webhook signing secrets in `outbound_webhook_endpoints`; rotating this key makes stored webhook secrets unreadable until each merchant rotates theirs)

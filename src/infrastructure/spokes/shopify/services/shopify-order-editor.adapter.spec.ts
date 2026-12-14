@@ -2,6 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { ShopifyOrderEditorAdapter } from './shopify-order-editor.adapter';
 import type { ShopifyApiService } from './shopify-api.service';
 import {
+  OrderEditShippingUnverifiedError,
   OrderEditStaleError,
   OrderEditVariantUnavailableError,
   type OrderEditSource,
@@ -27,6 +28,7 @@ const foreignVariant = 'gid://shopify/ProductVariant/13';
 const differentColor = 'gid://shopify/ProductVariant/14';
 const lineId = 'gid://shopify/LineItem/20';
 const secondLineId = 'gid://shopify/LineItem/21';
+const shippingHandle = 'fixed-standard';
 const price = (amount = '540.00') => ({
   presentmentMoney: { amount, currencyCode: 'EGP' },
 });
@@ -94,12 +96,68 @@ function setup(
     version?: string;
     gateway?: string;
     secondLine?: boolean;
+    quotePrice?: string;
+    quoteMissing?: boolean;
+    pilot?: boolean;
+    hasDraftScope?: boolean;
   } = {},
 ) {
   let committed = false;
   let addedVariant = newOption;
   let addedQuantity = 0;
+  let removed = false;
   const sessionId = 'gid://shopify/CalculatedOrder/6';
+  const page = <Item>(nodes: Item[]) => ({
+    nodes,
+    pageInfo: { hasNextPage: false },
+  });
+  const catalogVariant = {
+    id: foreignVariant,
+    title: 'Sand',
+    inventoryQuantity: overrides.stock ?? 10,
+    product: {
+      id: 'gid://shopify/Product/30',
+      title: 'Canvas tote',
+      status: 'ACTIVE',
+      onlineStoreUrl: 'https://fixture.example/tote',
+    },
+  };
+  const stagedDetails = () => ({
+    lineItems: page([
+      {
+        id: lineId,
+        quantity: removed ? 0 : 2,
+        variant: { id: oldVariant },
+        discountedUnitPriceSet: price('260'),
+      },
+      ...(overrides.secondLine
+        ? [
+            {
+              id: secondLineId,
+              quantity: 2,
+              variant: { id: differentColor },
+              discountedUnitPriceSet: price('100'),
+            },
+          ]
+        : []),
+    ]),
+    addedLineItems: page(
+      addedQuantity
+        ? [
+            {
+              id: 'gid://shopify/CalculatedLineItem/22',
+              variant: { id: addedVariant.id },
+              quantity: addedQuantity,
+              discountedUnitPriceSet: price('120'),
+            },
+          ]
+        : [],
+    ),
+    shippingLines: [
+      { title: 'Standard', price: price('20'), stagedStatus: 'NONE' },
+    ],
+    subtotalPriceSet: price('520'),
+  });
   const calculation = (
     quantity: number,
     amount?: string,
@@ -111,10 +169,78 @@ function setup(
       subtotalLineItemsQuantity: quantity,
       totalPriceSet: price(amount),
       totalOutstandingSet: price(outstanding ?? amount),
+      ...stagedDetails(),
     },
   });
   const graphql = jest.fn(
     (...[, query, variables]: [unknown, string, Record<string, unknown>]) => {
+      if (query.includes('query CustomerOrderEditorScopes'))
+        return {
+          currentAppInstallation: {
+            accessScopes: overrides.hasDraftScope
+              ? [{ handle: 'write_draft_orders' }]
+              : [],
+          },
+        };
+      if (query.includes('query CustomerOrderEditorCatalog'))
+        return {
+          productVariants: {
+            nodes: [
+              catalogVariant,
+              { ...catalogVariant, id: newVariant, inventoryQuantity: 0 },
+              {
+                ...catalogVariant,
+                id: oldVariant,
+                product: { ...catalogVariant.product, onlineStoreUrl: null },
+              },
+            ],
+            pageInfo: { hasNextPage: true, endCursor: 'fixture-next' },
+          },
+        };
+      if (query.includes('query CustomerOrderEditorAddedVariants'))
+        return { nodes: [catalogVariant] };
+      if (query.includes('query CustomerOrderEditorShipping'))
+        return {
+          order: {
+            id,
+            updatedAt: order.updatedAt,
+            taxesIncluded: false,
+            customer: { id: 'gid://shopify/Customer/1' },
+            shippingAddress: {
+              address1: '1 Fixture Road',
+              countryCodeV2: 'EG',
+            },
+            shippingLines: page([
+              {
+                title: 'Standard',
+                isRemoved: false,
+                custom: false,
+                shippingRateHandle: shippingHandle,
+                originalPriceSet: price('20'),
+                currentDiscountedPriceSet: price('20'),
+              },
+            ]),
+          },
+        };
+      if (query.includes('mutation CustomerOrderEditorShippingQuote'))
+        return {
+          draftOrderCalculate: {
+            userErrors: [],
+            calculatedDraftOrder: {
+              subtotalPriceSet: price('520'),
+              taxesIncluded: false,
+              availableShippingRates: overrides.quoteMissing
+                ? []
+                : [
+                    {
+                      handle: shippingHandle,
+                      price: price(overrides.quotePrice ?? '20')
+                        .presentmentMoney,
+                    },
+                  ],
+            },
+          },
+        };
       if (query.includes('query CustomerOrderEditorOrder'))
         return {
           order: committed
@@ -130,6 +256,8 @@ function setup(
                     },
                   ],
                 },
+                currentTotalPriceSet: price(overrides.stagedTotal),
+                totalOutstandingSet: price(overrides.stagedTotal),
               }
             : {
                 ...order,
@@ -189,17 +317,32 @@ function setup(
                     quantity: 2,
                     variant: { id: oldVariant },
                   },
+                  ...(overrides.secondLine
+                    ? [
+                        {
+                          id: 'gid://shopify/CalculatedLineItem/21',
+                          quantity: 2,
+                          variant: { id: differentColor },
+                        },
+                      ]
+                    : []),
                 ],
                 pageInfo: { hasNextPage: false },
               },
             },
           },
         };
-      if (query.includes('orderEditSetQuantity'))
-        return { orderEditSetQuantity: calculation(0) };
+      if (query.includes('orderEditSetQuantity')) {
+        removed = true;
+        return { orderEditSetQuantity: calculation(0, overrides.stagedTotal) };
+      }
       if (query.includes('orderEditAddVariant')) {
         addedVariant =
-          variables.variant === differentColor ? colorOption : newOption;
+          variables.variant === foreignVariant
+            ? { ...newOption, id: foreignVariant }
+            : variables.variant === differentColor
+              ? colorOption
+              : newOption;
         addedQuantity = variables.quantity as number;
         return {
           orderEditAddVariant: calculation(
@@ -229,7 +372,12 @@ function setup(
   return {
     adapter: new ShopifyOrderEditorAdapter(
       api,
-      new ConfigService({ SHOPIFY_API_VERSION: overrides.version }),
+      new ConfigService({
+        SHOPIFY_API_VERSION: overrides.version,
+        SHOPIFY_PRODUCT_EDIT_PILOT_ORG_IDS: overrides.pilot
+          ? source.connection.orgId
+          : '',
+      }),
     ),
     graphql,
     sessionId,
@@ -237,6 +385,133 @@ function setup(
 }
 
 describe('Shopify customer order editor', () => {
+  it('only enables catalog edits when the store is allowlisted and has granted quote access', async () => {
+    expect(
+      await setup({ hasDraftScope: true }).adapter.productEditsAvailable(
+        source,
+      ),
+    ).toBe(false);
+    expect(
+      await setup({ pilot: true }).adapter.productEditsAvailable(source),
+    ).toBe(false);
+    const { adapter, graphql } = setup({ pilot: true, hasDraftScope: true });
+    expect(await adapter.productEditsAvailable(source)).toBe(true);
+    expect(
+      await adapter.catalog(source, 'Canvas tote', 'fixture-cursor'),
+    ).toEqual({
+      items: [
+        {
+          variantId: foreignVariant,
+          title: 'Canvas tote',
+          variantTitle: 'Sand',
+        },
+      ],
+      nextCursor: 'fixture-next',
+    });
+    expect(graphql).toHaveBeenLastCalledWith(
+      source.connection,
+      expect.stringContaining('CustomerOrderEditorCatalog'),
+      {
+        query: 'status:active published_status:published title:"Canvas tote"',
+        after: 'fixture-cursor',
+      },
+    );
+  });
+
+  it.each(['add', 'remove', 'swap'] as const)(
+    'uses Shopify totals and an independent shipping quote for %s',
+    async (edit) => {
+      const stagedTotal = edit === 'remove' ? '220.00' : '690.00';
+      const { adapter, graphql } = setup({
+        stagedTotal,
+        secondLine: edit === 'remove',
+      });
+      const { revision } = (await adapter.load(source))!;
+      const draft = {
+        revision,
+        variants: edit === 'swap' ? [{ lineId, variantId: newVariant }] : [],
+        additions:
+          edit === 'add' ? [{ variantId: foreignVariant, quantity: 1 }] : [],
+        removals: edit === 'remove' ? [lineId] : [],
+      };
+      const prepared = await adapter.prepareProductEdit(source, draft);
+      expect(prepared).toMatchObject({
+        originalTotal: price().presentmentMoney,
+        target: {
+          total: price(stagedTotal).presentmentMoney,
+          shipping: {
+            rateHandle: shippingHandle,
+            price: price('20').presentmentMoney,
+          },
+        },
+      });
+      const quoteCall = graphql.mock.calls.find(([, query]) =>
+        query.includes('draftOrderCalculate'),
+      );
+      expect(quoteCall?.[0]).toBe(source.connection);
+      expect(quoteCall?.[2].input).toMatchObject({
+        presentmentCurrencyCode: 'EGP',
+      });
+      expect(
+        graphql.mock.calls.some(([, query]) =>
+          query.includes('orderEditCommit'),
+        ),
+      ).toBe(false);
+      if (edit === 'swap') {
+        expect(await adapter.verify(source, prepared!.target)).toBe(false);
+        expect(await adapter.commit(source, prepared!.sessionId)).toBe(
+          'accepted',
+        );
+        expect(await adapter.verify(source, prepared!.target)).toBe(true);
+      }
+    },
+  );
+
+  it.each([{ quotePrice: '25' }, { quoteMissing: true }])(
+    'blocks when a fresh quote does not verify the existing shipping charge %j',
+    async (config) => {
+      const { adapter, graphql } = setup(config);
+      const { revision } = (await adapter.load(source))!;
+      await expect(
+        adapter.prepareProductEdit(source, {
+          revision,
+          variants: [],
+          removals: [],
+          additions: [{ variantId: foreignVariant, quantity: 1 }],
+        }),
+      ).rejects.toBeInstanceOf(OrderEditShippingUnverifiedError);
+      expect(
+        graphql.mock.calls.some(([, query]) =>
+          query.includes('orderEditCommit'),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it('rejects removing every item and adding a variant with insufficient stock before staging', async () => {
+    const { adapter, graphql } = setup({ stock: 0 });
+    const { revision } = (await adapter.load(source))!;
+    await expect(
+      adapter.prepareProductEdit(source, {
+        revision,
+        variants: [],
+        removals: [lineId],
+        additions: [],
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      adapter.prepareProductEdit(source, {
+        revision,
+        variants: [],
+        removals: [],
+        additions: [{ variantId: foreignVariant, quantity: 1 }],
+      }),
+    ).rejects.toBeInstanceOf(OrderEditVariantUnavailableError);
+    expect(
+      graphql.mock.calls.some(([, query]) => query.includes('orderEditBegin')),
+    ).toBe(false);
+  });
+
   it.each([undefined, '2026-01', '2026-04', '2026-07', '2026-10'])(
     'allows the supported Admin API version %s',
     (version) => expect(setup({ version }).adapter.available()).toBe(true),
