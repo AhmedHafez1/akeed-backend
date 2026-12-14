@@ -556,7 +556,6 @@ export class OrdersRepository {
     Array<
       typeof orders.$inferSelect & {
         verifications: Array<typeof schema.verifications.$inferSelect>;
-        customerInquiries: Array<{ body: string | null; receivedAt: string }>;
       }
     >
   > {
@@ -592,46 +591,7 @@ export class OrdersRepository {
           ),
         ),
       );
-    // Match both the requested orders and the sender. A changed number
-    // must not expose an earlier customer's conversation in a data export.
-    const inquiries = await this.db
-      .select({
-        orderId: orders.id,
-        body: customerMessages.body,
-        receivedAt: customerMessages.receivedAt,
-      })
-      .from(customerMessages)
-      .innerJoin(
-        verifications,
-        and(
-          eq(verifications.orgId, orgId),
-          eq(verifications.id, customerMessages.verificationId),
-        ),
-      )
-      .innerJoin(
-        orders,
-        and(
-          eq(orders.orgId, orgId),
-          eq(orders.integrationId, integrationId),
-          eq(orders.id, verifications.orderId),
-        ),
-      )
-      .where(
-        and(
-          eq(customerMessages.orgId, orgId),
-          inArray(
-            orders.id,
-            customerOrders.map((order) => order.id),
-          ),
-          isNotNull(customerMessages.inquiryDispatchId),
-          sql`${customerMessages.redactedAt} IS NULL AND ${customerMessages.expiresAt}>now()
-          AND ${customerMessages.customerPhone} = regexp_replace(${orders.customerPhone},'[^0-9]','','g')`,
-        ),
-      );
     return customerOrders.map((order) => ({
-      customerInquiries: inquiries
-        .filter((row) => row.orderId === order.id)
-        .map(({ body, receivedAt }) => ({ body, receivedAt })),
       ...order,
       verifications: orderVerifications.filter(
         (verification) => verification.orderId === order.id,

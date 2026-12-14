@@ -509,7 +509,6 @@ export function releaseGateHarness(
       ALTER TABLE verifications DROP COLUMN customer_order_edit_claim_id;
     `);
     await migrate('0124_customer_order_editor.sql');
-    await migrate('0125_customer_inquiries.sql');
     for (const name of [
       '0037_order_import_batches.sql',
       '0038_order_import_validation_version.sql',

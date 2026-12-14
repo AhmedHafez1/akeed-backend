@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
-import { CustomerMessagesController } from './customer-messages.controller';
 import { VerificationsController } from './verifications.controller';
 import { ChangeRequestsController } from './change-requests.controller';
 import { ShippingNeedsActionController } from './shipping-needs-action.controller';
@@ -17,7 +16,6 @@ import { AutoCancellationModule } from '../auto-cancellation/auto-cancellation.m
   imports: [DatabaseModule, AuthModule, AutoCancellationModule],
   controllers: [
     VerificationsController,
-    CustomerMessagesController,
     ChangeRequestsController,
     ShippingNeedsActionController,
     OnboardingTestController,

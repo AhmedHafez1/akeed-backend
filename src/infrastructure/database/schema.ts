@@ -5974,11 +5974,6 @@ export const whatsappConnections = pgTable(
 export const customerMessages = pgTable(
   'customer_messages',
   {
-    inquiryDispatchId: uuid('inquiry_dispatch_id'),
-    merchantReadAt: timestamp('merchant_read_at', {
-      withTimezone: true,
-      mode: 'string',
-    }),
     id: uuid('id').defaultRandom().primaryKey().notNull(),
     orgId: uuid('org_id')
       .notNull()
@@ -6014,24 +6009,6 @@ export const customerMessages = pgTable(
       foreignColumns: [verifications.id, verifications.orgId],
       name: 'customer_messages_verification_fkey',
     }).onDelete('cascade'),
-    foreignKey({
-      columns: [table.inquiryDispatchId, table.orgId],
-      foreignColumns: [
-        verificationMessageDispatches.id,
-        verificationMessageDispatches.orgId,
-      ],
-      name: 'customer_messages_inquiry_dispatch_fkey',
-    }),
-    index('customer_messages_unread_idx')
-      .on(
-        table.orgId,
-        table.verificationId,
-        table.receivedAt.desc(),
-        table.id.desc(),
-      )
-      .where(
-        sql`${table.inquiryDispatchId} IS NOT NULL AND ${table.merchantReadAt} IS NULL AND ${table.redactedAt} IS NULL`,
-      ),
     index('customer_messages_org_phone_idx').on(
       table.orgId,
       table.customerPhone,

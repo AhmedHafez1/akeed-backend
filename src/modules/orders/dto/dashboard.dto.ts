@@ -50,10 +50,6 @@ export type DashboardDateRange = (typeof DASHBOARD_DATE_RANGE_VALUES)[number];
 
 export class GetVerificationsQueryDto {
   @IsOptional()
-  @IsIn(['unread', 'any'])
-  messages?: 'unread' | 'any';
-
-  @IsOptional()
   @IsString()
   status?: string;
 
@@ -134,11 +130,6 @@ type DepositSummaryDto = ReturnType<
 >;
 
 export interface VerificationListItemDto {
-  customer_messages?: {
-    count: number;
-    unread_count: number;
-    latest_received_at: string;
-  };
   deposit?: DepositSummaryDto;
   customer_cancellation?: {
     status: 'pending' | 'verified' | 'failed' | 'stopped';

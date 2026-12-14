@@ -550,9 +550,6 @@ export class VerificationsRepository {
       opts,
     );
 
-    if (opts?.verificationIds) {
-      conditions.push(inArray(verifications.id, opts.verificationIds));
-    }
     if (opts?.cursor) {
       conditions.push(
         or(
@@ -1840,7 +1837,6 @@ export class VerificationsRepository {
 
 /** Tab and search narrowing for the confirmations list. */
 export interface VerificationListRefinement {
-  verificationIds?: string[];
   tab?: VerificationListTab;
   /** Digits only; matched within the order number or phone number. */
   searchDigits?: string;

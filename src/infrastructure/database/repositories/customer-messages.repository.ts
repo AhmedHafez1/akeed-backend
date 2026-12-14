@@ -3,10 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
 import { customerMessages, orders } from '../schema';
 import { resolveReplyText } from '../../../shared/verification/customer-reply-intent';
-import {
-  customerRecipientHash,
-  resolveCustomerActionPayload as resolveButtonPayload,
-} from '../../../shared/messaging/change-request-messaging';
+import { resolveCustomerActionPayload as resolveButtonPayload } from '../../../shared/messaging/change-request-messaging';
 import type { WhatsAppMessageDto } from '../../spokes/meta/dto/whatsapp-webhook.dto';
 import { withSerializableRetry } from '../../../shared/database/serializable-retry';
 
@@ -30,7 +27,6 @@ export interface MessageAdmission {
   retainText: boolean;
   verificationId: string | null;
   reason?: string;
-  inquiryOutcome?: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -230,12 +226,7 @@ export class CustomerMessagesRepository {
         .for('share');
       if (!live.length) return deny('redacted_customer');
     }
-    let inquiryOutcome: string | undefined;
     if (retainText && message.id && orgId) {
-      const proof = saved
-        ? { reason: 'duplicate_message', id: null }
-        : await this.inquirySource(route, message, quoted);
-      inquiryOutcome = proof.reason;
       const seconds = Number(message.timestamp);
       const receivedAt =
         Number.isFinite(seconds) && seconds > 0 && seconds * 1000 <= Date.now()
@@ -248,7 +239,6 @@ export class CustomerMessagesRepository {
           orgId,
           connectionId: route.connectionId,
           verificationId: target?.id ?? null,
-          inquiryDispatchId: proof.id,
           providerMessageId: message.id,
           customerPhone: phone,
           customerUserId: message.from_user_id ?? null,
@@ -261,85 +251,7 @@ export class CustomerMessagesRepository {
         })
         .onConflictDoNothing({ target: customerMessages.providerMessageId });
     }
-    return {
-      allowed: true,
-      retainText,
-      verificationId: target?.id ?? null,
-      ...(inquiryOutcome ? { inquiryOutcome } : {}),
-    };
-  }
-
-  /** Stricter than operational reply matching. Never bind an order by phone here. */
-  private async inquirySource(
-    route: ReceivingNumber,
-    message: WhatsAppMessageDto,
-    quoted?: ReplyTarget,
-  ) {
-    const omit = (reason: string) => ({ id: null, reason });
-    const context = message.context?.id;
-    const seconds = Number(message.timestamp);
-    const body = message.text?.body?.trim();
-    if (
-      message.type !== 'text' ||
-      !body ||
-      message.button?.payload ||
-      message.interactive?.button_reply?.id ||
-      resolveReplyText(body)
-    )
-      return omit('customer_action');
-    if (!context || !quoted) return omit('missing_source');
-    const recipient = customerRecipientHash(message.from);
-    if (
-      !recipient ||
-      !Number.isSafeInteger(seconds) ||
-      seconds <= 0 ||
-      seconds * 1000 > Date.now() + 60000
-    )
-      return omit('missing_identity_or_time');
-
-    // One WAMID may identify both the logical dispatch and its physical attempt.
-    // Different dispatches, legacy conflicts and service messages fail closed.
-    const sources = await this.db.execute<{
-      id: string;
-      recipient: string | null;
-      matches: boolean;
-    }>(sql`
-      WITH candidates AS (
-        SELECT id FROM verification_message_dispatches WHERE provider_message_id = ${context}
-        UNION SELECT dispatch_id FROM verification_sender_attempts WHERE provider_message_id = ${context}
-      )
-      SELECT d.id, d.recipient_hash AS recipient,
-        (d.org_id = ${quoted.orgId} AND d.verification_id = ${quoted.id}
-        AND d.kind IN ('initial','follow_up') AND d.state = 'accepted'
-        AND o.is_test = false AND o.external_order_id NOT LIKE 'akeed-test-%'
-        AND d.integration_id = o.integration_id
-        AND d.sender_phone_number_id = ${route.phoneNumberId}
-        AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.wa_message_id = ${context} AND v.id <> d.verification_id)
-        AND NOT EXISTS (SELECT 1 FROM verification_service_messages s WHERE s.provider_message_id = ${context})
-        AND ${
-          route.orgId
-            ? sql`(d.sender_kind = 'merchant_own' AND d.org_id = ${route.orgId}
-            AND d.sender_connection_id = ${route.connectionId}
-            AND d.sender_connection_generation = ${route.signupGeneration ?? null}
-            AND c.signup_generation = d.sender_connection_generation AND c.state <> 'disconnected'
-            AND c.phone_number_id = d.sender_phone_number_id AND c.waba_id = ${route.wabaId}
-            AND ((a.id IS NULL AND d.provider_message_id = ${context}) OR
-              (a.state = 'accepted' AND a.connection_id = c.id AND a.waba_id = c.waba_id
-                AND a.phone_number_id = c.phone_number_id AND a.signup_generation = c.signup_generation)))`
-            : sql`(d.sender_kind = 'akeed_system' AND d.sender_connection_id IS NULL
-            AND d.provider_message_id = ${context} AND a.id IS NULL)`
-        }) AS matches
-      FROM candidates x JOIN verification_message_dispatches d ON d.id = x.id
-      JOIN verifications v ON v.id=d.verification_id AND v.org_id=d.org_id
-      JOIN orders o ON o.id=v.order_id AND o.org_id=v.org_id
-      LEFT JOIN whatsapp_connections c ON c.id=d.sender_connection_id AND c.org_id=d.org_id
-      LEFT JOIN verification_sender_attempts a ON a.dispatch_id=d.id AND a.org_id=d.org_id AND a.provider_message_id=${context}
-      LIMIT 2`);
-    if (sources.length !== 1)
-      return omit(sources.length ? 'ambiguous_source' : 'unknown_source');
-    if (!sources[0].matches) return omit('source_mismatch');
-    if (sources[0].recipient !== recipient) return omit('recipient_mismatch');
-    return { id: sources[0].id, reason: 'inquiry_admitted' };
+    return { allowed: true, retainText, verificationId: target?.id ?? null };
   }
 
   async purge(): Promise<number> {
