@@ -47,15 +47,24 @@ export function resolvePaidThroughAtUninstall(
   )
     return null;
 
-  const activation = new Date(state.billingActivatedAt);
-  if (isNaN(activation.getTime())) return null;
-  // A subscription still in its Shopify trial (activation = first charge, in
-  // the future) has been paid for only up to that first charge.
-  const end =
-    activation.getTime() > at.getTime()
-      ? activation.toISOString()
-      : getBillingPeriodEndAt(activation, at);
+  const end = resolvePaidPeriodEndAt(state.billingActivatedAt, at);
   return end && new Date(end).getTime() > at.getTime() ? end : null;
+}
+
+/**
+ * The end of the period a subscription had been charged for at `at`. A
+ * subscription still in its Shopify trial (activation = first charge, in the
+ * future) is paid for only up to that first charge.
+ */
+export function resolvePaidPeriodEndAt(
+  billingActivatedAt: string,
+  at: Date,
+): string | null {
+  const activation = new Date(billingActivatedAt);
+  if (isNaN(activation.getTime())) return null;
+  return activation.getTime() > at.getTime()
+    ? activation.toISOString()
+    : getBillingPeriodEndAt(activation, at);
 }
 
 function wasActiveUntil(state: PaidThroughUninstallState, at: Date): boolean {
