@@ -550,6 +550,49 @@ export class IntegrationsRepository {
     return Boolean(saved);
   }
 
+  /**
+   * A paid subscriber whose Shopify subscription was replaced by a free one:
+   * the plan stays usable until `paidThroughAt`, with no subscription. Matches
+   * only the row as it was read, so a concurrent billing change wins.
+   */
+  async endShopifySubscriptionForFreePlan(
+    current: Pick<
+      typeof integrations.$inferSelect,
+      'id' | 'orgId' | 'billingStatusUpdatedAt'
+    >,
+    subscriptionId: string,
+    paidThroughAt: string,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const [saved] = await this.db
+      .update(integrations)
+      .set({
+        billingStatus: PAID_THROUGH_BILLING_STATUS,
+        paidThroughAt,
+        billingStatusUpdatedAt: now,
+        billingCanceledAt: null,
+        shopifySubscriptionId: null,
+        pendingBillingPlanId: null,
+        shopifyHostedCheckoutPending: false,
+        metadata: metadataWithoutRenewal,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(integrations.id, current.id),
+          eq(integrations.orgId, current.orgId),
+          eq(integrations.platformType, 'shopify'),
+          eq(integrations.isActive, true),
+          eq(integrations.shopifyHostedBilling, false),
+          eq(integrations.shopifySubscriptionId, subscriptionId),
+          eq(integrations.billingStatus, 'active'),
+          sql`${integrations.billingStatusUpdatedAt} IS NOT DISTINCT FROM ${current.billingStatusUpdatedAt}::timestamptz`,
+        ),
+      )
+      .returning({ id: integrations.id });
+    return Boolean(saved);
+  }
+
   async create(data: typeof integrations.$inferInsert) {
     const [result] = await this.db
       .insert(integrations)

@@ -84,9 +84,23 @@ export type AppSubscriptionStatusResponse = GraphQLResponse<{
   } | null;
 }>;
 
+export interface ActiveAppSubscriptionNode {
+  id?: string;
+  status?: string;
+  createdAt?: string;
+  lineItems?: {
+    plan?: {
+      pricingDetails?: {
+        __typename?: string;
+        price?: { amount?: string | number };
+      };
+    };
+  }[];
+}
+
 export type ActiveAppSubscriptionsResponse = GraphQLResponse<{
   currentAppInstallation?: {
-    activeSubscriptions?: { id?: string; status?: string }[] | null;
+    activeSubscriptions?: ActiveAppSubscriptionNode[] | null;
   } | null;
 }>;
 
@@ -220,6 +234,19 @@ export const GET_ACTIVE_APP_SUBSCRIPTIONS_QUERY = `
       activeSubscriptions {
         id
         status
+        createdAt
+        lineItems {
+          plan {
+            pricingDetails {
+              __typename
+              ... on AppRecurringPricing {
+                price {
+                  amount
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

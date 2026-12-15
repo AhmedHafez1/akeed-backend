@@ -31,6 +31,15 @@ export interface SubscriptionStatusResult {
   trialDays?: number;
 }
 
+/** A subscription the provider bills the store for right now. */
+export interface ActiveSubscription {
+  id: string;
+  status: string;
+  createdAt?: string;
+  /** True only when every charge is a recurring price of zero. */
+  isFree: boolean;
+}
+
 export interface CreatedSubscription {
   confirmationUrl: string;
   subscriptionId: string | null;
