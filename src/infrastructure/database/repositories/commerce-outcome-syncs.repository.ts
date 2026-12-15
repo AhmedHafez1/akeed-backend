@@ -86,6 +86,34 @@ export class CommerceOutcomeSyncsRepository {
     return row;
   }
 
+  /**
+   * The row for an order and action, created waiting if there is none. An
+   * existing row is left as it is: a marker reconciliation decides from the
+   * row's settled revision whether the store needs writing at all.
+   */
+  async ensure(
+    target: CommerceOutcomeSyncTarget,
+  ): Promise<CommerceOutcomeSync> {
+    await this.db
+      .insert(commerceOutcomeSyncs)
+      .values({ ...target, state: 'pending', retryInBackground: true })
+      .onConflictDoNothing();
+    const [row] = await this.db
+      .select()
+      .from(commerceOutcomeSyncs)
+      .where(
+        and(
+          eq(commerceOutcomeSyncs.orgId, target.orgId),
+          eq(commerceOutcomeSyncs.integrationId, target.integrationId),
+          eq(commerceOutcomeSyncs.orderId, target.orderId),
+          eq(commerceOutcomeSyncs.action, target.action),
+        ),
+      )
+      .limit(1);
+    if (!row) throw new Error('Outcome sync identity unavailable');
+    return row;
+  }
+
   /** Records an action the source cannot take. Nothing is ever retried. */
   async recordUnsupported(
     target: CommerceOutcomeSyncTarget,
@@ -153,7 +181,7 @@ export class CommerceOutcomeSyncsRepository {
   ): Promise<
     | { kind: 'claimed'; row: CommerceOutcomeSync }
     | { kind: 'settled' }
-    | { kind: 'busy' }
+    | { kind: 'busy'; row: CommerceOutcomeSync }
   > {
     return this.db.transaction(async (tx) => {
       await tx
@@ -168,7 +196,7 @@ export class CommerceOutcomeSyncsRepository {
             eq(commerceOutcomeSyncs.orgId, target.orgId),
             eq(commerceOutcomeSyncs.integrationId, target.integrationId),
             eq(commerceOutcomeSyncs.orderId, target.orderId),
-            eq(commerceOutcomeSyncs.action, 'change_request_reconciliation'),
+            eq(commerceOutcomeSyncs.action, target.action),
           ),
         )
         .for('update');
@@ -179,7 +207,7 @@ export class CommerceOutcomeSyncsRepository {
         prior.leaseUntil &&
         Date.parse(prior.leaseUntil) > now
       )
-        return { kind: 'busy' };
+        return { kind: 'busy', row: prior };
       if (
         prior.desiredRevision === desiredRevision &&
         prior.state === 'succeeded'

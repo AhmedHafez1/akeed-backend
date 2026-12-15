@@ -4,9 +4,11 @@ import {
   type CommerceOutcomeSync,
   type CommerceOutcomeSyncTarget,
 } from '../../infrastructure/database/repositories/commerce-outcome-syncs.repository';
-import type {
-  CommerceOutcomeDispatchCommand,
-  CommerceOutcomeOperationResult,
+import {
+  CUSTOMER_MESSAGE_RECONCILIATION,
+  type CommerceOutcomeAction,
+  type CommerceOutcomeDispatchCommand,
+  type CommerceOutcomeOperationResult,
 } from '../../shared/commerce/commerce-outcome';
 import {
   buildBackendLog,
@@ -14,6 +16,13 @@ import {
 } from '../../shared/logging/backend-log.util';
 import { planOutcomeSync } from './commerce-outcome-sync.policy';
 import { CommerceOutcomeSyncProducer } from './commerce-outcome-sync.producer';
+
+/** Actions that move a store marker to Akeed's current state under a lease. */
+export const RECONCILIATION_ACTIONS: ReadonlySet<CommerceOutcomeAction> =
+  new Set<CommerceOutcomeAction>([
+    'change_request_reconciliation',
+    CUSTOMER_MESSAGE_RECONCILIATION,
+  ]);
 
 function toTarget(
   command: CommerceOutcomeDispatchCommand,
@@ -66,6 +75,39 @@ export class CommerceOutcomeSyncTracker {
     revision: string,
   ) {
     return this.syncs.claimReconciliation(toTarget(command, orderId), revision);
+  }
+
+  /**
+   * Queues a try of a marker reconciliation, creating its row if needed. The
+   * row is not reset: the try itself compares Akeed's state with the revision
+   * the row last settled, and writes nothing when they already match. Answers
+   * false when the try could not be queued.
+   */
+  async request(
+    command: CommerceOutcomeDispatchCommand,
+    orderId: string,
+  ): Promise<boolean> {
+    try {
+      const sync = await this.syncs.ensure(toTarget(command, orderId));
+      await this.scheduleNow(sync, 0);
+      return true;
+    } catch (error) {
+      this.logFailure('commerce-outcome-sync-request', command, error);
+      return false;
+    }
+  }
+
+  /** Queues one more try of a row, after `delayMs`. */
+  async scheduleNow(sync: CommerceOutcomeSync, delayMs: number): Promise<void> {
+    const dueAt = Date.now() + delayMs;
+    await this.producer.scheduleRetry({
+      syncId: sync.id,
+      orgId: sync.orgId,
+      attempts: sync.attempts,
+      deferrals: sync.deferrals,
+      dueAt,
+      delayMs,
+    });
   }
 
   /**
@@ -138,7 +180,7 @@ export class CommerceOutcomeSyncTracker {
           spent: plan.spent,
           nextAttemptAt: dueAt === null ? null : new Date(dueAt).toISOString(),
         },
-        command.action === 'change_request_reconciliation'
+        RECONCILIATION_ACTIONS.has(command.action)
           ? { revision: sync.revision, claimToken: sync.claimToken }
           : undefined,
       );

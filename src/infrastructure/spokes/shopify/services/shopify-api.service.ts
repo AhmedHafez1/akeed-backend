@@ -234,28 +234,53 @@ export class ShopifyApiService {
     tags: readonly string[],
   ): Promise<void> {
     if (tags.length === 0) return;
-    const response = await this.executeGraphql<TagsRemoveResponse>(
-      integration,
-      TAGS_REMOVE_MUTATION,
-      { id: toOrderGid(orderId), tags },
-      10_000,
-    );
-    this.logGraphQLResponseIssues({
-      operation: 'tagsRemove',
-      graphQLErrors: response.data.errors,
-      userErrors: response.data.data?.tagsRemove?.userErrors,
-      headers: response.headers,
-    });
-    throwIfGraphQLErrors(
-      response.data.errors,
-      'Shopify order tag removal failed',
-    );
-    throwIfUserErrors(
-      response.data.data?.tagsRemove?.userErrors,
-      'Shopify order tag removal rejected',
-    );
-    if (!response.data.data?.tagsRemove?.node?.id)
-      throw new Error('Shopify tag removal outcome unknown');
+    const orderGid = toOrderGid(orderId);
+    try {
+      const response = await this.executeGraphql<TagsRemoveResponse>(
+        integration,
+        TAGS_REMOVE_MUTATION,
+        { id: orderGid, tags },
+        10_000,
+      );
+      this.logGraphQLResponseIssues({
+        operation: 'tagsRemove',
+        graphQLErrors: response.data.errors,
+        userErrors: response.data.data?.tagsRemove?.userErrors,
+        headers: response.headers,
+      });
+      throwIfGraphQLErrors(
+        response.data.errors,
+        'Shopify order tag removal failed',
+      );
+      throwIfUserErrors(
+        response.data.data?.tagsRemove?.userErrors,
+        'Shopify order tag removal rejected',
+      );
+      if (!response.data.data?.tagsRemove?.node?.id)
+        throw new Error('Shopify tag removal outcome unknown');
+      this.logger.log(
+        buildBackendLog(ShopifyApiService.name, {
+          action: 'shopify-order-tag-remove',
+          outcome: 'success',
+          requestId: getRequestId(response.headers),
+          shopDomain: integration.platformStoreUrl,
+          orderId: orderGid,
+          tagCount: tags.length,
+        }),
+      );
+    } catch (error: unknown) {
+      this.logger.error(
+        buildBackendLog(ShopifyApiService.name, {
+          action: 'shopify-order-tag-remove',
+          outcome: 'failure',
+          shopDomain: integration.platformStoreUrl,
+          orderId: orderGid,
+          tagCount: tags.length,
+          ...normalizeError(error),
+        }),
+      );
+      throw error;
+    }
   }
 
   async createTestCodOrder(

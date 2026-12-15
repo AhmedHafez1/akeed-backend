@@ -4,6 +4,7 @@ import { isCashOnDeliveryPaymentSignal } from '../../../../shared/commerce/payme
 import { isShopifyManualUnpaidCod } from './shopify-payment-signals';
 import {
   COMMERCE_OUTCOME_ACTIONS,
+  CUSTOMER_MESSAGE_RECONCILIATION,
   type CommerceCancellationInspection,
   type CommerceOperationResolution,
   type CommerceOutcomeAction,
@@ -32,6 +33,11 @@ const OUTCOME_TAGS = {
 
 type TaggingAction = keyof typeof OUTCOME_TAGS;
 export const CHANGE_REQUEST_TAG = 'Akeed: Change Requested';
+/**
+ * Marks an order with unread customer messages. It is independent of the
+ * status tags, so status reconciliation never removes it.
+ */
+export const CUSTOMER_MESSAGE_TAG = 'Akeed: Customer Message';
 const OWNED_STATUS_TAGS = [
   ...new Set<string>(Object.values(OUTCOME_TAGS)),
   CHANGE_REQUEST_TAG,
@@ -157,6 +163,7 @@ export class ShopifyOutcomeAdapter implements CommerceOutcomeAdapter {
   readonly trackedActions: ReadonlySet<CommerceOutcomeAction> = new Set([
     ...(Object.keys(OUTCOME_TAGS) as TaggingAction[]),
     'change_request_reconciliation',
+    CUSTOMER_MESSAGE_RECONCILIATION,
   ]);
 
   constructor(private readonly shopify: ShopifyApiService) {}
@@ -208,6 +215,26 @@ export class ShopifyOutcomeAdapter implements CommerceOutcomeAdapter {
       }
     }
     try {
+      if (action === CUSTOMER_MESSAGE_RECONCILIATION) {
+        const current = request.customerMessageState;
+        if (!current)
+          return {
+            status: 'permanent_failure',
+            errorCode: 'customer_message_context_unavailable',
+          };
+        if (current.unread)
+          await this.shopify.addOrderTag(
+            connection,
+            externalOrderId,
+            CUSTOMER_MESSAGE_TAG,
+            10_000,
+          );
+        else
+          await this.shopify.removeOrderTags(connection, externalOrderId, [
+            CUSTOMER_MESSAGE_TAG,
+          ]);
+        return { status: 'applied' };
+      }
       if (action === 'change_request_reconciliation') {
         const current = request.changeRequestState;
         if (!current)

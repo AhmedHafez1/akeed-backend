@@ -26,6 +26,7 @@ import {
 } from 'class-validator';
 import { CustomerInquiriesRepository } from '../../infrastructure/database/repositories/customer-inquiries.repository';
 import { PhoneService } from '../../shared/services/phone.service';
+import { CustomerMessagesService } from './customer-messages.service';
 import { CurrentUser } from '../auth/guards/current-user.decorator';
 import {
   DualAuthGuard,
@@ -54,6 +55,7 @@ export class CustomerMessagesController {
   constructor(
     private readonly inquiries: CustomerInquiriesRepository,
     private readonly phones: PhoneService,
+    private readonly messages: CustomerMessagesService,
   ) {}
   @Get('customer-messages/summary')
   @Header('Cache-Control', 'private, no-store')
@@ -132,7 +134,7 @@ export class CustomerMessagesController {
     @Body() dto: ReadMessagesDto,
   ) {
     await this.requireOrder(user.orgId, id);
-    await this.inquiries.acknowledge(user.orgId, id, dto.message_ids);
+    await this.messages.markRead(user.orgId, id, dto.message_ids);
     return { acknowledged: true };
   }
 }
