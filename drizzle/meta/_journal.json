@@ -897,6 +897,13 @@
       "when": 1797811200000,
       "tag": "0126_customer_inquiry_attribution",
       "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1797897600000,
+      "tag": "0127_customer_message_tag",
+      "breakpoints": true
     }
   ]
 }

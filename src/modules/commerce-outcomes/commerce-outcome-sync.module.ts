@@ -3,6 +3,7 @@ import { DatabaseModule } from '../../infrastructure/database/database.module';
 import { CommerceOutcomeSyncQueueModule } from './commerce-outcome-sync-queue.module';
 import { CommerceOutcomeSyncTracker } from './commerce-outcome-sync-tracker.service';
 import { CommerceOutcomeSyncProcessor } from './commerce-outcome-sync.processor';
+import { CustomerMessageMarkerService } from './customer-message-marker.service';
 
 /**
  * Sync-state tracking and its retry worker. Kept apart from
@@ -14,7 +15,11 @@ import { CommerceOutcomeSyncProcessor } from './commerce-outcome-sync.processor'
 @Global()
 @Module({
   imports: [DatabaseModule, CommerceOutcomeSyncQueueModule],
-  providers: [CommerceOutcomeSyncTracker, CommerceOutcomeSyncProcessor],
-  exports: [CommerceOutcomeSyncTracker],
+  providers: [
+    CommerceOutcomeSyncTracker,
+    CommerceOutcomeSyncProcessor,
+    CustomerMessageMarkerService,
+  ],
+  exports: [CommerceOutcomeSyncTracker, CustomerMessageMarkerService],
 })
 export class CommerceOutcomeSyncModule {}

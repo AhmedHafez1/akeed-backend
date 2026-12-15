@@ -5,6 +5,7 @@ import { ShopifyApiService } from './shopify-api.service';
 import { AxiosError, type AxiosResponse } from 'axios';
 import {
   classifyShopifyWriteError,
+  CUSTOMER_MESSAGE_TAG,
   ShopifyOutcomeAdapter,
 } from './shopify-outcome.adapter';
 import { CommerceOutcomeModule } from '../../../../modules/commerce-outcomes/commerce-outcome.module';
@@ -100,6 +101,7 @@ defineCommerceOutcomeAdapterContract({
     automatic_no_whatsapp_tagging: 'applied',
     automatic_no_reply_cancellation: 'pending_provider_operation',
     change_request_reconciliation: 'applied',
+    customer_message_reconciliation: 'applied',
   },
   createFixture: (action) => {
     const { api, order } = setup();
@@ -118,6 +120,7 @@ defineCommerceOutcomeAdapterContract({
           status: 'sent',
           confirmationCycle: 1,
         },
+        customerMessageState: { unread: true },
       },
     };
   },
@@ -297,6 +300,100 @@ describe('Shopify outcome dispatch through the real GraphQL service', () => {
     },
   );
 
+  describe('unread customer message marker', () => {
+    const run = (unread?: boolean) => {
+      const { api, order, post } = setup();
+      const adapter = new ShopifyOutcomeAdapter(api);
+      const result = adapter.execute({
+        orgId: order.orgId,
+        integrationId: order.integrationId,
+        externalOrderId: order.externalOrderId,
+        correlationId: order.id,
+        action: 'customer_message_reconciliation',
+        connection: order.integration,
+        ...(unread === undefined ? {} : { customerMessageState: { unread } }),
+      });
+      return { post, result };
+    };
+    const sent = (post: ReturnType<typeof setup>['post']) =>
+      post.mock.calls.map(([, body]) => body);
+
+    it('adds only its own tag while a message is unread', async () => {
+      const { post, result } = run(true);
+      await expect(result).resolves.toEqual({ status: 'applied' });
+      expect(sent(post)).toEqual([
+        {
+          query: expect.stringContaining('tagsAdd') as unknown,
+          variables: {
+            id: 'gid://shopify/Order/12345',
+            tags: [CUSTOMER_MESSAGE_TAG],
+          },
+        },
+      ]);
+    });
+
+    it('removes only its own tag once every message is read', async () => {
+      const { post, result } = run(false);
+      await expect(result).resolves.toEqual({ status: 'applied' });
+      expect(sent(post)).toEqual([
+        {
+          query: expect.stringContaining('tagsRemove') as unknown,
+          variables: {
+            id: 'gid://shopify/Order/12345',
+            tags: [CUSTOMER_MESSAGE_TAG],
+          },
+        },
+      ]);
+    });
+
+    it('writes nothing without the unread state', async () => {
+      const { post, result } = run();
+      await expect(result).resolves.toEqual({
+        status: 'permanent_failure',
+        errorCode: 'customer_message_context_unavailable',
+      });
+      expect(post).not.toHaveBeenCalled();
+    });
+
+    it('retries a throttled removal', async () => {
+      const { post, result } = run(false);
+      post.mockReturnValue(
+        of({
+          data: {
+            errors: [
+              { message: 'Throttled', extensions: { code: 'THROTTLED' } },
+            ],
+          },
+          headers: {},
+        }),
+      );
+      await expect(result).resolves.toMatchObject({
+        status: 'retryable_failure',
+        errorCode: 'source_unavailable',
+      });
+    });
+
+    it('is never removed by status reconciliation', async () => {
+      const { api, order, post } = setup();
+      await new ShopifyOutcomeAdapter(api).execute({
+        orgId: order.orgId,
+        integrationId: order.integrationId,
+        externalOrderId: order.externalOrderId,
+        correlationId: 'ver-1',
+        action: 'change_request_reconciliation',
+        connection: order.integration,
+        changeRequestState: {
+          revision: '1:r:resolved:confirmed',
+          open: false,
+          status: 'confirmed',
+          confirmationCycle: 1,
+        },
+      });
+      for (const [, body] of post.mock.calls)
+        expect(JSON.stringify(body)).not.toContain(CUSTOMER_MESSAGE_TAG);
+    });
+  });
+
   it('reports a GraphQL tag rejection as a permanent failure', async () => {
     const { post, dispatch } = setup();
     post.mockReturnValue(
@@ -401,6 +498,7 @@ describe('Shopify outcome dispatch through the real GraphQL service', () => {
         'change_request_reconciliation',
         'customer_cancellation',
         'customer_confirmation',
+        'customer_message_reconciliation',
         'merchant_cancellation_tagging',
       ].sort(),
     );

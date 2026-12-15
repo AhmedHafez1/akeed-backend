@@ -216,6 +216,7 @@ export function creditUsageHarness(
     await migrate('0124_customer_order_editor.sql');
     await migrate('0125_customer_inquiries.sql');
     await migrate('0126_customer_inquiry_attribution.sql');
+    await migrate('0127_customer_message_tag.sql');
   }
 
   async function merchant(quantity = 3, platformType = 'standalone') {
