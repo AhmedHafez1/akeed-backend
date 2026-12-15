@@ -2,7 +2,9 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { OrdersRepository } from '../../infrastructure/database/repositories/orders.repository';
 import {
   COMMERCE_OUTCOME_ADAPTERS,
+  CUSTOMER_MESSAGE_RECONCILIATION,
   type CommerceOutcomeAction,
+  type CommerceOutcomeAdapterRequest,
   type CommerceCancellationInspection,
   type CommerceOperationResolution,
   type CommerceOutcomeAdapter,
@@ -17,6 +19,7 @@ import {
 import { isSyntheticOrder } from '../../shared/commerce/synthetic-order';
 import { CommerceOutcomeSyncTracker } from './commerce-outcome-sync-tracker.service';
 import { VerificationChangeRequestsRepository } from '../../infrastructure/database/repositories/verification-change-requests.repository';
+import { CustomerInquiriesRepository } from '../../infrastructure/database/repositories/customer-inquiries.repository';
 
 import type {
   DepositCommerceOperation,
@@ -35,6 +38,18 @@ type OutcomeOrder = NonNullable<
   Awaited<ReturnType<OrdersRepository['findForOutcomeDispatch']>>
 >;
 
+/** Akeed's current state for a store marker, read just before writing it. */
+interface MarkerState {
+  revision: string;
+  request: Pick<
+    CommerceOutcomeAdapterRequest,
+    'changeRequestState' | 'customerMessageState'
+  >;
+}
+
+/** Waits before trying a marker again while another worker holds it. */
+const MARKER_BUSY_RETRY_MS = 3_000;
+
 @Injectable()
 export class CommerceOutcomeRegistryService {
   private readonly logger = new Logger(CommerceOutcomeRegistryService.name);
@@ -52,6 +67,8 @@ export class CommerceOutcomeRegistryService {
     @Optional() private readonly tracker?: CommerceOutcomeSyncTracker,
     @Optional()
     private readonly changeRequests?: VerificationChangeRequestsRepository,
+    @Optional()
+    private readonly customerMessages?: CustomerInquiriesRepository,
   ) {
     const adaptersByPlatform = new Map<string, CommerceOutcomeAdapter>();
     for (const adapter of adapters) {
@@ -63,6 +80,13 @@ export class CommerceOutcomeRegistryService {
       adaptersByPlatform.set(adapter.platformType, adapter);
     }
     this.adaptersByPlatform = adaptersByPlatform;
+  }
+
+  /** The platforms whose adapter can take this action. */
+  platformsSupporting(action: CommerceOutcomeAction): string[] {
+    return [...this.adaptersByPlatform.values()]
+      .filter((adapter) => adapter.capabilities.has(action))
+      .map((adapter) => adapter.platformType);
   }
 
   supports(platformType: string, action: CommerceOutcomeAction): boolean {
@@ -167,7 +191,46 @@ export class CommerceOutcomeRegistryService {
       command.action === 'change_request_reconciliation' &&
       adapter.tracksSynchronization
     ) {
-      return this.reconcileChangeRequest(command, order, adapter);
+      return this.reconcileMarker(command, order, adapter, {
+        unavailable: 'change_request_context_unavailable',
+        followUpWhenBusy: false,
+        read: async () => {
+          const current = await this.changeRequests?.platformState(
+            command.correlationId,
+            command.orgId,
+            order.id,
+          );
+          return current
+            ? {
+                revision: current.revision,
+                request: { changeRequestState: current },
+              }
+            : null;
+        },
+      });
+    }
+
+    if (
+      command.action === CUSTOMER_MESSAGE_RECONCILIATION &&
+      adapter.tracksSynchronization
+    ) {
+      return this.reconcileMarker(command, order, adapter, {
+        unavailable: 'customer_message_context_unavailable',
+        // A new message may land while another worker holds the marker; its
+        // own request then finds the lease busy and must not be lost.
+        followUpWhenBusy: true,
+        read: async () => {
+          if (!this.customerMessages) return null;
+          const unread = await this.customerMessages.orderHasUnread(
+            command.orgId,
+            order.id,
+          );
+          return {
+            revision: unread ? 'unread' : 'read',
+            request: { customerMessageState: { unread } },
+          };
+        },
+      });
     }
 
     // An old outcome retry cannot put a retired status back after a change
@@ -320,37 +383,56 @@ export class CommerceOutcomeRegistryService {
     }
   }
 
-  private async reconcileChangeRequest(
+  /**
+   * Moves a store marker to Akeed's current state. One worker per order and
+   * marker holds a lease; the state is read again before and after the write,
+   * and a change in between schedules another pass, so the last write always
+   * matches what Akeed holds by the time the row settles.
+   */
+  private async reconcileMarker(
     command: CommerceOutcomeDispatchCommand,
     order: OutcomeOrder,
     adapter: CommerceOutcomeAdapter,
+    marker: {
+      unavailable: string;
+      followUpWhenBusy: boolean;
+      read: () => Promise<MarkerState | null>;
+    },
   ): Promise<CommerceOutcomeDispatchResult> {
-    const current = await this.changeRequests?.platformState(
-      command.correlationId,
-      command.orgId,
-      order.id,
-    );
+    const current = await marker.read();
     if (!current || !this.tracker || !order.integration)
       return this.complete(command, {
         status: 'permanent_failure',
-        errorCode: 'change_request_context_unavailable',
+        errorCode: marker.unavailable,
       });
     const claim = await this.tracker.claimReconciliation(
       command,
       order.id,
       current.revision,
     );
-    if (claim.kind === 'busy')
+    if (claim.kind === 'busy') {
+      if (marker.followUpWhenBusy)
+        await this.tracker
+          .scheduleNow(claim.row, MARKER_BUSY_RETRY_MS)
+          .catch((error: unknown) =>
+            this.logger.error(
+              buildBackendLog(CommerceOutcomeRegistryService.name, {
+                action: 'commerce-outcome-marker-follow-up',
+                outcome: 'failure',
+                orgId: command.orgId,
+                integrationId: command.integrationId,
+                commerceAction: command.action,
+                ...normalizeError(error),
+              }),
+            ),
+          );
       return this.complete(command, {
         status: 'retryable_failure',
         errorCode: 'sync_in_progress',
-        retryAfterMs: 3_000,
+        retryAfterMs: MARKER_BUSY_RETRY_MS,
       });
-    const beforeWrite = await this.changeRequests!.platformState(
-      command.correlationId,
-      command.orgId,
-      order.id,
-    );
+    }
+    const beforeWrite = await marker.read();
     if (beforeWrite?.revision !== current.revision) {
       const superseded: CommerceOutcomeOperationResult = {
         status: 'retryable_failure',
@@ -372,24 +454,24 @@ export class CommerceOutcomeRegistryService {
       result = await adapter.execute({
         ...command,
         connection: order.integration,
-        changeRequestState: current,
+        ...current.request,
       });
     } catch (error) {
       this.logger.warn(
         buildBackendLog(CommerceOutcomeRegistryService.name, {
-          action: 'change-request-platform-reconcile',
+          action:
+            command.action === 'change_request_reconciliation'
+              ? 'change-request-platform-reconcile'
+              : 'commerce-outcome-marker-reconcile',
           outcome: 'retry',
           orgId: command.orgId,
+          commerceAction: command.action,
           ...normalizeError(error),
         }),
       );
       result = { status: 'retryable_failure', errorCode: 'source_unavailable' };
     }
-    const after = await this.changeRequests!.platformState(
-      command.correlationId,
-      command.orgId,
-      order.id,
-    );
+    const after = await marker.read();
     if (after?.revision !== current.revision)
       result = {
         status: 'retryable_failure',

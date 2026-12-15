@@ -1,14 +1,30 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { CommerceOutcomeSyncsRepository } from '../../infrastructure/database/repositories/commerce-outcome-syncs.repository';
-import type { CommerceOutcomeAction } from '../../shared/commerce/commerce-outcome';
+import {
+  CUSTOMER_MESSAGE_RECONCILIATION,
+  type CommerceOutcomeAction,
+} from '../../shared/commerce/commerce-outcome';
 import { buildBackendLog } from '../../shared/logging/backend-log.util';
 import { CommerceOutcomeRegistryService } from './commerce-outcome-registry.service';
 import {
   COMMERCE_OUTCOME_SYNC_QUEUE_NAME,
+  CUSTOMER_MESSAGE_MARKER_SWEEP_JOB,
   type CommerceOutcomeSyncJobPayload,
 } from './commerce-outcome-sync.constants';
+import { CustomerMessageMarkerService } from './customer-message-marker.service';
+
+/**
+ * A marker row is tried whatever it last settled as: the try reads Akeed's
+ * state and writes only when the store is behind, so a request queued while
+ * another worker held the row is never dropped.
+ */
+function wantsTry(sync: { action: string; state: string }): boolean {
+  return sync.action === CUSTOMER_MESSAGE_RECONCILIATION
+    ? sync.state !== 'unsupported'
+    : sync.state === 'pending';
+}
 
 /**
  * Tries a waiting outcome again, through the same registry and adapter as the
@@ -23,14 +39,19 @@ export class CommerceOutcomeSyncProcessor extends WorkerHost {
   constructor(
     private readonly syncs: CommerceOutcomeSyncsRepository,
     private readonly registry: CommerceOutcomeRegistryService,
+    @Optional() private readonly markers?: CustomerMessageMarkerService,
   ) {
     super();
   }
 
   async process(job: Job<CommerceOutcomeSyncJobPayload>): Promise<void> {
+    if (job.name === CUSTOMER_MESSAGE_MARKER_SWEEP_JOB) {
+      await this.markers?.sweep();
+      return;
+    }
     const { syncId, orgId } = job.data;
     const sync = await this.syncs.findByIdForOrg(syncId, orgId);
-    if (!sync || sync.state !== 'pending') {
+    if (!sync || !wantsTry(sync)) {
       this.logger.log(
         buildBackendLog(CommerceOutcomeSyncProcessor.name, {
           action: 'commerce-outcome-sync-retry',

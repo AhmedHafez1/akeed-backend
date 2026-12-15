@@ -12,9 +12,13 @@ export const COMMON_COMMERCE_OUTCOME_ACTIONS = [
 ] as const;
 
 export const CUSTOMER_STORE_CANCELLATION = 'customer_store_cancellation';
+/** Keeps the store's marker for unread customer messages in step with Akeed. */
+export const CUSTOMER_MESSAGE_RECONCILIATION =
+  'customer_message_reconciliation';
 export const COMMERCE_OUTCOME_ACTIONS = [
   ...COMMON_COMMERCE_OUTCOME_ACTIONS,
   CUSTOMER_STORE_CANCELLATION,
+  CUSTOMER_MESSAGE_RECONCILIATION,
 ] as const;
 export type CommerceOutcomeAction = (typeof COMMERCE_OUTCOME_ACTIONS)[number];
 
@@ -66,6 +70,13 @@ export interface CommerceOutcomeAdapterRequest extends CommerceOutcomeDispatchCo
   connection: CommerceOutcomeConnection;
   /** Read from Akeed immediately before reconciling its own platform markers. */
   changeRequestState?: ChangeRequestPlatformState;
+  /** Read from Akeed immediately before reconciling the unread-message marker. */
+  customerMessageState?: CustomerMessagePlatformState;
+}
+
+export interface CustomerMessagePlatformState {
+  /** At least one customer message on the order is still unread. */
+  unread: boolean;
 }
 
 export interface ChangeRequestPlatformState {

@@ -55,6 +55,9 @@ function setup(depositsEnabled = false) {
     }),
   });
   const receipts = { admit: jest.fn().mockResolvedValue('matched') };
+  const markers = {
+    requestForMessages: jest.fn().mockResolvedValue(undefined),
+  };
   const router = new MetaWebhookRoutingService(
     config,
     connections as never,
@@ -63,6 +66,8 @@ function setup(depositsEnabled = false) {
     templates as never,
     lifecycle as never,
     receipts as never,
+    undefined,
+    markers as never,
   );
   return {
     connections,
@@ -72,6 +77,7 @@ function setup(depositsEnabled = false) {
     lifecycle,
     router,
     receipts,
+    markers,
   };
 }
 function payload(
@@ -267,6 +273,27 @@ describe('signed Meta webhook routing', () => {
     await s.router.process(safe);
     expect(safe.toString()).not.toContain('hello-private');
     expect(s.messages.processIncomingOrThrow).not.toHaveBeenCalled();
+  });
+
+  it('asks for the unread-message marker of retained customer text', async () => {
+    const s = setup();
+    await s.router.process(
+      await s.router.prepare(payload('messages', { messages: [message] })),
+    );
+    expect(s.markers.requestForMessages).toHaveBeenCalledWith(['incoming-1']);
+  });
+
+  it('asks for no marker when the text was not kept', async () => {
+    const s = setup();
+    s.customers.admit.mockResolvedValue({
+      allowed: true,
+      retainText: false,
+      verificationId: null,
+    } as never);
+    await s.router.process(
+      await s.router.prepare(payload('messages', { messages: [message] })),
+    );
+    expect(s.markers.requestForMessages).toHaveBeenCalledWith([]);
   });
 
   it('drops foreign messages before any reply handler runs', async () => {

@@ -4515,7 +4515,7 @@ export const commerceOutcomeSyncs = pgTable(
     ),
     check(
       'commerce_outcome_syncs_action_check',
-      sql`${table.action} = ANY (ARRAY['customer_confirmation'::text, 'customer_cancellation'::text, 'merchant_no_reply_cancellation'::text, 'merchant_cancellation_tagging'::text, 'automatic_no_reply_tagging'::text, 'automatic_no_whatsapp_tagging'::text, 'automatic_no_reply_cancellation'::text, 'change_request_reconciliation'::text])`,
+      sql`${table.action} = ANY (ARRAY['customer_confirmation'::text, 'customer_cancellation'::text, 'merchant_no_reply_cancellation'::text, 'merchant_cancellation_tagging'::text, 'automatic_no_reply_tagging'::text, 'automatic_no_whatsapp_tagging'::text, 'automatic_no_reply_cancellation'::text, 'change_request_reconciliation'::text, 'customer_message_reconciliation'::text])`,
     ),
     check(
       'commerce_outcome_syncs_state_check',

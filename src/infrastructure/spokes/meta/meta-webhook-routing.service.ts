@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { readDepositRequestsConfig } from '../../../shared/config/deposit-requests.config';
 import { readCustomerInquiryConfig } from '../../../shared/config/customer-inquiry.config';
@@ -13,6 +13,7 @@ import {
 } from '../../database/repositories/customer-messages.repository';
 import { WhatsappConnectionsRepository } from '../../database/repositories/whatsapp-connections.repository';
 import { ConnectionLifecycleService } from '../../../modules/whatsapp-sender/connection-lifecycle.service';
+import { CustomerMessageMarkerService } from '../../../modules/commerce-outcomes/customer-message-marker.service';
 import { buildBackendLog } from '../../../shared/logging/backend-log.util';
 import { readWhatsappTemplateConfig } from '../../../shared/config/whatsapp-template.config';
 import {
@@ -63,6 +64,7 @@ export class MetaWebhookRoutingService {
     private readonly lifecycle: ConnectionLifecycleService,
     private readonly depositReceipts?: DepositReceiptsRepository,
     private readonly depositMedia?: MetaDepositMediaService,
+    @Optional() private readonly markers?: CustomerMessageMarkerService,
   ) {}
 
   /** Drops unrelated content before durable persistence, retaining original dedupe identities. */
@@ -302,6 +304,7 @@ export class MetaWebhookRoutingService {
           }
           const bindings: Record<string, string> = {};
           const admitted: WhatsAppMessageDto[] = [];
+          const retainedIds: string[] = [];
           if (receiver)
             for (const item of Array.isArray(value.messages)
               ? value.messages
@@ -322,10 +325,14 @@ export class MetaWebhookRoutingService {
                 continue;
               }
               if (!admission.retainText) message.text = undefined;
+              else if (message.id) retainedIds.push(message.id);
               if (message.id && admission.verificationId)
                 bindings[message.id] = admission.verificationId;
               admitted.push(message);
             }
+          // The text was stored before this run, so a later failure here still
+          // leaves the order marked; a retried run only asks again.
+          await this.markers?.requestForMessages(retainedIds);
           const statuses = await this.safeStatuses(
             value.statuses,
             receiver,

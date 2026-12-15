@@ -1,5 +1,6 @@
 import { CustomerInquiriesRepository } from '../src/infrastructure/database/repositories/customer-inquiries.repository';
 import { CustomerMessagesController } from '../src/modules/verifications/customer-messages.controller';
+import { CustomerMessagesService } from '../src/modules/verifications/customer-messages.service';
 import { PhoneService } from '../src/shared/services/phone.service';
 import { customerRecipientHash } from '../src/shared/messaging/change-request-messaging';
 import {
@@ -96,6 +97,7 @@ describe('merchant webhook routing PostgreSQL contract', () => {
   const controller = new CustomerMessagesController(
     inquiries,
     new PhoneService(),
+    new CustomerMessagesService(inquiries),
   );
   async function inquiryFixture(
     own = false,

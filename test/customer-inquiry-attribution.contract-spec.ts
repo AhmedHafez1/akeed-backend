@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { creditUsageHarness } from './contracts/credit-usage-harness';
 import { CustomerInquiriesRepository } from '../src/infrastructure/database/repositories/customer-inquiries.repository';
 import {
@@ -12,6 +12,7 @@ import { MetaWebhookEventsRepository } from '../src/infrastructure/database/repo
 import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { WhatsappConnectionsRepository } from '../src/infrastructure/database/repositories/whatsapp-connections.repository';
 import {
+  commerceOutcomeSyncs,
   customerMessages,
   integrations,
   orders,
@@ -22,6 +23,19 @@ import { MetaWebhookEventsService } from '../src/infrastructure/spokes/meta/meta
 import { MetaWebhookRoutingService } from '../src/infrastructure/spokes/meta/meta-webhook-routing.service';
 import { WhatsAppWebhookService } from '../src/infrastructure/spokes/meta/whatsapp.webhook.service';
 import { CustomerMessagesController } from '../src/modules/verifications/customer-messages.controller';
+import { CustomerMessagesService } from '../src/modules/verifications/customer-messages.service';
+import { CommerceOutcomeSyncsRepository } from '../src/infrastructure/database/repositories/commerce-outcome-syncs.repository';
+import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
+import {
+  CUSTOMER_MESSAGE_TAG,
+  ShopifyOutcomeAdapter,
+} from '../src/infrastructure/spokes/shopify/services/shopify-outcome.adapter';
+import { CommerceOutcomeRegistryService } from '../src/modules/commerce-outcomes/commerce-outcome-registry.service';
+import { CommerceOutcomeSyncTracker } from '../src/modules/commerce-outcomes/commerce-outcome-sync-tracker.service';
+import { CommerceOutcomeSyncProcessor } from '../src/modules/commerce-outcomes/commerce-outcome-sync.processor';
+import { COMMERCE_OUTCOME_SYNC_JOB } from '../src/modules/commerce-outcomes/commerce-outcome-sync.constants';
+import type { OutcomeSyncRetry } from '../src/modules/commerce-outcomes/commerce-outcome-sync.producer';
+import { CustomerMessageMarkerService } from '../src/modules/commerce-outcomes/customer-message-marker.service';
 import { ConnectionLifecycleService } from '../src/modules/whatsapp-sender/connection-lifecycle.service';
 import { CUSTOMER_INQUIRY_CONFIG } from '../src/shared/config/customer-inquiry.config';
 import {
@@ -46,9 +60,62 @@ let nextNumber = 710000000000000;
 const customers = new CustomerMessagesRepository(h.db);
 const connections = new WhatsappConnectionsRepository(h.db as never);
 const inquiries = new CustomerInquiriesRepository(h.db);
+/** The store's tags per external order: Shopify's tagsAdd/tagsRemove semantics. */
+const storeTags = new Map<string, Set<string>>();
+const tagsOf = (externalOrderId: string) => {
+  if (!storeTags.has(externalOrderId))
+    storeTags.set(externalOrderId, new Set());
+  return storeTags.get(externalOrderId)!;
+};
+/** Lets a test hold a tag write open, as a slow Shopify call would. */
+let tagWriteGate: Promise<void> | null = null;
+const shopify = {
+  addOrderTag: jest.fn(async (_c: unknown, id: string, tag: string) => {
+    if (tagWriteGate) await tagWriteGate;
+    tagsOf(id).add(tag);
+  }),
+  removeOrderTags: jest.fn(async (_c: unknown, id: string, tags: string[]) => {
+    if (tagWriteGate) await tagWriteGate;
+    for (const tag of tags) tagsOf(id).delete(tag);
+  }),
+};
+const queuedTries: OutcomeSyncRetry[] = [];
+const syncs = new CommerceOutcomeSyncsRepository(h.db as never);
+const tracker = new CommerceOutcomeSyncTracker(syncs, {
+  scheduleRetry: (retry: OutcomeSyncRetry) => {
+    queuedTries.push(retry);
+    return Promise.resolve();
+  },
+} as never);
+const registry = new CommerceOutcomeRegistryService(
+  new OrdersRepository(h.db as never),
+  [new ShopifyOutcomeAdapter(shopify as never)],
+  tracker,
+  undefined,
+  inquiries,
+);
+const markers = new CustomerMessageMarkerService(inquiries, registry, tracker);
+const outcomeWorker = new CommerceOutcomeSyncProcessor(
+  syncs,
+  registry,
+  markers,
+);
+/** Runs every queued try, as the outcome-sync worker would. */
+async function drainTries() {
+  for (let run = 0; queuedTries.length && run < 50; run++) {
+    const retry = queuedTries.shift()!;
+    await outcomeWorker.process({
+      id: `try-${run}`,
+      name: COMMERCE_OUTCOME_SYNC_JOB,
+      data: { syncId: retry.syncId, orgId: retry.orgId },
+    } as never);
+  }
+  expect(queuedTries).toEqual([]);
+}
 const controller = new CustomerMessagesController(
   inquiries,
   new PhoneService(),
+  new CustomerMessagesService(inquiries, markers),
 );
 const hub = { finalizeVerification: jest.fn().mockResolvedValue(undefined) };
 const nudges = {
@@ -92,6 +159,9 @@ const router = new MetaWebhookRoutingService(
     { requestHealth: jest.fn() } as never,
     { emit: jest.fn() },
   ),
+  undefined,
+  undefined,
+  markers,
 );
 const jobs: { data: { eventId: string } }[] = [];
 const durable = new MetaWebhookEventsService(
@@ -285,10 +355,7 @@ describe('customer inquiry attribution through the Meta webhook pipeline', () =>
     for (const level of ['log', 'warn', 'error'] as const)
       jest.spyOn(Logger.prototype, level).mockImplementation();
   });
-  afterAll(async () => {
-    jest.restoreAllMocks();
-    await h.teardown();
-  });
+  afterAll(() => jest.restoreAllMocks());
   beforeEach(() => {
     jest.clearAllMocks();
     freshCustomer();
@@ -532,5 +599,169 @@ describe('customer inquiry attribution through the Meta webhook pipeline', () =>
       'Is cash accepted?',
     ]);
     expect(hub.finalizeVerification).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** One disposable schema serves both suites; it is set up by the first. */
+afterAll(() => h.teardown());
+
+describe('unread customer message tag on the Shopify order', () => {
+  beforeAll(() => {
+    for (const level of ['log', 'warn', 'error'] as const)
+      jest.spyOn(Logger.prototype, level).mockImplementation();
+  });
+  afterAll(() => jest.restoreAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    freshCustomer();
+    queuedTries.splice(0);
+  });
+
+  /** A Shopify store with a confirmation sent, and a merchant tag on the order. */
+  async function shopifyOrder() {
+    const s = await store(true);
+    await h.db
+      .update(integrations)
+      .set({
+        platformStoreUrl: `synthetic-${s.source.integrationId}.myshopify.com`,
+        accessToken: 'synthetic-token',
+      })
+      .where(eq(integrations.id, s.source.integrationId));
+    const sent = await order(s);
+    const [row] = await h.db
+      .select({ id: orders.id, externalOrderId: orders.externalOrderId })
+      .from(orders)
+      .innerJoin(verifications, eq(verifications.orderId, orders.id))
+      .where(eq(verifications.id, sent.verificationId));
+    tagsOf(row.externalOrderId).add('Merchant: VIP');
+    return { s, sent, orderId: row.id, tags: tagsOf(row.externalOrderId) };
+  }
+  const read = async (
+    s: Store,
+    verificationId: string,
+    ...messages: Message[]
+  ) => {
+    const ids: string[] = [];
+    for (const message of messages) ids.push((await rows(message.id))[0].id);
+    await controller.markRead(viewer(s.orgId), verificationId, {
+      message_ids: ids,
+    });
+  };
+  const markerRow = async (orderId: string) =>
+    (
+      await h.db
+        .select()
+        .from(commerceOutcomeSyncs)
+        .where(
+          and(
+            eq(commerceOutcomeSyncs.orderId, orderId),
+            eq(commerceOutcomeSyncs.action, 'customer_message_reconciliation'),
+          ),
+        )
+    )[0];
+
+  it('follows the unread count and keeps the merchant tags', async () => {
+    const { s, sent, orderId, tags } = await shopifyOrder();
+    const first = await deliver(s.route, text('Where is my order?'));
+    await drainTries();
+    expect([...tags].sort()).toEqual([CUSTOMER_MESSAGE_TAG, 'Merchant: VIP']);
+
+    const second = await deliver(s.route, text('Any news?'));
+    await drainTries();
+    await read(s, sent.verificationId, first);
+    await drainTries();
+    expect(tags.has(CUSTOMER_MESSAGE_TAG)).toBe(true);
+
+    await read(s, sent.verificationId, second);
+    await drainTries();
+    expect([...tags]).toEqual(['Merchant: VIP']);
+
+    await deliver(s.route, text('Hello again'));
+    await drainTries();
+    expect([...tags].sort()).toEqual([CUSTOMER_MESSAGE_TAG, 'Merchant: VIP']);
+    expect(await markerRow(orderId)).toMatchObject({
+      state: 'succeeded',
+      desiredRevision: 'unread',
+    });
+  });
+
+  it('writes nothing again when a repeat finds the store already current', async () => {
+    const { s } = await shopifyOrder();
+    await deliver(s.route, text('Where is my order?'));
+    await drainTries();
+    shopify.addOrderTag.mockClear();
+    await deliver(s.route, text('Still waiting'));
+    await drainTries();
+    expect(shopify.addOrderTag).not.toHaveBeenCalled();
+  });
+
+  it('ends on the latest state when a read lands during a tag write', async () => {
+    const { s, sent, tags } = await shopifyOrder();
+    let release!: () => void;
+    tagWriteGate = new Promise((resolve) => (release = resolve));
+    const message = await deliver(s.route, text('Where is my order?'));
+    const slow = drainTries();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The add is in flight; the merchant reads meanwhile.
+    await h.db
+      .update(customerMessages)
+      .set({ merchantReadAt: new Date().toISOString() })
+      .where(eq(customerMessages.providerMessageId, message.id));
+    // Its own request meets the busy lease and queues a follow-up.
+    await markers.request(s.orgId, [sent.verificationId], 'read');
+    tagWriteGate = null;
+    release();
+    await slow;
+    await drainTries();
+    expect([...tags]).toEqual(['Merchant: VIP']);
+  });
+
+  it('backfills existing unread orders and removes the tag after expiry', async () => {
+    const { s, orderId, tags } = await shopifyOrder();
+    const message = await deliver(s.route, text('Where is my order?'));
+    // As before this release: the message exists, the store never heard of it.
+    queuedTries.splice(0);
+    tags.delete(CUSTOMER_MESSAGE_TAG);
+    await h.db
+      .delete(commerceOutcomeSyncs)
+      .where(eq(commerceOutcomeSyncs.orderId, orderId));
+
+    await markers.sweep();
+    await drainTries();
+    expect(tags.has(CUSTOMER_MESSAGE_TAG)).toBe(true);
+
+    await h.db
+      .update(customerMessages)
+      .set({ expiresAt: new Date(Date.now() - 1000).toISOString() })
+      .where(eq(customerMessages.providerMessageId, message.id));
+    await h.db
+      .update(commerceOutcomeSyncs)
+      .set({ updatedAt: new Date(Date.now() - 10 * 60_000).toISOString() })
+      .where(eq(commerceOutcomeSyncs.orderId, orderId));
+    await markers.sweep();
+    await drainTries();
+    expect([...tags]).toEqual(['Merchant: VIP']);
+    expect(await markerRow(orderId)).toMatchObject({
+      state: 'succeeded',
+      desiredRevision: 'read',
+    });
+  });
+
+  it('leaves stores that cannot carry the tag alone', async () => {
+    const { s, orderId, tags } = await shopifyOrder();
+    await deliver(s.route, text('Where is my order?'));
+    queuedTries.splice(0);
+    tags.delete(CUSTOMER_MESSAGE_TAG);
+    await h.db
+      .delete(commerceOutcomeSyncs)
+      .where(eq(commerceOutcomeSyncs.orderId, orderId));
+    await h.db
+      .update(integrations)
+      .set({ platformType: 'woocommerce' })
+      .where(eq(integrations.id, s.source.integrationId));
+    await markers.sweep();
+    await drainTries();
+    expect(tags.has(CUSTOMER_MESSAGE_TAG)).toBe(false);
+    expect(await markerRow(orderId)).toBeUndefined();
   });
 });

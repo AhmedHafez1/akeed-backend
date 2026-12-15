@@ -746,8 +746,9 @@ Cross-midnight windows are supported (e.g., 21:00–09:00).
 
 **Order tagging:**
 
-- `addOrderTag(integration, externalOrderId, tag)` — GraphQL `tagsAdd` mutation.
-- Tags used: `Akeed: Verified`, `Akeed: Canceled`, `Akeed: No Reply`, `Akeed: WhatsApp Undeliverable`.
+- `addOrderTag(integration, externalOrderId, tag)` — GraphQL `tagsAdd` mutation; `removeOrderTags(integration, externalOrderId, tags)` — GraphQL `tagsRemove`. Both name only Akeed's own tags, so the merchant's other tags are never touched.
+- Status tags: `Akeed: Verified`, `Akeed: Canceled`, `Akeed: No Reply`, `Akeed: WhatsApp Undeliverable`, `Akeed: Change Requested`. Deposit tags: `Akeed: Waiting for deposit`, `Akeed: Receipt to review`, `Akeed: Deposit Not Paid`, `Akeed: Deposit Received`.
+- `Akeed: Customer Message` marks an order with at least one unread customer message, as the Akeed inbox counts them (`customer_messages.merchant_read_at IS NULL` inside the inquiry visibility rules). The `customer_message_reconciliation` outcome action holds no add or remove: each try reads the unread state just before writing, under the per-order lease that change-request reconciliation also uses, and reads it again afterwards to queue another try if it changed. A stored inbound inquiry and a merchant read each queue a try on the `commerce-outcome-sync` queue. A sweep every 10 minutes (`customer-message-marker.sweep`, up to 200 orders a run) tags unread orders that were never synced, removes the tag when messages were read, expired or redacted, and requeues lost or old failed tries. Its first runs after a release are the backfill. Status reconciliation never removes this tag.
 
 **Order cancellation:**
 
