@@ -5,7 +5,10 @@ import {
   buildBackendLog,
   normalizeError,
 } from '../../../../shared/logging/backend-log.util';
+import { isPaidBillingPlan } from '../../../../shared/billing/billing-plan';
+import { resolvePaidPeriodEndAt } from '../../../../shared/billing/paid-through.policy';
 import { isSubscriptionCancellation } from '../../../../shared/billing/subscription-renewal.policy';
+import type { ActiveSubscription } from '../../../../shared/ports/subscription-billing.port';
 import { IntegrationsRepository } from '../../../database/repositories/integrations.repository';
 import { ShopifyBillingAdapter } from '../services/shopify-billing.adapter';
 import { ShopifyBillingWebhookService } from '../services/shopify-billing-webhook.service';
@@ -228,6 +231,10 @@ export class ShopifySubscriptionSyncService {
               sub.id !== subscriptionId && normalize(sub.status) === 'active',
           );
           if (live?.length) {
+            if (await this.moveToFreePlan(current, subscriptionId, live)) {
+              summary.corrected += 1;
+              continue;
+            }
             summary.held += 1;
             this.logger.warn(
               buildBackendLog(ShopifySubscriptionSyncService.name, {
@@ -239,6 +246,7 @@ export class ShopifySubscriptionSyncService {
                 storedSubscriptionId: subscriptionId,
                 storedSubscriptionStatus: remoteStatus,
                 activeSubscriptionIds: live.map((sub) => sub.id).join(','),
+                activeSubscriptionsFree: live.every((sub) => sub.isFree),
               }),
             );
             continue;
@@ -313,5 +321,54 @@ export class ShopifySubscriptionSyncService {
       }),
     );
     return summary;
+  }
+
+  /**
+   * A paying store whose replacement subscription is free has left its paid
+   * plan: it keeps the period Shopify already charged, then the plan stops.
+   */
+  private async moveToFreePlan(
+    store: NonNullable<
+      Awaited<ReturnType<IntegrationsRepository['findByPlatformDomain']>>
+    >,
+    subscriptionId: string,
+    live: ActiveSubscription[],
+  ): Promise<boolean> {
+    if (
+      !live.every((sub) => sub.isFree) ||
+      normalize(store.billingStatus) !== 'active' ||
+      !isPaidBillingPlan(store.billingPlanId) ||
+      !store.billingActivatedAt
+    )
+      return false;
+
+    // Measured from the switch, not from now, so a late read adds no period.
+    const switchedAt = new Date(live[0].createdAt ?? Date.now());
+    const paidThroughAt = resolvePaidPeriodEndAt(
+      store.billingActivatedAt,
+      switchedAt,
+    );
+    if (
+      !paidThroughAt ||
+      !(await this.integrationsRepo.endShopifySubscriptionForFreePlan(
+        store,
+        subscriptionId,
+        paidThroughAt,
+      ))
+    )
+      return false;
+
+    this.logger.log(
+      buildBackendLog(ShopifySubscriptionSyncService.name, {
+        action: 'shopify-subscription-reconcile.moved-to-free',
+        outcome: 'success',
+        orgId: store.orgId,
+        integrationId: store.id,
+        shopDomain: store.platformStoreUrl,
+        billingPlanId: store.billingPlanId,
+        paidThroughAt,
+      }),
+    );
+    return true;
   }
 }

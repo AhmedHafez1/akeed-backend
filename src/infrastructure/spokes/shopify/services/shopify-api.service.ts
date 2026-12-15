@@ -17,6 +17,7 @@ import {
   type AppSubscriptionCreateResponse,
   type AppSubscriptionLineItemsResponse,
   type AppSubscriptionStatusResponse,
+  type ActiveAppSubscriptionNode,
   type ActiveAppSubscriptionsResponse,
   type AppUsageRecordCreateResponse,
   buildSubscriptionLineItems,
@@ -57,6 +58,7 @@ import {
   toOrderGid,
   validateUsageBillingPayload,
 } from './shopify-api.service.helpers';
+import type { ActiveSubscription } from '../../../../shared/ports/subscription-billing.port';
 import {
   ShopifyCredentialService,
   type ShopifyAccessToken,
@@ -76,6 +78,23 @@ interface CreateRecurringApplicationChargeInput {
   test: boolean;
   replaceImmediately?: boolean;
   trialDays?: number;
+}
+
+/** Anything unknown (a usage charge, a missing price) counts as paid. */
+function isFreeSubscription(node: ActiveAppSubscriptionNode): boolean {
+  const lines = node.lineItems ?? [];
+  return (
+    lines.length > 0 &&
+    lines.every((line) => {
+      const pricing = line.plan?.pricingDetails;
+      const amount = pricing?.price?.amount;
+      return (
+        pricing?.__typename === 'AppRecurringPricing' &&
+        amount !== undefined &&
+        Number(amount) === 0
+      );
+    })
+  );
 }
 
 interface AppSubscriptionStatusResult {
@@ -498,7 +517,7 @@ export class ShopifyApiService {
   /** The subscriptions Shopify currently bills this installation for. */
   async listActiveAppSubscriptions(
     integration: CommerceOutcomeConnection,
-  ): Promise<AppSubscriptionStatusResult[]> {
+  ): Promise<ActiveSubscription[]> {
     const response = await this.executeGraphql<ActiveAppSubscriptionsResponse>(
       integration,
       GET_ACTIVE_APP_SUBSCRIPTIONS_QUERY,
@@ -516,7 +535,16 @@ export class ShopifyApiService {
     }
 
     return (installation.activeSubscriptions ?? []).flatMap((node) =>
-      node.id && node.status ? [{ id: node.id, status: node.status }] : [],
+      node.id && node.status
+        ? [
+            {
+              id: node.id,
+              status: node.status,
+              ...(node.createdAt ? { createdAt: node.createdAt } : {}),
+              isFree: isFreeSubscription(node),
+            },
+          ]
+        : [],
     );
   }
 

@@ -156,11 +156,15 @@ Test mode is enabled in non-production environments via `SHOPIFY_BILLING_TEST_MO
 | `frozen`       | Shopify froze the subscription (e.g. payment failure). |            No             |
 | `expired`      | Subscription expired without renewal.                  |            No             |
 | `cancelled`    | Merchant or system canceled the subscription.          |            No             |
-| `paid_through` | Paid plan resumed after a reinstall, no subscription.  | Only while `paid_through_at` is in the future |
+| `paid_through` | Paid days left after the subscription ended.           | Only while `paid_through_at` is in the future |
 | `error`        | Billing initiation failed (e.g. Shopify API error).    |            No             |
 | `null`         | No billing activity yet.                               |            No             |
 
 Only `active`, `not_required` and a live `paid_through` allow verification sends. This is enforced by `isBillingStatusActive(status, paidThroughAt)` in `shared/utils/billing.util.ts`; a `paid_through` status without its date fails closed. Expiry is checked at read time, not by a job: once `paid_through_at` passes, `effectiveBillingStatus()` / `effectiveBillingStatusSql()` read the store as `cancelled` everywhere (entitlement, plans, onboarding state, admin health and lists, tips audiences), so the store is planless and is asked to subscribe, exactly as after a cancel. The stored row keeps `paid_through`.
+
+### Paid plan replaced by a free subscription
+
+When reconciliation finds a store's subscription cancelled but another one active, it holds the store unchanged (`shopify-subscription-reconcile.held`), so a paid plan change whose callback never ran does not block a paying store. If every active subscription is free (a zero recurring price and no other charge), the store has left its paid plan: an `active` paid store becomes `paid_through` with no subscription, and `paid_through_at` is the end of the 30-day period running when the free subscription was created (its first charge, if still in trial). Logged as `shopify-subscription-reconcile.moved-to-free`.
 
 ### Paid-through resume (uninstall and reinstall)
 
@@ -402,7 +406,7 @@ Shopify sends `app_subscriptions/update` webhooks when subscription status chang
 | `billing_activated_at`      | timestamptz                          | When the current subscription was activated. Anchors billing period. |
 | `billing_canceled_at`       | timestamptz                          | When the subscription was canceled/declined.                         |
 | `billing_status_updated_at` | timestamptz                          | Last time billing status changed.                                    |
-| `paid_through_at`           | timestamptz                          | End of the paid period a store left at uninstall; drives `paid_through`. |
+| `paid_through_at`           | timestamptz                          | End of the paid period left at uninstall or a free switch; drives `paid_through`. |
 
 ### `integration_monthly_usage`
 

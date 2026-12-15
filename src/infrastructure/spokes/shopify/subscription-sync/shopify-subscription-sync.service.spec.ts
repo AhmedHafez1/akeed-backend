@@ -36,6 +36,7 @@ function setup(stores: Array<Record<string, unknown>>) {
         stores.find((store) => store.platformStoreUrl === domain) ?? undefined,
     ),
     reconcileShopifySubscriptionStatus: jest.fn().mockResolvedValue(true),
+    endShopifySubscriptionForFreePlan: jest.fn().mockResolvedValue(true),
   };
   const billing = {
     getAppSubscriptionStatus: jest.fn(),
@@ -107,6 +108,91 @@ describe('ShopifySubscriptionSyncService', () => {
       integrationsRepo.reconcileShopifySubscriptionStatus,
     ).not.toHaveBeenCalled();
     expect(summary).toMatchObject({ checked: 1, corrected: 0, held: 1 });
+  });
+
+  const free = {
+    id: 'gid://shopify/AppSubscription/FREE',
+    status: 'ACTIVE',
+    createdAt: '2026-12-14T17:56:00Z',
+    isFree: true,
+  };
+
+  function cancelledWithReplacement(
+    store: Record<string, unknown>,
+    active: unknown[],
+  ) {
+    const context = setup([store]);
+    context.billing.getAppSubscriptionStatus.mockResolvedValue({
+      id: SUB,
+      status: 'CANCELLED',
+    });
+    context.billing.listActiveAppSubscriptions.mockResolvedValue(active);
+    return context;
+  }
+
+  it('keeps the charged period, then stops, when the replacement is free', async () => {
+    const store = makeStore({ billingActivatedAt: '2026-11-20T01:02:03Z' });
+    const { service, integrationsRepo } = cancelledWithReplacement(store, [
+      free,
+    ]);
+
+    const summary = await service.reconcileAll();
+
+    // The end of the period running at the switch, however late it is read.
+    expect(
+      integrationsRepo.endShopifySubscriptionForFreePlan,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'int-1' }),
+      SUB,
+      '2026-12-20T01:02:03.000Z',
+    );
+    expect(
+      integrationsRepo.reconcileShopifySubscriptionStatus,
+    ).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ checked: 1, corrected: 1, held: 0 });
+  });
+
+  it('ends the plan at the first charge for a subscription still in trial', async () => {
+    const { service, integrationsRepo } = cancelledWithReplacement(
+      makeStore({ billingActivatedAt: '2026-12-18T00:00:00Z' }),
+      [free],
+    );
+
+    await service.reconcileAll();
+
+    expect(
+      integrationsRepo.endShopifySubscriptionForFreePlan,
+    ).toHaveBeenCalledWith(expect.anything(), SUB, '2026-12-18T00:00:00.000Z');
+  });
+
+  it.each([
+    ['one replacement is paid', {}, [free, { ...free, isFree: false }]],
+    ['the store is already blocked', { billingStatus: 'cancelled' }, [free]],
+    ['the store has no activation date', { billingActivatedAt: null }, [free]],
+  ])('still holds the store when %s', async (_case, overrides, active) => {
+    const { service, integrationsRepo } = cancelledWithReplacement(
+      makeStore(overrides),
+      active,
+    );
+
+    const summary = await service.reconcileAll();
+
+    expect(
+      integrationsRepo.endShopifySubscriptionForFreePlan,
+    ).not.toHaveBeenCalled();
+    expect(summary).toMatchObject({ held: 1, corrected: 0 });
+  });
+
+  it('holds the store when billing changed during the read', async () => {
+    const { service, integrationsRepo } = cancelledWithReplacement(
+      makeStore(),
+      [free],
+    );
+    integrationsRepo.endShopifySubscriptionForFreePlan.mockResolvedValue(false);
+
+    const summary = await service.reconcileAll();
+
+    expect(summary).toMatchObject({ held: 1, corrected: 0 });
   });
 
   it.each(['cancelled', 'canceled'])(

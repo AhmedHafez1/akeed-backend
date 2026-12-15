@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { shopifyError } from '../shopify.errors';
 import { ShopifyApiService } from './shopify-api.service';
 import type {
+  ActiveSubscription,
   BillingConnection,
   CreateSubscriptionInput,
   SubscriptionBillingPort,
@@ -38,7 +39,7 @@ export class ShopifyBillingAdapter implements SubscriptionBillingPort {
 
   async listActiveAppSubscriptions(
     integration: BillingConnection,
-  ): Promise<SubscriptionStatusResult[]> {
+  ): Promise<ActiveSubscription[]> {
     this.assertShopify(integration);
     return this.api.listActiveAppSubscriptions(integration);
   }

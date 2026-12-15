@@ -294,10 +294,59 @@ describe('ShopifyApiService active subscriptions', () => {
     await expect(
       service.listActiveAppSubscriptions(integration),
     ).resolves.toEqual([
-      { id: 'gid://shopify/AppSubscription/2', status: 'ACTIVE' },
+      {
+        id: 'gid://shopify/AppSubscription/2',
+        status: 'ACTIVE',
+        isFree: false,
+      },
     ]);
     const [, body] = post.mock.calls[0] as [string, { query: string }];
     expect(body.query).toBe(GET_ACTIVE_APP_SUBSCRIPTIONS_QUERY);
+  });
+
+  const recurring = (amount: string) => ({
+    plan: {
+      pricingDetails: {
+        __typename: 'AppRecurringPricing',
+        price: { amount },
+      },
+    },
+  });
+  const usage = {
+    plan: { pricingDetails: { __typename: 'AppUsagePricing' } },
+  };
+
+  it.each([
+    ['a zero recurring price', [recurring('0.0')], true],
+    ['a paid recurring price', [recurring('12.99')], false],
+    ['a zero price with a usage charge', [recurring('0.0'), usage], false],
+    ['no line items', [], false],
+  ])('reads %s', async (_case, lineItems, isFree) => {
+    const { service } = setup({
+      data: {
+        currentAppInstallation: {
+          activeSubscriptions: [
+            {
+              id: 'gid://shopify/AppSubscription/2',
+              status: 'ACTIVE',
+              createdAt: '2026-12-14T17:56:00Z',
+              lineItems,
+            },
+          ],
+        },
+      },
+    });
+
+    await expect(
+      service.listActiveAppSubscriptions(integration),
+    ).resolves.toEqual([
+      {
+        id: 'gid://shopify/AppSubscription/2',
+        status: 'ACTIVE',
+        createdAt: '2026-12-14T17:56:00Z',
+        isFree,
+      },
+    ]);
   });
 
   it('fails rather than report no subscriptions when Shopify omits the installation', async () => {

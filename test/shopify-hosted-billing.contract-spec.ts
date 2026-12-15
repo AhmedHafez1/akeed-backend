@@ -392,4 +392,40 @@ describe('Shopify App Pricing billing PostgreSQL contract', () => {
       repo.updateLegacyShopifyBilling(hosted, { billingPlanId: 'pro' }),
     ).resolves.toBeUndefined();
   });
+
+  it('ends a paid subscription replaced by a free one, only for the row as read', async () => {
+    const store = await insertStore({
+      billing_plan_id: 'basic',
+      shopify_subscription_id: 'gid://shopify/AppSubscription/1',
+      shopify_hosted_checkout_pending: true,
+    });
+    const paidThroughAt = '2027-01-01T00:00:00.000Z';
+    const end = (row: typeof store) =>
+      repo.endShopifySubscriptionForFreePlan(
+        row,
+        'gid://shopify/AppSubscription/1',
+        paidThroughAt,
+      );
+
+    await expect(end({ ...store, orgId: randomUUID() })).resolves.toBe(false);
+    await expect(
+      end({ ...store, billingStatusUpdatedAt: '2026-09-01T00:00:00.000Z' }),
+    ).resolves.toBe(false);
+    await expect(end(store)).resolves.toBe(true);
+    await expect(end(store)).resolves.toBe(false);
+
+    const saved = await repo.findById(store.id);
+    expect(saved).toMatchObject({
+      billingPlanId: 'basic',
+      billingStatus: 'paid_through',
+      shopifySubscriptionId: null,
+      shopifyHostedCheckoutPending: false,
+    });
+    expect(Date.parse(saved?.paidThroughAt ?? '')).toBe(
+      Date.parse(paidThroughAt),
+    );
+    expect(Date.parse(saved?.billingActivatedAt ?? '')).toBe(
+      Date.parse(store.billingActivatedAt ?? ''),
+    );
+  });
 });
