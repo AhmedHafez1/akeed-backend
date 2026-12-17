@@ -6,6 +6,7 @@ const meta = {
   WA_VERIFY_TOKEN: 'verify',
   META_APP_SECRET: 'a-real-secret',
   FREE_PLAN_CLAIM_PHONE_KEY: 'k'.repeat(32),
+  CUSTOMER_PHONE_HASH_KEY: 'c'.repeat(32),
 };
 
 describe('validateEnv', () => {
@@ -45,6 +46,35 @@ describe('validateEnv', () => {
     expect(() =>
       validateEnv({ ...base, ...meta, FREE_PLAN_CLAIM_PHONE_KEY: 'short' }),
     ).toThrow(/FREE_PLAN_CLAIM_PHONE_KEY must be at least 32/);
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'development',
+        DATABASE_URL: 'postgres://localhost/db',
+        ...withoutKey,
+      }),
+    ).not.toThrow();
+  });
+
+  it('requires its own customer phone hash key of at least 32 characters when deployed', () => {
+    const withoutKey: Record<string, string> = { ...meta };
+    delete withoutKey.CUSTOMER_PHONE_HASH_KEY;
+    const base = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://localhost/db',
+    };
+    expect(() => validateEnv({ ...base, ...withoutKey })).toThrow(
+      /CUSTOMER_PHONE_HASH_KEY is required/,
+    );
+    expect(() =>
+      validateEnv({ ...base, ...meta, CUSTOMER_PHONE_HASH_KEY: 'short' }),
+    ).toThrow(/CUSTOMER_PHONE_HASH_KEY must be at least 32/);
+    expect(() =>
+      validateEnv({
+        ...base,
+        ...meta,
+        CUSTOMER_PHONE_HASH_KEY: meta.FREE_PLAN_CLAIM_PHONE_KEY,
+      }),
+    ).toThrow(/must differ from FREE_PLAN_CLAIM_PHONE_KEY/);
     expect(() =>
       validateEnv({
         NODE_ENV: 'development',

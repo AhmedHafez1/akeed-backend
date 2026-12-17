@@ -495,6 +495,14 @@ Akeed publishes the amount and currency to the Shopify order metafield `akeed.co
 
 **Switching it off.** A store's own switch stops new requests only: receipts still arrive and every decision works. With `DEPOSIT_REQUESTS_ENABLED=false`, new requests, receipt intake, deposit replies, automatic cancellation and order-change tracking stop, but waiting orders keep their records and the merchant can still accept (without a receipt), waive, confirm the handoff or cancel. `npm run test:contract:deposits` covers the release paths and this recovery; `npm run test:gate:e12` runs the deposit release gate.
 
+### Customer history
+
+Akeed keeps how each real order ended in `customer_order_outcomes`, one row per order, as the base for a later risk score. A row holds the confirmation status and its source, the confirm, cancel, no-reply and not-on-WhatsApp times, when the order was shipped, whether Akeed saw it canceled in the store when it shipped (`store_canceled_at`), the latest deposit state, and the order's total, currency and dates. Test orders, synthetic `akeed-test-` orders and orders with no phone are not recorded; an import that has not started sending has no confirmation yet, so it has no row.
+
+The customer is `phone_hash`: an HMAC-SHA256 of the phone's digits keyed by `CUSTOMER_PHONE_HASH_KEY`, plus the phone's country. The number itself is never stored there. Nothing reads the table in a merchant request yet; the confirmations list still counts a customer's orders live.
+
+The `customer-history-sync` queue runs every five minutes. Each run adds up to 10,000 confirmations that have no row, oldest first, reading from a day before the newest recorded one (this also filled in past orders), then refreshes in the database the rows of orders from the last 60 days whose outcome changed. Older rows keep what they had. A Shopify `customers/redact` deletes the erased orders' rows in the same transaction; the scrubbed orders have no phone, so the sync never adds them back. Store and organization deletes remove the rows through the order and confirmation foreign keys. `npm run test:contract:customer-history` covers the sync, the refresh window and both deletions.
+
 ## Merchant Controls
 
 Controls are edited from the Settings page and persisted on the `integrations` table through `PATCH /api/onboarding/settings`.
@@ -602,6 +610,7 @@ Primary tables:
 | `integrations`   | `platformType`, `platformStoreUrl`, `accessToken`, `isActive` (installation state), `storeName`, `defaultLanguage`, `codTemplateArKey`, `codTemplateEnKey`, `codTemplateUrKey`, `codTemplateEsKey`, `codTemplateFrKey` (with the old `codTemplateArVariant`, `codTemplateEnVariant` kept in step), `shippingCurrency`, `avgShippingCost`, `isAutoVerifyEnabled`, `billingPlanId`, `billingStatus` (entitlement state), `followUpEnabled`, `followUpDelayMinutes`, `escalationEnabled`, `escalationDelayMinutes`, `quietHoursEnabled`, `quietHoursStart`, `quietHoursEnd`, `timezone`, `sendDelayMinutes` |
 | `orders`         | `orgId`, `integrationId`, `externalOrderId`, `orderNumber`, `customerPhone`, `customerName`, `totalPrice`, `currency`, `paymentMethod`, `rawPayload`; source identity/deduplication is `(orgId, integrationId, externalOrderId)` and the database verifies integration ownership                                                                                                                                                                                               |
 | `verifications`  | `orgId`, `orderId`, `status`, `waMessageId`, `templateName`, `languageCode`, `attempts`, `lastSentAt`, `confirmedAt`, `canceledAt`, `deliveredAt`, `readAt`, `followUpSentAt`, `noReplyAt`, `followUpAttempts`, `merchantCanceledAt`, `cancellationSource`, `confirmationCycle`, `metadata`                                                                                                                                                                                                    |
+| `customer_order_outcomes` | `orgId`, `integrationId`, `orderId`, `verificationId`, `phoneHash`, `phoneCountry`, `orderTotal`, `orderCurrency`, `orderCreatedAt`, `status`, `confirmedAt`, `canceledAt`, `cancellationSource`, `shippedAt`, `storeCanceledAt`, `depositState`; one row per order, written only by the customer history sync |
 | `usage_alerts`   | `orgId`, `integrationId`, `kind` (`plan_usage`, `credit_balance`), `level`, `cycleKey`, `emailStatus`, `emailError`, `sentAt`, `resolvedAt`; one row per alert, deduplicated by a unique index per billing period (plans) or per open incident (credits) |
 | `webhook_events` | `platform`, `jobType`, `idempotencyKey`, `storeDomain`, `orgId`, `integrationId`, `status`, `rawPayload`, `attempts`, `lastError`, `processedAt`                                                                                                                                                                                                                                                                                                                          |
 
@@ -611,6 +620,7 @@ Important constraints and indexes:
 - `idx_verifications_org_created_id` supports dashboard pagination.
 - `idx_verifications_org_created_status` supports dashboard status/date filtering.
 - `idx_verifications_wa_id` supports Meta status webhook lookup by `waMessageId`.
+- `idx_verifications_created_id` lets the customer history sync read new confirmations in creation order.
 - `idx_verifications_status_org_created` supports the blocked-order count, the recovery sweep and its oldest-first scan.
 - `webhook_events` has unique idempotency per platform webhook id.
 

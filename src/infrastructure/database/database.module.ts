@@ -65,6 +65,7 @@ import { CustomerInquiriesRepository } from './repositories/customer-inquiries.r
 import { CustomerMessagesRepository } from './repositories/customer-messages.repository';
 import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-reports.repository';
 import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-overage-authorizations.repository';
+import { CustomerOrderOutcomesRepository } from './repositories/customer-order-outcomes.repository';
 
 @Module({
   imports: [ConfigModule],
@@ -72,6 +73,7 @@ import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-o
     CreditUsageRepository,
     WhatsappSenderReadRepository,
     CustomerMessagesRepository,
+    CustomerOrderOutcomesRepository,
     CustomerInquiriesRepository,
     CreditAccountingRepository,
     PeriodicPlanAccounting,
@@ -138,6 +140,7 @@ import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-o
     WhatsappSenderReadRepository,
     WhatsappSenderAlertsRepository,
     CustomerMessagesRepository,
+    CustomerOrderOutcomesRepository,
     CustomerInquiriesRepository,
     CreditAccountingRepository,
     PeriodicPlanAccounting,

@@ -512,6 +512,8 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       'verification_change_request_events_request_fkey',
       'verification_change_request_effects_request_fkey',
       'customer_messages_verification_fkey',
+      'customer_order_outcomes_order_fkey',
+      'customer_order_outcomes_verification_fkey',
       'order_import_rows_batch_id_fkey',
       'commerce_outcome_syncs_order_id_fkey',
       'webhook_events_org_id_fkey',

@@ -212,6 +212,8 @@ beforeAll(async () => {
     tables.whatsappConnections,
     // Joined by the export for the Shipping columns.
     tables.verificationShippingNotifications,
+    // Customer redact removes the erased orders' history.
+    tables.customerOrderOutcomes,
   ])
     await scaffold(table);
   await client.unsafe(
