@@ -139,6 +139,7 @@ interface Seed {
   phone: string;
   total: string;
   isTest?: boolean;
+  currency?: string;
   createdAt?: string;
   verification: Partial<typeof tables.verifications.$inferInsert>;
 }
@@ -154,7 +155,7 @@ async function seed(row: Seed) {
     customerPhone: row.phone,
     customerName: 'Customer',
     totalPrice: row.total,
-    currency: 'USD',
+    currency: row.currency ?? 'USD',
     isTest: row.isTest ?? false,
     createdAt: row.createdAt ?? ago(DAY),
   });
@@ -220,6 +221,8 @@ beforeAll(async () => {
     `ALTER TABLE "verifications" DROP COLUMN "confirmation_source"`,
   );
   await migrate('0043_verification_confirmation_source.sql');
+  // The store's own refused-order cost, applied over the scaffold.
+  await migrate('0130_refused_order_cost.sql');
 
   for (const [orgId, integrationId, slug] of [
     [orgA, integrationA, 'shop-a'],
@@ -424,7 +427,7 @@ beforeAll(async () => {
       accountingModeFor: () => 'periodic_plan',
     } as never,
     new IntegrationsRepository(db as never, { get: () => undefined } as never),
-    {} as never,
+    new OrdersRepository(db),
     { supports: () => true } as never,
     { finalizeVerification } as never,
   );
@@ -773,6 +776,7 @@ describe('overview aggregate', () => {
       customerCanceled: 1,
       customerCanceledAfterSend: 1,
       needsAction: 5,
+      savedOrders: 1,
     });
   });
 
@@ -904,6 +908,13 @@ describe('overview aggregate', () => {
       renew_plan_id: null,
       reset_at: '2026-11-01T00:00:00.000Z',
     });
+    // USD has no default cost and the store set none.
+    expect(overview.savings).toEqual({
+      orders: 1,
+      cost: null,
+      amount: null,
+      currency: 'USD',
+    });
     // Two customer replies are too few to call a typical time.
     expect(overview.reply_time).toEqual({ median_seconds: null, replies: 2 });
     expect(overview.needs_action.count).toBe(5);
@@ -951,6 +962,116 @@ describe('overview aggregate', () => {
     });
     expect(overview.funnel.sent).toEqual({ count: 0, percent_of_sent: null });
     expect(overview.needs_action).toEqual({ count: 0, items: [] });
+  });
+});
+
+describe('money saved', () => {
+  const orgSaved = randomUUID();
+  const integrationSaved = randomUUID();
+
+  beforeAll(async () => {
+    await db
+      .insert(tables.organizations)
+      .values({ id: orgSaved, name: 'shop-saved', slug: 'shop-saved' });
+    await db.insert(tables.integrations).values({
+      id: integrationSaved,
+      orgId: orgSaved,
+      platformType: 'shopify',
+      platformStoreUrl: 'shop-saved.myshopify.com',
+      isActive: true,
+      timezone: 'UTC',
+    });
+    const store = { orgId: orgSaved, integrationId: integrationSaved };
+    const canceled = (
+      orderNumber: string,
+      cancellationSource: string,
+      extra: Partial<Seed> = {},
+    ) =>
+      seed({
+        ...store,
+        id: randomUUID(),
+        orderNumber,
+        phone: `+2010000005${orderNumber.slice(-2)}`,
+        total: '400.00',
+        currency: 'EGP',
+        verification: {
+          status: 'canceled',
+          canceledAt: ago(HOUR),
+          cancellationSource,
+        },
+        ...extra,
+      });
+    await canceled('5001', 'customer');
+    await canceled('5002', 'automatic_no_reply');
+    await canceled('5003', 'merchant_duplicate');
+    await canceled('5004', 'automatic_deposit_overdue');
+    // Canceled in the store itself: Akeed did not stop it.
+    await canceled('5005', 'store');
+    await canceled('5006', 'customer', { isTest: true });
+    await canceled('5007', 'customer', { createdAt: ago(40 * DAY) });
+    await seed({
+      ...store,
+      id: randomUUID(),
+      orderNumber: '5008',
+      phone: '+201000000508',
+      total: '400.00',
+      currency: 'EGP',
+      verification: { status: 'confirmed', confirmedAt: ago(HOUR) },
+    });
+  });
+
+  it('counts every order canceled through Akeed at the default cost', async () => {
+    const overview = await service.getOverview(orgSaved, {
+      date_range: 'last_30_days',
+    });
+    expect(overview.savings).toEqual({
+      orders: 4,
+      cost: { amount: 80, currency: 'EGP', source: 'default' },
+      amount: 320,
+      currency: 'EGP',
+    });
+    // The customer-canceled card keeps its own count.
+    expect(overview.kpis.canceled_before_shipping.count).toBe(1);
+  });
+
+  it('uses the cost the merchant saved, for their store only', async () => {
+    await expect(
+      new IntegrationsRepository(
+        db as never,
+        { get: () => undefined } as never,
+      ).setRefusedOrderCost(orgA, integrationSaved, {
+        amount: 95.5,
+        currency: 'EGP',
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      new IntegrationsRepository(
+        db as never,
+        { get: () => undefined } as never,
+      ).setRefusedOrderCost(orgSaved, integrationSaved, {
+        amount: 95.5,
+        currency: 'EGP',
+      }),
+    ).resolves.toEqual({ amount: '95.500', currency: 'EGP' });
+
+    const overview = await service.getOverview(orgSaved, {
+      date_range: 'last_30_days',
+    });
+    expect(overview.savings).toEqual({
+      orders: 4,
+      cost: { amount: 95.5, currency: 'EGP', source: 'merchant' },
+      amount: 382,
+      currency: 'EGP',
+    });
+  });
+
+  it('rejects a cost without its currency', async () => {
+    await expect(
+      db
+        .update(tables.integrations)
+        .set({ refusedOrderCost: '10', refusedOrderCostCurrency: null })
+        .where(eq(tables.integrations.id, integrationSaved)),
+    ).rejects.toThrow();
   });
 });
 

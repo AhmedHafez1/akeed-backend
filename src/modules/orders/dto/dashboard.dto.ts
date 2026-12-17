@@ -1,4 +1,5 @@
 import type { CreditDenialCode } from '../../../shared/billing/credit-eligibility';
+import type { RefusedOrderCost } from '../../../shared/savings/refused-order-cost.policy';
 import type { BillingPlanId } from '../../../shared/billing/billing-plan';
 import type { CapacityAction } from '../../../shared/billing/usage-alert.policy';
 import type { UsagePools } from '../../../shared/billing/usage-pools';
@@ -546,6 +547,18 @@ export interface VerificationOverviewDto {
       sent: number;
     };
   };
+  /**
+   * What the orders canceled through Akeed saved the store: each would have
+   * been shipped and refused. `cost` is null when the store has no cost of
+   * its own and its order currency has no default; `amount` is null then.
+   */
+  savings: {
+    orders: number;
+    cost: RefusedOrderCost | null;
+    amount: number | null;
+    /** The currency a cost is entered in; null before the store has orders. */
+    currency: string | null;
+  };
   funnel: MessageFunnel;
   /** How quickly customers answered; null until there are enough replies. */
   reply_time: { median_seconds: number | null; replies: number };
@@ -558,5 +571,5 @@ export interface VerificationOverviewDto {
     items: NeedsActionItemDto[];
   };
   /** Added by the controller from the caller's role. */
-  permissions?: { can_confirm_orders: boolean };
+  permissions?: { can_confirm_orders: boolean; can_edit_settings: boolean };
 }

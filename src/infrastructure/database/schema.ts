@@ -706,6 +706,13 @@ export const integrations = pgTable(
     avgShippingCost: numeric('avg_shipping_cost', { precision: 10, scale: 2 })
       .default('3')
       .notNull(),
+    // What one refused COD order costs the store, as the merchant set it on
+    // the money saved card; empty means the default for its order currency.
+    refusedOrderCost: numeric('refused_order_cost', {
+      precision: 12,
+      scale: 3,
+    }),
+    refusedOrderCostCurrency: text('refused_order_cost_currency'),
     isAutoVerifyEnabled: boolean('is_auto_verify_enabled')
       .default(true)
       .notNull(),
@@ -916,6 +923,10 @@ export const integrations = pgTable(
     check(
       'integrations_shipping_tags_count_check',
       sql`cardinality(${table.shippingTags}) <= 10`,
+    ),
+    check(
+      'integrations_refused_order_cost_check',
+      sql`(${table.refusedOrderCost} IS NULL AND ${table.refusedOrderCostCurrency} IS NULL) OR (${table.refusedOrderCost} > 0 AND ${table.refusedOrderCost} <= 1000000 AND ${table.refusedOrderCostCurrency} IS NOT NULL AND ${table.refusedOrderCostCurrency} ~ '^[A-Z]{3}$')`,
     ),
     foreignKey({
       columns: [table.codTemplateArKey],

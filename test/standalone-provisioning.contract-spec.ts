@@ -266,6 +266,8 @@ describe('standalone source provisioning PostgreSQL contract', () => {
         customer_cancellation_mode text DEFAULT 'tag_order' NOT NULL,
         customer_cancellation_revision integer DEFAULT 0 NOT NULL,
         automatic_order_edits_enabled boolean DEFAULT false NOT NULL,
+        refused_order_cost numeric(12, 3),
+        refused_order_cost_currency text,
         change_requests_enabled boolean DEFAULT false NOT NULL,
         shipping_notifications_enabled boolean DEFAULT false NOT NULL,
         shipping_fulfillment_trigger_enabled boolean DEFAULT true NOT NULL,
