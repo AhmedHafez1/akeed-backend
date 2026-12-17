@@ -103,6 +103,7 @@ describe('platform-neutral verification core release gate', () => {
       createIfAbsent: jest.fn().mockResolvedValue(persistedOrder),
       findById: jest.fn().mockResolvedValue(persistedOrder),
       findForOutcomeDispatch: jest.fn().mockResolvedValue(persistedOrder),
+      findPossibleDuplicateOf: jest.fn().mockResolvedValue(null),
     };
     const verificationsRepository = {
       findByOrderId: jest.fn().mockResolvedValue(undefined),

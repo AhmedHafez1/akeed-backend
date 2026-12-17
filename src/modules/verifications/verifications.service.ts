@@ -6,6 +6,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -126,6 +127,7 @@ import type {
   DashboardSettingsSummaryDto,
   ExportVerificationsQueryDto,
   GetVerificationOverviewQueryDto,
+  DuplicateOfSummaryDto,
   NeedsActionItemDto,
   ChangeRequestSummaryDto,
   ShippingSummaryDto,
@@ -138,6 +140,14 @@ export interface OutcomeSyncRetryResponse {
   success: true;
   verificationId: string;
   remote_sync: RemoteSyncDto | null;
+}
+
+/** What POST /api/verifications/:id/hold/release answers. */
+export interface HoldReleaseResponse {
+  success: true;
+  verificationId: string;
+  /** Where the send path left it: usually `pending` or `sent`. */
+  status: string;
 }
 
 export interface ManualConfirmationResponse {
@@ -179,6 +189,7 @@ const ALLOWED_STATUSES: VerificationStatus[] = [
   'no_reply',
   'no_whatsapp',
   'blocked',
+  'on_hold',
 ];
 
 /**
@@ -557,6 +568,7 @@ export class VerificationsService {
       deposits,
       customerCancellations,
       inquiries,
+      duplicateOf,
     ] = await Promise.all([
       this.outcomeSyncs?.findByCorrelationIds(orgId, verificationIds) ?? [],
       this.loadCustomerHistory(orgId, items),
@@ -570,6 +582,10 @@ export class VerificationsService {
         verificationIds,
       ) ?? Promise.resolve<CustomerCancellationRow[]>([]),
       this.inquiries?.forList(orgId, verificationIds),
+      this.loadDuplicateOf(
+        orgId,
+        items.map((item) => (isHeldRow(item) ? null : item.duplicateOfOrderId)),
+      ),
     ]);
     const customerCancellationByVerification = new Map(
       customerCancellations.map(
@@ -620,6 +636,9 @@ export class VerificationsService {
             ? { customer_messages: inquiries.get(verification.id) }
             : {}),
           ...depositSummary(deposits?.get(verification.id)),
+          ...(!isHeldRow(verification) && verification.duplicateOfOrderId
+            ? { duplicate_of: duplicateOf(verification.duplicateOfOrderId) }
+            : {}),
           status: verification.status as VerificationStatus,
           reason: readVerificationReason(verification.metadata),
           order_id: verification.orderId,
@@ -809,7 +828,7 @@ export class VerificationsService {
     const entitlement = budget?.entitlement;
     timings.pageMs = Date.now() - pageStartedAt;
     const enrichStartedAt = Date.now();
-    const [historyOf, changeRequestOf, shippingOf, deposits] =
+    const [historyOf, changeRequestOf, shippingOf, deposits, duplicateOf] =
       await Promise.all([
         this.loadCustomerHistory(orgId, topRows),
         this.loadChangeRequests(
@@ -823,6 +842,10 @@ export class VerificationsService {
         this.deposits?.forList(
           orgId,
           topRows.map((row) => row.id),
+        ),
+        this.loadDuplicateOf(
+          orgId,
+          topRows.map((row) => row.duplicateOfOrderId),
         ),
       ]);
     timings.enrichMs = Date.now() - enrichStartedAt;
@@ -886,6 +909,9 @@ export class VerificationsService {
           shipping: shippingOf(row.id),
           ...depositSummary(deposits?.get(row.id)),
           customer_history: historyOf(row),
+          ...(row.duplicateOfOrderId
+            ? { duplicate_of: duplicateOf(row.duplicateOfOrderId) }
+            : {}),
         })),
       },
     };
@@ -1110,6 +1136,99 @@ export class VerificationsService {
     return { success: true, verificationId, status: 'confirmed' };
   }
 
+  /**
+   * Sends an order held as a possible duplicate: the merchant decided it is a
+   * real order. It takes the normal send path, so the send delay, quiet hours,
+   * capacity and billing apply as for any new order. If the hand-off fails the
+   * order goes back on hold and the merchant can try again.
+   */
+  async releaseHeldOrder(
+    user: AuthenticatedUser,
+    verificationId: string,
+  ): Promise<HoldReleaseResponse> {
+    assertOrganizationWriteAllowed(user.role, {
+      message: 'Owner or admin role is required to send an order.',
+      code: 'VERIFICATION_ROLE_REQUIRED',
+    });
+    const orgId = user.orgId;
+    const verification = await this.verificationsRepo.findByIdForOrg(
+      verificationId,
+      orgId,
+    );
+    if (!verification || verification.orgId !== orgId) {
+      throw new NotFoundException({
+        message: 'Verification not found',
+        code: 'VERIFICATION_NOT_FOUND',
+      });
+    }
+    const order = await this.ordersRepo.findById(verification.orderId);
+    if (
+      !order?.integration ||
+      order.orgId !== orgId ||
+      order.integration.orgId !== orgId ||
+      order.integration.id !== order.integrationId
+    ) {
+      throw new NotFoundException({
+        message: 'Verification not found',
+        code: 'VERIFICATION_NOT_FOUND',
+      });
+    }
+    const released =
+      verification.status === 'on_hold' &&
+      (await this.verificationsRepo.releaseHeld(
+        verificationId,
+        orgId,
+        user.userId,
+      ));
+    if (!released) {
+      throw new ConflictException({
+        message: 'This order is no longer on hold',
+        code: 'VERIFICATION_NOT_ON_HOLD',
+      });
+    }
+
+    try {
+      await this.verificationHub.resumeInitialSend(
+        verificationId,
+        { id: order.id, orgId },
+        order.integration,
+      );
+    } catch (error) {
+      await this.verificationsRepo.returnToHold(verificationId, orgId);
+      this.logger.warn(
+        buildBackendLog(VerificationsService.name, {
+          action: 'verification-hold-release',
+          outcome: 'failure',
+          orgId,
+          verificationId,
+          ...normalizeError(error),
+        }),
+      );
+      throw new ServiceUnavailableException({
+        message: 'The order could not be sent. Try again.',
+        code: 'VERIFICATION_HOLD_RELEASE_FAILED',
+      });
+    }
+
+    this.logger.log(
+      buildBackendLog(VerificationsService.name, {
+        action: 'verification-hold-release',
+        outcome: 'success',
+        orgId,
+        verificationId,
+      }),
+    );
+    const after = await this.verificationsRepo.findByIdForOrg(
+      verificationId,
+      orgId,
+    );
+    return {
+      success: true,
+      verificationId,
+      status: after?.status ?? 'pending',
+    };
+  }
+
   private async confirmOpenChangeRequest(
     changeRequests: VerificationChangeRequestsRepository,
     user: AuthenticatedUser,
@@ -1140,6 +1259,32 @@ export class VerificationsService {
     return (verificationId) => {
       const row = rows.find((entry) => entry.verificationId === verificationId);
       return row ? toShippingSummary(row) : null;
+    };
+  }
+
+  /** The earlier orders that held rows matched, as a lookup by order id. */
+  private async loadDuplicateOf(
+    orgId: string,
+    orderIds: readonly (string | null | undefined)[],
+  ): Promise<
+    (orderId: string | null | undefined) => DuplicateOfSummaryDto | null
+  > {
+    const ids = [...new Set(orderIds.filter((id): id is string => !!id))];
+    const rows =
+      ids.length > 0
+        ? await this.ordersRepo.findDuplicateSummaries(orgId, ids)
+        : [];
+    return (orderId) => {
+      const row = orderId ? rows.find((entry) => entry.id === orderId) : null;
+      return row
+        ? {
+            order_id: row.id,
+            order_number: row.orderNumber,
+            created_at: row.createdAt,
+            status: row.status,
+            verification_id: row.verificationId,
+          }
+        : null;
     };
   }
 
@@ -1395,6 +1540,13 @@ export class VerificationsService {
           integration !== undefined &&
           verification.status !== null &&
           MANUALLY_CONFIRMABLE_STATUSES.includes(verification.status),
+      },
+      {
+        action: 'send_held_duplicate',
+        supported:
+          ownedByOrg &&
+          integration !== undefined &&
+          verification.status === 'on_hold',
       },
     ];
   }

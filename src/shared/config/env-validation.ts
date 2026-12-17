@@ -110,6 +110,8 @@ const PLACEHOLDER_VALUES = new Set([
 
 export const FREE_PLAN_CLAIM_PHONE_KEY_VAR = 'FREE_PLAN_CLAIM_PHONE_KEY';
 export const FREE_PLAN_CLAIM_PHONE_KEY_MIN_LENGTH = 32;
+export const CUSTOMER_PHONE_HASH_KEY_VAR = 'CUSTOMER_PHONE_HASH_KEY';
+export const CUSTOMER_PHONE_HASH_KEY_MIN_LENGTH = 32;
 
 function isBlank(value: string | undefined): boolean {
   return value === undefined || value.trim().length === 0;
@@ -172,6 +174,35 @@ export function validateEnv(
   ) {
     errors.push(
       `${FREE_PLAN_CLAIM_PHONE_KEY_VAR} is still set to the ${'`'}.env.example${'`'} placeholder.`,
+    );
+  }
+
+  // Customer history keeps a keyed hash of each customer's phone. Changing the
+  // key later would split every customer's history, so a deployment must set
+  // a real one; development and tests fall back to a fixed local key.
+  const customerPhoneKey = read(CUSTOMER_PHONE_HASH_KEY_VAR)?.trim();
+  if (isProductionLike && isBlank(customerPhoneKey)) {
+    errors.push(
+      `${CUSTOMER_PHONE_HASH_KEY_VAR} is required — without it customer history cannot recognise a returning customer.`,
+    );
+  } else if (
+    customerPhoneKey &&
+    customerPhoneKey.length < CUSTOMER_PHONE_HASH_KEY_MIN_LENGTH
+  ) {
+    errors.push(
+      `${CUSTOMER_PHONE_HASH_KEY_VAR} must be at least ${CUSTOMER_PHONE_HASH_KEY_MIN_LENGTH} characters.`,
+    );
+  } else if (
+    isProductionLike &&
+    customerPhoneKey &&
+    PLACEHOLDER_VALUES.has(customerPhoneKey)
+  ) {
+    errors.push(
+      `${CUSTOMER_PHONE_HASH_KEY_VAR} is still set to the ${'`'}.env.example${'`'} placeholder.`,
+    );
+  } else if (isProductionLike && customerPhoneKey === claimPhoneKey) {
+    errors.push(
+      `${CUSTOMER_PHONE_HASH_KEY_VAR} must differ from ${FREE_PLAN_CLAIM_PHONE_KEY_VAR}.`,
     );
   }
 

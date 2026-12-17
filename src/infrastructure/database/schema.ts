@@ -112,6 +112,7 @@ export const verificationStatus = pgEnum('verification_status', [
   'no_whatsapp',
   'blocked',
   'awaiting_deposit',
+  'on_hold',
 ]);
 
 export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
@@ -1225,6 +1226,15 @@ export const orders = pgTable(
       table.orgId.asc().nullsLast().op('uuid_ops'),
       table.orderNumber.asc().nullsLast().op('text_ops'),
     ),
+    // A store's recent orders for one phone: the duplicate-order check.
+    index('idx_orders_integration_phone_created')
+      .using(
+        'btree',
+        table.integrationId.asc().nullsLast().op('uuid_ops'),
+        table.customerPhone.asc().nullsLast().op('text_ops'),
+        table.createdAt.desc().nullsFirst().op('timestamptz_ops'),
+      )
+      .where(sql`(is_test = false)`),
     index('idx_orders_integration_customer_country')
       .using(
         'btree',
@@ -1355,6 +1365,9 @@ export const verifications = pgTable(
     // moves the order to the next cycle and retires the earlier buttons.
     confirmationCycle: integer('confirmation_cycle').default(1).notNull(),
     customerOrderEditClaimId: uuid('customer_order_edit_claim_id'),
+    // The earlier order of the same store this one was held as a possible
+    // duplicate of (status `on_hold`). Kept after the merchant decides.
+    duplicateOfOrderId: uuid('duplicate_of_order_id'),
     metadata: jsonb().default({}),
     createdAt: timestamp('created_at', {
       withTimezone: true,
@@ -1386,6 +1399,7 @@ export const verifications = pgTable(
     index('idx_verifications_customer_action_event')
       .on(table.customerActionEventId)
       .where(sql`${table.customerActionEventId} IS NOT NULL`),
+    index('idx_verifications_created_id').on(table.createdAt, table.id),
     index('idx_verifications_wa_id').using(
       'btree',
       table.waMessageId.asc().nullsLast().op('text_ops'),
@@ -1403,6 +1417,15 @@ export const verifications = pgTable(
       foreignColumns: [orders.id, orders.orgId],
       name: 'verifications_order_id_fkey',
     }),
+    foreignKey({
+      columns: [table.duplicateOfOrderId, table.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+      name: 'verifications_duplicate_of_order_fkey',
+    }),
+    check(
+      'verifications_on_hold_duplicate_check',
+      sql`status::text <> 'on_hold' OR duplicate_of_order_id IS NOT NULL`,
+    ),
     foreignKey({
       columns: [table.orgId],
       foreignColumns: [organizations.id],
@@ -6989,5 +7012,68 @@ export const verificationOrderEditAttempts = pgTable(
         sql`${table.state} = 'confirmed' AND ${table.finalizedAt} IS NULL`,
       ),
     depositServicePolicy('Service role manages customer order edit attempts'),
+  ],
+).enableRLS();
+
+/**
+ * How each real order ended, one row per order, for a later risk score. The
+ * customer is a keyed hash of the phone (`hashCustomerPhone`), never the
+ * number. A background sync adds and refreshes the rows; they go with their
+ * order or confirmation.
+ */
+export const customerOrderOutcomes = pgTable(
+  'customer_order_outcomes',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    orgId: uuid('org_id').notNull(),
+    integrationId: uuid('integration_id').notNull(),
+    orderId: uuid('order_id').notNull().unique(),
+    verificationId: uuid('verification_id').notNull().unique(),
+    phoneHash: text('phone_hash').notNull(),
+    phoneCountry: char('phone_country', { length: 2 }),
+    orderTotal: numeric('order_total'),
+    orderCurrency: text('order_currency'),
+    orderCreatedAt: depositTimestamp('order_created_at').notNull(),
+    verificationCreatedAt: depositTimestamp(
+      'verification_created_at',
+    ).notNull(),
+    status: text().notNull(),
+    confirmationSource: text('confirmation_source'),
+    cancellationSource: text('cancellation_source'),
+    confirmedAt: depositTimestamp('confirmed_at'),
+    canceledAt: depositTimestamp('canceled_at'),
+    noReplyAt: depositTimestamp('no_reply_at'),
+    noWhatsappAt: depositTimestamp('no_whatsapp_at'),
+    shippedAt: depositTimestamp('shipped_at'),
+    storeCanceledAt: depositTimestamp('store_canceled_at'),
+    depositState: text('deposit_state'),
+    syncedAt: depositTimestamp('synced_at').defaultNow().notNull(),
+    createdAt: depositTimestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.orderId, table.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+      name: 'customer_order_outcomes_order_fkey',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+      name: 'customer_order_outcomes_verification_fkey',
+    }).onDelete('cascade'),
+    check(
+      'customer_order_outcomes_phone_hash_check',
+      sql`${table.phoneHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    index('customer_order_outcomes_phone_idx').on(table.phoneHash),
+    index('customer_order_outcomes_org_phone_idx').on(
+      table.orgId,
+      table.phoneHash,
+    ),
+    index('customer_order_outcomes_order_created_idx').on(table.orderCreatedAt),
+    index('customer_order_outcomes_verification_created_idx').on(
+      table.verificationCreatedAt,
+    ),
+    depositServicePolicy('Service role manages customer order outcomes'),
   ],
 ).enableRLS();

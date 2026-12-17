@@ -9,6 +9,7 @@ import {
   eq,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lt,
   notInArray,
@@ -354,7 +355,7 @@ export class VerificationsRepository {
         // Rolled up here so both dashboards read one definition of "still
         // moving" and "needs me", instead of each summing statuses its own way.
         inProgress: sql<number>`count(CASE WHEN ${verifications.status} IN ('pending', 'sent', 'delivered', 'read', 'awaiting_deposit') THEN 1 END)::int`,
-        needsAttention: sql<number>`count(CASE WHEN ${verifications.status} IN ('failed', 'expired', 'no_reply', 'no_whatsapp') THEN 1 END)::int`,
+        needsAttention: sql<number>`count(CASE WHEN ${verifications.status} IN ('failed', 'expired', 'no_reply', 'no_whatsapp', 'on_hold') THEN 1 END)::int`,
         pending: sql<number>`count(CASE WHEN ${verifications.status} = 'pending' THEN 1 END)::int`,
         failed: sql<number>`count(CASE WHEN ${verifications.status} = 'failed' THEN 1 END)::int`,
         awaitingReply: sql<number>`count(CASE WHEN ${verifications.status} IN ('sent', 'delivered', 'read', 'no_reply') THEN 1 END)::int`,
@@ -1026,6 +1027,7 @@ export class VerificationsRepository {
         status: verifications.status,
         actionReason: reason,
         metadata: verifications.metadata,
+        duplicateOfOrderId: verifications.duplicateOfOrderId,
         createdAt: verifications.createdAt,
         updatedAt: verifications.updatedAt,
         lastSentAt: verifications.lastSentAt,
@@ -1413,7 +1415,7 @@ export class VerificationsRepository {
         merchantCanceledAt: canceledAt,
         // Read from the row being canceled, inside the guarded update, so the
         // source cannot disagree with the status the merchant acted on.
-        cancellationSource: sql`CASE WHEN ${verifications.status} = 'no_whatsapp' THEN 'merchant_no_whatsapp' ELSE 'merchant_no_reply' END`,
+        cancellationSource: sql`CASE WHEN ${verifications.status} = 'no_whatsapp' THEN 'merchant_no_whatsapp' WHEN ${verifications.status} = 'on_hold' THEN 'merchant_duplicate' ELSE 'merchant_no_reply' END`,
         ...(operation
           ? {
               metadata: sql`COALESCE(${verifications.metadata}, '{}'::jsonb) || ${JSON.stringify({ commerceCancellation: operation })}::jsonb`,
@@ -1433,6 +1435,62 @@ export class VerificationsRepository {
       )
       .returning();
     return result ?? null;
+  }
+
+  /**
+   * The merchant chose to send an order held as a possible duplicate: it
+   * moves to `pending`, unsent, for the normal send path. Guarded on the
+   * status, so of two clicks only one reopens it. Returns false when the row
+   * was no longer held.
+   */
+  async releaseHeld(
+    verificationId: string,
+    orgId: string,
+    releasedBy: string,
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const rows = await this.db
+      .update(verifications)
+      .set({
+        status: 'pending',
+        metadata: sql`(COALESCE(${verifications.metadata}, '{}'::jsonb) - 'reason') || ${JSON.stringify({ hold_released_at: now, hold_released_by: releasedBy })}::jsonb`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(verifications.id, verificationId),
+          eq(verifications.orgId, orgId),
+          eq(verifications.status, 'on_hold'),
+        ),
+      )
+      .returning({ id: verifications.id });
+    return rows.length > 0;
+  }
+
+  /**
+   * Puts a released order back on hold when handing it to the send path
+   * failed, so the merchant can send it again. Only while it is still
+   * `pending` and nothing was sent.
+   */
+  async returnToHold(verificationId: string, orgId: string): Promise<boolean> {
+    const rows = await this.db
+      .update(verifications)
+      .set({
+        status: 'on_hold',
+        metadata: sql`(COALESCE(${verifications.metadata}, '{}'::jsonb) - 'hold_released_at' - 'hold_released_by') || jsonb_build_object('reason', 'possible_duplicate')`,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(
+        and(
+          eq(verifications.id, verificationId),
+          eq(verifications.orgId, orgId),
+          eq(verifications.status, 'pending'),
+          isNull(verifications.lastSentAt),
+          isNotNull(verifications.duplicateOfOrderId),
+        ),
+      )
+      .returning({ id: verifications.id });
+    return rows.length > 0;
   }
 
   /**
@@ -1887,6 +1945,7 @@ export interface NeedsActionRow {
   status: VerificationStatus;
   actionReason: NeedsActionReason | null;
   metadata: unknown;
+  duplicateOfOrderId: string | null;
   createdAt: string | null;
   updatedAt: string | null;
   lastSentAt: string | null;

@@ -15,6 +15,8 @@ import type { NeedsActionReason } from '../../../shared/verification/verificatio
  *    customer (no phone, or not on WhatsApp); open until marked done.
  * -. `late_reply_after_auto_cancel`: Akeed canceled the order in its store
  *    and the customer confirmed afterwards; contact them.
+ * -. `possible_duplicate`: held before sending because an earlier order of
+ *    the store has the same phone and total; send it or cancel it.
  * 0. `no_whatsapp`: the customer number cannot receive WhatsApp; call them.
  * 1. `delivery_failed`: WhatsApp reported the message undeliverable.
  * 2. `send_failed`: any other failure: the message never went out (no
@@ -110,6 +112,7 @@ export function needsActionReasonSql(
         WHERE late_auto_cancel.late_reply_at IS NOT NULL
       )
       THEN 'late_reply_after_auto_cancel'
+    WHEN ${verifications.status} = 'on_hold' THEN 'possible_duplicate'
     WHEN ${verifications.status} = 'no_whatsapp' THEN 'no_whatsapp'
     WHEN ${verifications.status} = 'failed'
       AND ${verifications.metadata}->>'reason' = 'provider_delivery_failed'

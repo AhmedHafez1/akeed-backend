@@ -133,7 +133,20 @@ type DepositSummaryDto = ReturnType<
   typeof import('../../deposits/deposit-workflow.service').depositView
 >;
 
+/** The earlier order a held possible duplicate matched. */
+export interface DuplicateOfSummaryDto {
+  order_id: string;
+  order_number: string | null;
+  created_at: string | null;
+  /** The earlier order's verification status; null when it has none. */
+  status: string | null;
+  /** Opens the earlier order's details; null when it has none. */
+  verification_id: string | null;
+}
+
 export interface VerificationListItemDto {
+  /** Set while the order is `on_hold` as a possible duplicate, and after. */
+  duplicate_of?: DuplicateOfSummaryDto | null;
   customer_messages?: {
     count: number;
     unread_count: number;
@@ -300,6 +313,7 @@ export const RETRY_GUARD_STATUSES = [
   'no_reply',
   'no_whatsapp',
   'awaiting_deposit',
+  'on_hold',
   'review_required',
 ] as const;
 
@@ -467,6 +481,8 @@ export interface NeedsActionItemDto {
   deposit?: DepositSummaryDto;
   /** Set for `delivery_request` and `shipping_not_reachable`. */
   shipping?: ShippingSummaryDto | null;
+  /** Set for `possible_duplicate`. */
+  duplicate_of?: DuplicateOfSummaryDto | null;
 }
 
 export interface CapacitySummaryDto {

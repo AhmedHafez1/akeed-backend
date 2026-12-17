@@ -49,6 +49,7 @@ Out of scope:
 | `no_reply`  | Customer did not respond before the escalation job fired.                          | `VerificationAutomationProcessor`                   |
 | `no_whatsapp` | The customer number cannot receive WhatsApp (Meta error 131026). The merchant calls the customer. | `WhatsAppWebhookService`, `VerificationSendService` |
 | `blocked`   | The order arrived after the plan allowance or the prepaid credits ran out. Nothing was sent or charged; recovery sends it once capacity is back. | `VerificationHubService` |
+| `on_hold`   | A possible duplicate: an earlier order of the same store has the same phone and total, created within 24 hours. Nothing was sent or charged; the merchant sends or cancels it. See [Possible duplicate orders](#possible-duplicate-orders). | `VerificationHubService`, `VerificationsService` |
 | `failed`    | Initial send failed, or a blocked order waited longer than the age limit.          | `VerificationSendService`, `VerificationHubService`, `CapacityRecoveryService` |
 | `expired`   | Reserved enum value for lifecycle compatibility.                                   | Not actively automated in this workflow             |
 
@@ -93,6 +94,19 @@ A run reads candidates 50 at a time past a cursor (creation time, then id), up t
 The dashboard overview and confirmations list return the same `capacity` summary. Alongside the held count and displayed balance, `held_orders_state` reports `out_of_capacity` when the next eligible send cannot be paid for, `sending` when recovery can send a held order, and `waiting` when it cannot proceed for another reason. It is null when the count reaches zero. Both screens poll every five seconds while sending, and the banner offers a purchase only when out of capacity. Alert emails are described in [Onboarding and billing](ONBOARDING_AND_BILLING.md#usage-alerts).
 
 **Limitation:** blocked-order recovery does not observe cancellations or fulfilments made in the store. An order cancelled there while it was blocked is still sent when capacity returns, unless it is past the age limit. That is why the limit is short. Only shipping notifications read store fulfilments, through Shopify `orders/updated` ([INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md](INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md#order-update-webhook-shipping-notifications)).
+
+### Possible duplicate orders
+
+Before a new order takes capacity or is sent, `VerificationHubService.prepareVerification` asks `OrdersRepository.findPossibleDuplicateOf` for an earlier order of the same store (integration) with the same `customer_phone` and the same `total_price` (compared as numbers), created within `DUPLICATE_ORDER_WINDOW_HOURS` (24, `src/shared/verification/duplicate-order.policy.ts`). Test orders never match, and any earlier order counts, whatever its status. "Earlier" orders by creation time, then id, so of two orders arriving together only the later one is held. The lookup uses `idx_orders_integration_phone_created`.
+
+On a match the verification is created at `on_hold` with `duplicate_of_order_id` and `metadata.reason = possible_duplicate`. Nothing is sent, no usage or credit is taken, and nothing is scheduled (`on_hold` is in `AUTOMATION_FINAL_STATUSES`). A redelivered event finds the existing row and leaves it held. The check runs for every source and has no setting. It is skipped for an explicit merchant send and for an import row (`duplicateReviewed` on the order), because the import check already compared the row with recent orders and the merchant chose to send it.
+
+The order shows in needs-action with reason `possible_duplicate`, and `duplicate_of` (number, time and status of the earlier order). It stays held until the merchant decides:
+
+- **Send confirmation**: `POST /api/verifications/:id/hold/release` (owner or admin). A status-guarded update moves it to `pending`, then `resumeInitialSend` takes the ordinary initial-send path, so the send delay, quiet hours, capacity (it may become `blocked`) and billing apply. If the hand-off throws, the row goes back to `on_hold` and the call answers `VERIFICATION_HOLD_RELEASE_FAILED`. A row no longer held answers `VERIFICATION_NOT_ON_HOLD`.
+- **Cancel order**: `POST /api/verifications/:id/cancel`, as for an unanswered order. It records `cancellation_source = merchant_duplicate`.
+
+An uninstall closes a held row as `failed` like any unsent one. `duplicate_of_order_id` is kept after the decision.
 
 ### Customer cancellation in Shopify
 
@@ -495,6 +509,14 @@ Akeed publishes the amount and currency to the Shopify order metafield `akeed.co
 
 **Switching it off.** A store's own switch stops new requests only: receipts still arrive and every decision works. With `DEPOSIT_REQUESTS_ENABLED=false`, new requests, receipt intake, deposit replies, automatic cancellation and order-change tracking stop, but waiting orders keep their records and the merchant can still accept (without a receipt), waive, confirm the handoff or cancel. `npm run test:contract:deposits` covers the release paths and this recovery; `npm run test:gate:e12` runs the deposit release gate.
 
+### Customer history
+
+Akeed keeps how each real order ended in `customer_order_outcomes`, one row per order, as the base for a later risk score. A row holds the confirmation status and its source, the confirm, cancel, no-reply and not-on-WhatsApp times, when the order was shipped, whether Akeed saw it canceled in the store when it shipped (`store_canceled_at`), the latest deposit state, and the order's total, currency and dates. Test orders, synthetic `akeed-test-` orders and orders with no phone are not recorded; an import that has not started sending has no confirmation yet, so it has no row.
+
+The customer is `phone_hash`: an HMAC-SHA256 of the phone's digits keyed by `CUSTOMER_PHONE_HASH_KEY`, plus the phone's country. The number itself is never stored there. Nothing reads the table in a merchant request yet; the confirmations list still counts a customer's orders live.
+
+The `customer-history-sync` queue runs every five minutes. Each run adds up to 10,000 confirmations that have no row, oldest first, reading from a day before the newest recorded one (this also filled in past orders), then refreshes in the database the rows of orders from the last 60 days whose outcome changed. Older rows keep what they had. A Shopify `customers/redact` deletes the erased orders' rows in the same transaction; the scrubbed orders have no phone, so the sync never adds them back. Store and organization deletes remove the rows through the order and confirmation foreign keys. `npm run test:contract:customer-history` covers the sync, the refresh window and both deletions.
+
 ## Merchant Controls
 
 Controls are edited from the Settings page and persisted on the `integrations` table through `PATCH /api/onboarding/settings`.
@@ -575,7 +597,8 @@ Cross-field rules:
 | `GET`   | `/api/verifications`              | `DualAuthGuard`      | List verification rows for the dashboard (both runtime modes). |
 | `GET`   | `/api/verifications/stats`        | `DualAuthGuard`      | Load dashboard KPIs.                                 |
 | `POST`  | `/api/verifications/test`         | `DualAuthGuard`      | Send a test verification message.                    |
-| `POST`  | `/api/verifications/:id/cancel`   | `DualAuthGuard`      | Merchant cancellation for `no_reply` verifications.  |
+| `POST`  | `/api/verifications/:id/cancel`   | `DualAuthGuard`      | Merchant cancellation for `no_reply`, `no_whatsapp` and `on_hold` verifications. |
+| `POST`  | `/api/verifications/:id/hold/release` | `DualAuthGuard`  | Send an order held as a possible duplicate.          |
 | `POST`  | `/api/verifications/:id/auto-cancel/exclude` | `DualAuthGuard` | Keep one order out of the automatic cancellation. |
 | `POST`  | `/api/verifications/:id/auto-cancel/include` | `DualAuthGuard` | Let the automatic cancellation decide the order again. |
 | `GET`   | `/api/verifications/:id/change-request` | `DualAuthGuard` | The open (else latest) change request with its acknowledgment outcome and history. |
@@ -602,6 +625,7 @@ Primary tables:
 | `integrations`   | `platformType`, `platformStoreUrl`, `accessToken`, `isActive` (installation state), `storeName`, `defaultLanguage`, `codTemplateArKey`, `codTemplateEnKey`, `codTemplateUrKey`, `codTemplateEsKey`, `codTemplateFrKey` (with the old `codTemplateArVariant`, `codTemplateEnVariant` kept in step), `shippingCurrency`, `avgShippingCost`, `isAutoVerifyEnabled`, `billingPlanId`, `billingStatus` (entitlement state), `followUpEnabled`, `followUpDelayMinutes`, `escalationEnabled`, `escalationDelayMinutes`, `quietHoursEnabled`, `quietHoursStart`, `quietHoursEnd`, `timezone`, `sendDelayMinutes` |
 | `orders`         | `orgId`, `integrationId`, `externalOrderId`, `orderNumber`, `customerPhone`, `customerName`, `totalPrice`, `currency`, `paymentMethod`, `rawPayload`; source identity/deduplication is `(orgId, integrationId, externalOrderId)` and the database verifies integration ownership                                                                                                                                                                                               |
 | `verifications`  | `orgId`, `orderId`, `status`, `waMessageId`, `templateName`, `languageCode`, `attempts`, `lastSentAt`, `confirmedAt`, `canceledAt`, `deliveredAt`, `readAt`, `followUpSentAt`, `noReplyAt`, `followUpAttempts`, `merchantCanceledAt`, `cancellationSource`, `confirmationCycle`, `metadata`                                                                                                                                                                                                    |
+| `customer_order_outcomes` | `orgId`, `integrationId`, `orderId`, `verificationId`, `phoneHash`, `phoneCountry`, `orderTotal`, `orderCurrency`, `orderCreatedAt`, `status`, `confirmedAt`, `canceledAt`, `cancellationSource`, `shippedAt`, `storeCanceledAt`, `depositState`; one row per order, written only by the customer history sync |
 | `usage_alerts`   | `orgId`, `integrationId`, `kind` (`plan_usage`, `credit_balance`), `level`, `cycleKey`, `emailStatus`, `emailError`, `sentAt`, `resolvedAt`; one row per alert, deduplicated by a unique index per billing period (plans) or per open incident (credits) |
 | `webhook_events` | `platform`, `jobType`, `idempotencyKey`, `storeDomain`, `orgId`, `integrationId`, `status`, `rawPayload`, `attempts`, `lastError`, `processedAt`                                                                                                                                                                                                                                                                                                                          |
 
@@ -611,6 +635,7 @@ Important constraints and indexes:
 - `idx_verifications_org_created_id` supports dashboard pagination.
 - `idx_verifications_org_created_status` supports dashboard status/date filtering.
 - `idx_verifications_wa_id` supports Meta status webhook lookup by `waMessageId`.
+- `idx_verifications_created_id` lets the customer history sync read new confirmations in creation order.
 - `idx_verifications_status_org_created` supports the blocked-order count, the recovery sweep and its oldest-first scan.
 - `webhook_events` has unique idempotency per platform webhook id.
 

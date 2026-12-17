@@ -55,6 +55,9 @@ export const FileImportChannelAdapter = {
       envelopeExtras: {
         importBatchId: batch.id,
         importRowNumber: row.rowNumber,
+        // The file check already compared the row with recent orders and the
+        // merchant chose to send it, so the duplicate-order hold skips it.
+        duplicateReviewed: true,
       },
     };
   },

@@ -1308,6 +1308,7 @@ export class VerificationMessageDispatchesRepository {
       'no_reply',
       'no_whatsapp',
       'blocked',
+      'on_hold',
     ].includes(status ?? '');
   }
 
@@ -1491,7 +1492,7 @@ export class VerificationMessageDispatchesRepository {
           eq(verificationSenderAttempts.claimToken, context.claimToken),
           eq(verificationSenderAttempts.state, 'authorized'),
           sql`${verificationSenderAttempts.leaseUntil} > now()`,
-          sql`EXISTS (SELECT 1 FROM verification_message_dispatches d JOIN verifications v ON v.id = d.verification_id AND v.org_id = d.org_id JOIN whatsapp_connections c ON c.id = d.sender_connection_id AND c.org_id = d.org_id WHERE d.id = ${dispatchId} AND d.sender_retry_count = ${verificationSenderAttempts.attemptNumber} AND d.state = 'sending' AND c.signup_generation = ${verificationSenderAttempts.signupGeneration} AND c.state = 'active' AND (CASE WHEN d.kind::text = 'shipping_shipped' THEN v.status IS DISTINCT FROM 'canceled' ELSE v.status NOT IN ('confirmed','canceled','expired','no_reply','no_whatsapp','blocked') END))`,
+          sql`EXISTS (SELECT 1 FROM verification_message_dispatches d JOIN verifications v ON v.id = d.verification_id AND v.org_id = d.org_id JOIN whatsapp_connections c ON c.id = d.sender_connection_id AND c.org_id = d.org_id WHERE d.id = ${dispatchId} AND d.sender_retry_count = ${verificationSenderAttempts.attemptNumber} AND d.state = 'sending' AND c.signup_generation = ${verificationSenderAttempts.signupGeneration} AND c.state = 'active' AND (CASE WHEN d.kind::text = 'shipping_shipped' THEN v.status IS DISTINCT FROM 'canceled' ELSE v.status NOT IN ('confirmed','canceled','expired','no_reply','no_whatsapp','blocked','on_hold') END))`,
         ),
       )
       .returning({ id: verificationSenderAttempts.id });

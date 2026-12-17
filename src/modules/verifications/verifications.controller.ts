@@ -18,6 +18,7 @@ import { CurrentUser } from '../auth/guards/current-user.decorator';
 import { DualAuthGuard } from '../auth/guards/dual-auth.guard';
 import {
   VerificationsService,
+  type HoldReleaseResponse,
   type ManualConfirmationResponse,
   type OutcomeSyncRetryResponse,
 } from './verifications.service';
@@ -165,6 +166,15 @@ export class VerificationsController {
     @Param('id', new ParseUUIDPipe()) verificationId: string,
   ): Promise<ManualConfirmationResponse> {
     return this.verificationsService.confirmManually(user, verificationId);
+  }
+
+  @Post(':id/hold/release')
+  @HttpCode(200)
+  async releaseHeldOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) verificationId: string,
+  ): Promise<HoldReleaseResponse> {
+    return this.verificationsService.releaseHeldOrder(user, verificationId);
   }
 
   @Post(':id/outcome-sync/retry')

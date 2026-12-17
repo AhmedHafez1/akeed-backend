@@ -46,6 +46,12 @@ export interface NormalizedOrder {
    * not send one.
    */
   customerLanguage?: string;
+  /**
+   * The channel already compared this order with the store's recent orders
+   * and the merchant decided to send it (a reviewed import row), so the
+   * duplicate-order hold does not apply.
+   */
+  duplicateReviewed?: boolean;
   /** Opaque provider payload. Platform-specific code owns its interpretation. */
   rawPayload?: Record<string, unknown>;
 }

@@ -172,6 +172,7 @@ A store whose refresh Shopify refuses is marked `reauth_required` and makes no m
     - `business`: public-facing Scale plan, `$49.99`/month, 4,000 messages in Algeria, Colombia, Egypt, India and Türkiye, 3,000 in Brazil, Iraq and Mexico, 2,000 by default, and 1,000 in Kuwait. Scale subscriptions activated before `PRO_SCALE_ALLOWANCE_EFFECTIVE_AT` keep a minimum of 2,500.
   - Plans do not include usage-based Shopify billing line items. When the included limit is reached, sending stops until renewal or upgrade.
   - `FREE_PLAN_CLAIM_PHONE_KEY`: secret key (at least 32 characters) for the HMAC-SHA256 hash of the merchant's WhatsApp number that each Starter claim keeps. Required outside development and tests, where a fixed local key is used. Generate it once (for example `openssl rand -hex 32`) and never change it: a new key makes every stored hash stop matching, so every number could claim Starter again. `npm run backfill:free-plan-claim-phones` hashes the numbers of claims made before this check and must run with the same key.
+  - `CUSTOMER_PHONE_HASH_KEY`: secret key (at least 32 characters, different from `FREE_PLAN_CLAIM_PHONE_KEY`) for the HMAC-SHA256 hash of each customer's phone in customer history (`customer_order_outcomes`). Required outside development and tests, where a fixed local key is used. Generate it once (for example `openssl rand -hex 32`) and never change it: a new key splits every customer's history, since new orders would no longer match the old hashes.
 
 ## Standalone Account Activation
 

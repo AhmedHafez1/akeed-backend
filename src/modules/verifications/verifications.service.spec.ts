@@ -940,6 +940,8 @@ describe('Dashboard cancellation capabilities', () => {
           action: 'merchant_manual_confirmation',
           supported: kind === 'shopify' || kind === 'standalone',
         },
+        // Only an order held as a possible duplicate can be sent this way.
+        { action: 'send_held_duplicate', supported: false },
       ]);
       if (kind === 'standalone') {
         expect(result.page_context?.usage).toEqual({

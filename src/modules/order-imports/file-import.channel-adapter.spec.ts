@@ -76,6 +76,7 @@ describe('FileImportChannelAdapter', () => {
     expect(input.envelopeExtras).toEqual({
       importBatchId: 'batch-1',
       importRowNumber: 7,
+      duplicateReviewed: true,
     });
   });
 
