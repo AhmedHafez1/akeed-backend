@@ -108,6 +108,37 @@ export class IntegrationsRepository {
       )) ?? null
     );
   }
+  /**
+   * Saves what one refused COD order costs the store. Scoped to the caller's
+   * org and an active store; null when no such store matched.
+   */
+  async setRefusedOrderCost(
+    orgId: string,
+    integrationId: string,
+    cost: { amount: number; currency: string },
+  ): Promise<{ amount: string; currency: string } | null> {
+    const [row] = await this.db
+      .update(integrations)
+      .set({
+        refusedOrderCost: cost.amount.toFixed(3),
+        refusedOrderCostCurrency: cost.currency,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(integrations.id, integrationId),
+          eq(integrations.orgId, orgId),
+          eq(integrations.isActive, true),
+        ),
+      )
+      .returning({
+        amount: integrations.refusedOrderCost,
+        currency: integrations.refusedOrderCostCurrency,
+      });
+    return row?.amount && row.currency
+      ? { amount: row.amount, currency: row.currency }
+      : null;
+  }
   /** Staff-only lookup; merchant entrypoints use authenticated org-scoped reads. */
   async findById(id: string) {
     return this.db.query.integrations.findFirst({

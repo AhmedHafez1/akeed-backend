@@ -85,7 +85,10 @@ export class VerificationsController {
               : item,
           ),
         },
-        permissions: { can_confirm_orders: canWriteOrganization(user.role) },
+        permissions: {
+          can_confirm_orders: canWriteOrganization(user.role),
+          can_edit_settings: canWriteOrganization(user.role),
+        },
       },
     };
   }

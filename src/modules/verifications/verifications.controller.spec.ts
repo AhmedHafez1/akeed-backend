@@ -100,7 +100,10 @@ describe('Dashboard overview and manual confirmation routes', () => {
         query,
       ),
     ).resolves.toEqual({
-      overview: { ...overview, permissions: { can_confirm_orders: false } },
+      overview: {
+        ...overview,
+        permissions: { can_confirm_orders: false, can_edit_settings: false },
+      },
     });
     expect(service.getOverview).toHaveBeenCalledWith('org-1', query);
   });

@@ -107,6 +107,10 @@ import {
   resolveTypicalReplySeconds,
   resolveUsage,
 } from '../../shared/verification/verification-metrics';
+import {
+  moneySaved,
+  resolveRefusedOrderCost,
+} from '../../shared/savings/refused-order-cost.policy';
 import { VerificationHubService } from '../verification-core/verification-hub.service';
 import {
   resolveFollowUpScheduledFor,
@@ -806,6 +810,7 @@ export class VerificationsService {
       receiptsToReview,
       budget,
       depositCounts,
+      orderCurrency,
     ] = await Promise.all([
       this.verificationsRepo.getOverviewCounts(orgId, period),
       this.verificationsRepo.getConfirmedValueByCurrency(orgId, period),
@@ -824,8 +829,18 @@ export class VerificationsService {
       ),
       source ? this.readCapacityBudget(orgId, source, new Date(now)) : null,
       this.deposits?.counts(orgId, period.startAt, period.endAt),
+      source?.refusedOrderCost
+        ? null
+        : source
+          ? this.ordersRepo.findLatestOrderCurrency(orgId, source.id)
+          : null,
     ]);
     const entitlement = budget?.entitlement;
+    const refusedOrderCost = resolveRefusedOrderCost({
+      merchantCost: source?.refusedOrderCost,
+      merchantCurrency: source?.refusedOrderCostCurrency,
+      orderCurrency,
+    });
     timings.pageMs = Date.now() - pageStartedAt;
     const enrichStartedAt = Date.now();
     const [historyOf, changeRequestOf, shippingOf, deposits, duplicateOf] =
@@ -882,6 +897,13 @@ export class VerificationsService {
           confirmed: counts.confirmationRateConfirmed,
           sent: counts.confirmationRateSent,
         },
+      },
+      savings: {
+        orders: counts.savedOrders,
+        cost: refusedOrderCost,
+        amount: moneySaved(counts.savedOrders, refusedOrderCost),
+        currency:
+          refusedOrderCost?.currency ?? orderCurrency?.toUpperCase() ?? null,
       },
       funnel: buildMessageFunnel(counts),
       reply_time: {

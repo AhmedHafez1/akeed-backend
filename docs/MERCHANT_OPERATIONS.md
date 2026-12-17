@@ -101,11 +101,18 @@ Warning banners appear at 80% usage (approaching limit) and 95% (at limit).
 
 **Money Saved:**
 
-| Metric      | Source field                | Description                                  |
-| ----------- | --------------------------- | -------------------------------------------- |
-| Money saved | `savings.money_saved`       | `canceled_orders × avg_shipping_cost`.       |
-| Currency    | `savings.currency`          | Merchant's configured shipping currency.     |
-| Avg cost    | `savings.avg_shipping_cost` | Merchant's configured average shipping cost. |
+The dashboard's Money saved card reads `savings` from `GET /api/verifications/overview`:
+
+| Field              | Description |
+| ------------------ | ----------- |
+| `savings.orders`   | Real orders in the period canceled through Akeed: by the customer, after no reply, not on WhatsApp, deposit overdue, or a duplicate the merchant canceled. Orders canceled in the store itself (`cancellation_source = 'store'`) are not counted. |
+| `savings.cost`     | What one refused COD order costs (shipping out and back): the merchant's own (`source: 'merchant'`, from `integrations.refused_order_cost`), else a default for the currency of the store's latest real order (`source: 'default'`; EGP 80, MAD 40, TRY 150, SAR 30, AED 25, PKR 300, DZD 700). Null for any other currency until the merchant sets one. |
+| `savings.amount`   | `orders × cost.amount`; null without a cost. |
+| `savings.currency` | The currency a cost is entered in; null before the store has orders. |
+
+Owners and admins set the cost with `PUT /api/savings/refused-order-cost` (`{ amount, currency }`; amount above 0 and at most 1,000,000, up to three decimals). Viewers get `403 ORGANIZATION_ROLE_REQUIRED`; an org without exactly one active store gets `409 SAVINGS_STORE_UNAVAILABLE`. The defaults live in `src/shared/savings/refused-order-cost.policy.ts`.
+
+The older `savings` block of `GET /api/verifications/stats` (`canceled × avg_shipping_cost`) is not shown anywhere.
 
 **Automation Flags:**
 
@@ -400,6 +407,7 @@ The standalone page also reads `?section=` for older links; `billing` and `plan`
 | `PATCH` | `/api/settings`                 | `DualAuthGuard` | Update merchant settings.                             |
 | `GET`   | `/api/review-prompt`            | `DualAuthGuard` | Whether the review card shows, its variant and live counts. |
 | `POST`  | `/api/review-prompt/actions`    | `DualAuthGuard` | Records `shown`, `clicked`, `result` (with `code`) or `not_now`. |
+| `PUT`   | `/api/savings/refused-order-cost` | `DualAuthGuard` | Sets the cost of one refused order for the Money saved card. |
 
 ### Query Parameters
 
