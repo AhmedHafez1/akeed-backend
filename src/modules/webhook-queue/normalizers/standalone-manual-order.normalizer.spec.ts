@@ -88,4 +88,22 @@ describe('StandaloneManualOrderNormalizer', () => {
       expect(result).toMatchObject({ codStatus });
     },
   );
+
+  it('passes on a reviewed import row only for a literal true flag', () => {
+    expect(
+      normalizer.normalizeOrder(
+        { ...payload, duplicateReviewed: true },
+        'trusted-source',
+        'trusted-org',
+      ),
+    ).toMatchObject({ duplicateReviewed: true });
+    for (const flag of [undefined, 'true', 1]) {
+      const result = normalizer.normalizeOrder(
+        { ...payload, duplicateReviewed: flag },
+        'trusted-source',
+        'trusted-org',
+      );
+      expect(result).not.toHaveProperty('duplicateReviewed');
+    }
+  });
 });

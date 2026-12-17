@@ -59,6 +59,7 @@
     "test:contract:credit-display-cycle": "jest --config ./test/jest-credit-display-cycle-contract.json --runInBand",
     "test:contract:blocked-order-recovery": "jest --config ./test/jest-blocked-order-recovery-contract.json --runInBand",
     "test:contract:auto-cancellation": "jest --config ./test/jest-auto-cancellation-contract.json --runInBand",
+    "test:contract:duplicate-order-hold": "jest --config ./test/jest-duplicate-order-hold-contract.json --runInBand",
     "test:contract:change-request-messaging": "jest --config ./test/jest-change-request-messaging-contract.json --runInBand",
     "test:contract:change-requests": "jest --config ./test/jest-change-requests-contract.json --runInBand",
     "test:contract:deposits": "jest --config ./test/jest-deposits-contract.json --runInBand",

@@ -47,6 +47,7 @@ export const VERIFICATION_STATUSES = [
   'no_whatsapp',
   'blocked',
   'awaiting_deposit',
+  'on_hold',
 ] as const;
 const SORTS = [
   'installed_at',

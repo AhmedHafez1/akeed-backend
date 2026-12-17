@@ -19,6 +19,10 @@ import { isSendFailureReason } from '../../shared/verification/verification-life
 import { isCapacityBlockReason } from '../../shared/verification/capacity-block';
 import { explicitInitialSendMetadata } from '../../shared/verification/explicit-initial-send';
 import { UsageAlertService } from './usage-alert.service';
+import {
+  DUPLICATE_ORDER_WINDOW_HOURS,
+  shouldCheckForDuplicate,
+} from '../../shared/verification/duplicate-order.policy';
 import { NO_WHATSAPP_SEND_REASON } from '../../shared/verification/delivery-failure.policy';
 import type { TemplateLanguage } from '../../shared/messaging/template-registry.types';
 import {
@@ -70,6 +74,8 @@ type PreparedVerification = {
   existing: boolean;
   /** This call created the verification at `blocked`. */
   blocked?: boolean;
+  /** This call created the verification at `on_hold`. */
+  held?: boolean;
 };
 
 @Injectable()
@@ -138,12 +144,23 @@ export class VerificationHubService {
     const prepared = await this.prepareVerification(orderData, integration, {
       capacityDenial,
       blockOnCapacity: true,
+      checkDuplicate: shouldCheckForDuplicate({
+        explicitlyRequested: Boolean(options.explicitlyRequested),
+        isTestOrder,
+        duplicateReviewed: Boolean(orderData.duplicateReviewed),
+        customerPhone: orderData.customerPhone,
+        totalPrice: orderData.totalPrice,
+      }),
       initialSendMetadata: options.explicitlyRequested
         ? explicitInitialSendMetadata
         : undefined,
     });
     if ('skipped' in prepared) return prepared;
     const { order, verification } = prepared;
+    // A possible duplicate waits for the merchant: nothing is sent.
+    if (prepared.held) {
+      return { orderId: order.id, verificationId: verification.id };
+    }
     if (prepared.blocked) {
       await this.usageAlerts?.evaluateOrg(order.orgId);
       return { orderId: order.id, verificationId: verification.id };
@@ -603,6 +620,8 @@ export class VerificationHubService {
       capacityDenial?: string | null;
       /** Keep a capacity-refused order at `blocked` instead of skipping. */
       blockOnCapacity?: boolean;
+      /** Hold the order when an earlier one of the store looks the same. */
+      checkDuplicate?: boolean;
       initialSendMetadata?: Record<string, unknown>;
     } = {},
   ): Promise<SkippedResult | PreparedVerification> {
@@ -627,6 +646,24 @@ export class VerificationHubService {
         verification: existingVerification,
         existing: true,
       };
+    }
+
+    // Before the capacity check: a held order takes no capacity, and the send
+    // path checks capacity again if the merchant sends it.
+    if (options.checkDuplicate) {
+      const duplicateOfOrderId = await this.ordersRepo.findPossibleDuplicateOf({
+        orgId: order.orgId,
+        orderId: order.id,
+        windowHours: DUPLICATE_ORDER_WINDOW_HOURS,
+      });
+      if (duplicateOfOrderId) {
+        return this.createHeldVerification(
+          order,
+          integration,
+          duplicateOfOrderId,
+          options.initialSendMetadata,
+        );
+      }
     }
 
     const slotCheck = options.capacityDenial
@@ -678,6 +715,48 @@ export class VerificationHubService {
       order,
       verification: created.verification,
       existing: !created.created,
+    };
+  }
+
+  /**
+   * Holds an order that looks like a duplicate of an earlier one of the same
+   * store. Nothing is sent and no usage or credit is taken; the merchant
+   * sends it or cancels it from Needs action.
+   */
+  private async createHeldVerification(
+    order: PreparedVerification['order'],
+    integration: IntegrationRecord,
+    duplicateOfOrderId: string,
+    initialSendMetadata?: Record<string, unknown>,
+  ): Promise<PreparedVerification> {
+    const created = await this.verificationsRepo.createForOrderIfAbsent({
+      orgId: order.orgId,
+      orderId: order.id,
+      status: 'on_hold',
+      duplicateOfOrderId,
+      metadata: {
+        ...initialSendMetadata,
+        reason: 'possible_duplicate',
+        held_at: new Date().toISOString(),
+      },
+    });
+    this.logger.log(
+      buildBackendLog(VerificationHubService.name, {
+        action: 'verification-duplicate-hold',
+        outcome: 'skipped',
+        orgId: integration.orgId,
+        integrationId: integration.id,
+        orderId: order.id,
+        verificationId: created.verification.id,
+        duplicateOfOrderId,
+        reason: 'possible_duplicate',
+      }),
+    );
+    return {
+      order,
+      verification: created.verification,
+      existing: !created.created,
+      held: created.created,
     };
   }
 

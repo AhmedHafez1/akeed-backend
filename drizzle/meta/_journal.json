@@ -904,6 +904,13 @@
       "when": 1797897600000,
       "tag": "0127_customer_message_tag",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1797984000000,
+      "tag": "0128_duplicate_order_hold",
+      "breakpoints": true
     }
   ]
 }

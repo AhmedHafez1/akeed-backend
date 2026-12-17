@@ -493,6 +493,7 @@ export class VerificationSendService {
             'no_reply',
             'no_whatsapp',
             'blocked',
+            'on_hold',
           ].includes(loaded.context.verification.status))
     ) {
       await this.messageDispatches.finishSenderRecovery(

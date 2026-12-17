@@ -88,6 +88,9 @@ export class StandaloneManualOrderNormalizer implements WebhookOrderNormalizer {
         typeof order.paymentMethod === 'string' ? order.paymentMethod : '',
       paymentSignals,
       codStatus: classifyCodStatus(paymentSignals),
+      ...(rawPayload.duplicateReviewed === true
+        ? { duplicateReviewed: true }
+        : {}),
       rawPayload,
     };
   }

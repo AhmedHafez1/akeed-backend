@@ -179,6 +179,7 @@ describe('Standalone channel equivalence: manual, file import and API', () => {
         'submissionFingerprint',
         'importBatchId',
         'importRowNumber',
+        'duplicateReviewed',
         'order',
       ]);
     },

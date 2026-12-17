@@ -49,6 +49,7 @@ Out of scope:
 | `no_reply`  | Customer did not respond before the escalation job fired.                          | `VerificationAutomationProcessor`                   |
 | `no_whatsapp` | The customer number cannot receive WhatsApp (Meta error 131026). The merchant calls the customer. | `WhatsAppWebhookService`, `VerificationSendService` |
 | `blocked`   | The order arrived after the plan allowance or the prepaid credits ran out. Nothing was sent or charged; recovery sends it once capacity is back. | `VerificationHubService` |
+| `on_hold`   | A possible duplicate: an earlier order of the same store has the same phone and total, created within 24 hours. Nothing was sent or charged; the merchant sends or cancels it. See [Possible duplicate orders](#possible-duplicate-orders). | `VerificationHubService`, `VerificationsService` |
 | `failed`    | Initial send failed, or a blocked order waited longer than the age limit.          | `VerificationSendService`, `VerificationHubService`, `CapacityRecoveryService` |
 | `expired`   | Reserved enum value for lifecycle compatibility.                                   | Not actively automated in this workflow             |
 
@@ -93,6 +94,19 @@ A run reads candidates 50 at a time past a cursor (creation time, then id), up t
 The dashboard overview and confirmations list return the same `capacity` summary. Alongside the held count and displayed balance, `held_orders_state` reports `out_of_capacity` when the next eligible send cannot be paid for, `sending` when recovery can send a held order, and `waiting` when it cannot proceed for another reason. It is null when the count reaches zero. Both screens poll every five seconds while sending, and the banner offers a purchase only when out of capacity. Alert emails are described in [Onboarding and billing](ONBOARDING_AND_BILLING.md#usage-alerts).
 
 **Limitation:** blocked-order recovery does not observe cancellations or fulfilments made in the store. An order cancelled there while it was blocked is still sent when capacity returns, unless it is past the age limit. That is why the limit is short. Only shipping notifications read store fulfilments, through Shopify `orders/updated` ([INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md](INTEGRATIONS_WEBHOOKS_AND_AUTOMATION.md#order-update-webhook-shipping-notifications)).
+
+### Possible duplicate orders
+
+Before a new order takes capacity or is sent, `VerificationHubService.prepareVerification` asks `OrdersRepository.findPossibleDuplicateOf` for an earlier order of the same store (integration) with the same `customer_phone` and the same `total_price` (compared as numbers), created within `DUPLICATE_ORDER_WINDOW_HOURS` (24, `src/shared/verification/duplicate-order.policy.ts`). Test orders never match, and any earlier order counts, whatever its status. "Earlier" orders by creation time, then id, so of two orders arriving together only the later one is held. The lookup uses `idx_orders_integration_phone_created`.
+
+On a match the verification is created at `on_hold` with `duplicate_of_order_id` and `metadata.reason = possible_duplicate`. Nothing is sent, no usage or credit is taken, and nothing is scheduled (`on_hold` is in `AUTOMATION_FINAL_STATUSES`). A redelivered event finds the existing row and leaves it held. The check runs for every source and has no setting. It is skipped for an explicit merchant send and for an import row (`duplicateReviewed` on the order), because the import check already compared the row with recent orders and the merchant chose to send it.
+
+The order shows in needs-action with reason `possible_duplicate`, and `duplicate_of` (number, time and status of the earlier order). It stays held until the merchant decides:
+
+- **Send confirmation**: `POST /api/verifications/:id/hold/release` (owner or admin). A status-guarded update moves it to `pending`, then `resumeInitialSend` takes the ordinary initial-send path, so the send delay, quiet hours, capacity (it may become `blocked`) and billing apply. If the hand-off throws, the row goes back to `on_hold` and the call answers `VERIFICATION_HOLD_RELEASE_FAILED`. A row no longer held answers `VERIFICATION_NOT_ON_HOLD`.
+- **Cancel order**: `POST /api/verifications/:id/cancel`, as for an unanswered order. It records `cancellation_source = merchant_duplicate`.
+
+An uninstall closes a held row as `failed` like any unsent one. `duplicate_of_order_id` is kept after the decision.
 
 ### Customer cancellation in Shopify
 
@@ -575,7 +589,8 @@ Cross-field rules:
 | `GET`   | `/api/verifications`              | `DualAuthGuard`      | List verification rows for the dashboard (both runtime modes). |
 | `GET`   | `/api/verifications/stats`        | `DualAuthGuard`      | Load dashboard KPIs.                                 |
 | `POST`  | `/api/verifications/test`         | `DualAuthGuard`      | Send a test verification message.                    |
-| `POST`  | `/api/verifications/:id/cancel`   | `DualAuthGuard`      | Merchant cancellation for `no_reply` verifications.  |
+| `POST`  | `/api/verifications/:id/cancel`   | `DualAuthGuard`      | Merchant cancellation for `no_reply`, `no_whatsapp` and `on_hold` verifications. |
+| `POST`  | `/api/verifications/:id/hold/release` | `DualAuthGuard`  | Send an order held as a possible duplicate.          |
 | `POST`  | `/api/verifications/:id/auto-cancel/exclude` | `DualAuthGuard` | Keep one order out of the automatic cancellation. |
 | `POST`  | `/api/verifications/:id/auto-cancel/include` | `DualAuthGuard` | Let the automatic cancellation decide the order again. |
 | `GET`   | `/api/verifications/:id/change-request` | `DualAuthGuard` | The open (else latest) change request with its acknowledgment outcome and history. |
