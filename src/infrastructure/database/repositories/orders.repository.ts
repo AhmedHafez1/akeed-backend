@@ -905,6 +905,16 @@ export class OrdersRepository {
             updatedAt: now,
           })
           .where(inArray(orders.id, orderIds));
+        // The scrubbed orders have no phone, so the history sync never adds
+        // them back.
+        await tx
+          .delete(schema.customerOrderOutcomes)
+          .where(
+            and(
+              eq(schema.customerOrderOutcomes.orgId, orgId),
+              inArray(schema.customerOrderOutcomes.orderId, orderIds),
+            ),
+          );
       }
       const clearedVerifications = verificationWhere
         ? await tx
