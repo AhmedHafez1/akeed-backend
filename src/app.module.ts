@@ -48,6 +48,7 @@ import { VerificationCoreModule } from './modules/verification-core/verification
 import { VerificationAutomationModule } from './modules/verification-automation/verification-automation.module';
 import { CapacityRecoveryModule } from './modules/capacity-recovery/capacity-recovery.module';
 import { CustomerHistoryModule } from './modules/customer-history/customer-history.module';
+import { SavingsModule } from './modules/savings/savings.module';
 import { AutoCancellationModule } from './modules/auto-cancellation/auto-cancellation.module';
 import { ChangeRequestsModule } from './modules/change-requests/change-requests.module';
 import { WhatsappSenderModule } from './modules/whatsapp-sender/whatsapp-sender.module';
@@ -209,6 +210,7 @@ const billingModule = BillingModule.register({
     VerificationAutomationModule,
     CapacityRecoveryModule,
     CustomerHistoryModule,
+    SavingsModule,
     AutoCancellationModule,
     ChangeRequestsModule,
     WhatsappSenderModule,

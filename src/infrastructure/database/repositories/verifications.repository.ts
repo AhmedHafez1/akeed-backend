@@ -740,11 +740,14 @@ export class VerificationsRepository {
   async getOverviewCounts(
     orgId: string,
     period: { startAt: string; endAt: string },
-  ): Promise<OverviewCounts & { needsAction: number }> {
+  ): Promise<OverviewCounts & { needsAction: number; savedOrders: number }> {
     const reason = needsActionReasonSql(Boolean(this.depositConfig));
     const eligibleForRate = confirmationRateEligibleSql();
     const wasSent = sql`${verifications.lastSentAt} IS NOT NULL`;
     const customerCanceled = sql`${verifications.canceledAt} IS NOT NULL AND (${verifications.cancellationSource} IS NULL OR ${verifications.cancellationSource} = 'customer')`;
+    // Every order canceled through Akeed, whoever decided; an order the
+    // merchant canceled in the store itself was not stopped by Akeed.
+    const savedByAkeed = sql`${verifications.canceledAt} IS NOT NULL AND ${verifications.cancellationSource} IS DISTINCT FROM 'store'`;
     const [row] = await this.db
       .select({
         sent: sql<number>`count(${verifications.lastSentAt})::int`,
@@ -758,6 +761,7 @@ export class VerificationsRepository {
         customerCanceled: sql<number>`count(*) FILTER (WHERE ${customerCanceled})::int`,
         customerCanceledAfterSend: sql<number>`count(*) FILTER (WHERE ${wasSent} AND ${customerCanceled})::int`,
         needsAction: sql<number>`count(*) FILTER (WHERE ${reason} IS NOT NULL)::int`,
+        savedOrders: sql<number>`count(*) FILTER (WHERE ${savedByAkeed})::int`,
       })
       .from(verifications)
       .where(
@@ -781,6 +785,7 @@ export class VerificationsRepository {
       customerCanceled: row?.customerCanceled ?? 0,
       customerCanceledAfterSend: row?.customerCanceledAfterSend ?? 0,
       needsAction: row?.needsAction ?? 0,
+      savedOrders: row?.savedOrders ?? 0,
     };
   }
 
