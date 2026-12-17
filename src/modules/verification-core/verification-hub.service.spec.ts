@@ -93,6 +93,7 @@ function createMocks() {
     findBySourceExternalId: jest.fn(),
     createIfAbsent: jest.fn(),
     findById: jest.fn(),
+    findPossibleDuplicateOf: jest.fn().mockResolvedValue(null),
   };
 
   const verificationsRepo = {
@@ -1569,6 +1570,153 @@ describe('VerificationHubService', () => {
       expect(orderTaggingPort.addOrderTag).not.toHaveBeenCalled();
     });
   });
+  describe('handleNewOrder — possible duplicates', () => {
+    function eligibleNewOrder(mocks: ReturnType<typeof createMocks>) {
+      mocks.orderEligibilityService.evaluateOrderForVerification.mockReturnValue(
+        { eligible: true, reason: 'cod_match' },
+      );
+      mocks.ordersRepo.findBySourceExternalId.mockResolvedValue(null);
+      mocks.ordersRepo.createIfAbsent.mockResolvedValue({
+        id: 'order-db-2',
+        orgId: 'org-1',
+        externalOrderId: 'ext-order-2',
+      });
+      mocks.verificationsRepo.findByOrderId.mockResolvedValue(null);
+      mocks.verificationsRepo.create.mockResolvedValue({
+        id: 'ver-2',
+        orgId: 'org-1',
+        status: 'on_hold',
+      });
+      mocks.verificationSendService.sendInitial.mockResolvedValue({
+        status: 'sent',
+      });
+    }
+
+    it('holds an order matching an earlier one, unsent and uncharged', async () => {
+      const mocks = createMocks();
+      eligibleNewOrder(mocks);
+      mocks.ordersRepo.findPossibleDuplicateOf.mockResolvedValue('order-db-1');
+
+      const result = await mocks.service.handleNewOrder(
+        buildOrder(),
+        buildIntegration(),
+      );
+
+      expect(result).toEqual({
+        orderId: 'order-db-2',
+        verificationId: 'ver-2',
+      });
+      expect(mocks.ordersRepo.findPossibleDuplicateOf).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        orderId: 'order-db-2',
+        windowHours: 24,
+      });
+      expect(mocks.verificationsRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'on_hold',
+          duplicateOfOrderId: 'order-db-1',
+          metadata: expect.objectContaining({
+            reason: 'possible_duplicate',
+          }) as Record<string, unknown>,
+        }),
+      );
+      expect(
+        mocks.billingEntitlementService.hasAvailableSlot,
+      ).not.toHaveBeenCalled();
+      expect(mocks.verificationSendService.sendInitial).not.toHaveBeenCalled();
+      expect(
+        mocks.automationProducer.enqueueInitialSend,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('holds a duplicate even while capacity is out', async () => {
+      const mocks = createMocks();
+      eligibleNewOrder(mocks);
+      mocks.creditEligibility.resolveDenial.mockResolvedValue(
+        'INSUFFICIENT_CREDITS',
+      );
+      mocks.ordersRepo.findPossibleDuplicateOf.mockResolvedValue('order-db-1');
+
+      await mocks.service.handleNewOrder(buildOrder(), buildIntegration());
+
+      expect(mocks.verificationsRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'on_hold' }),
+      );
+      expect(mocks.usageAlerts.evaluateOrg).not.toHaveBeenCalled();
+    });
+
+    it('sends an order with no earlier match as usual', async () => {
+      const mocks = createMocks();
+      eligibleNewOrder(mocks);
+      mocks.verificationsRepo.create.mockResolvedValue({
+        id: 'ver-2',
+        orgId: 'org-1',
+        status: 'pending',
+      });
+
+      await mocks.service.handleNewOrder(buildOrder(), buildIntegration());
+
+      expect(mocks.ordersRepo.findPossibleDuplicateOf).toHaveBeenCalled();
+      expect(mocks.verificationsRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'pending' }),
+      );
+    });
+
+    it.each<
+      [string, Partial<NormalizedOrder>, { explicitlyRequested?: boolean }]
+    >([
+      ['an explicit merchant send', {}, { explicitlyRequested: true }],
+      ['a reviewed import row', { duplicateReviewed: true }, {}],
+    ])(
+      'does not look for duplicates for %s',
+      async (_label, order, options) => {
+        const mocks = createMocks();
+        eligibleNewOrder(mocks);
+        mocks.ordersRepo.findPossibleDuplicateOf.mockResolvedValue(
+          'order-db-1',
+        );
+
+        await mocks.service.handleNewOrder(
+          buildOrder(order),
+          buildIntegration(),
+          options,
+        );
+
+        expect(mocks.ordersRepo.findPossibleDuplicateOf).not.toHaveBeenCalled();
+        expect(mocks.verificationsRepo.create).not.toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'on_hold' }),
+        );
+      },
+    );
+
+    it('leaves a redelivered held order held and sends nothing', async () => {
+      const mocks = createMocks();
+      eligibleNewOrder(mocks);
+      mocks.verificationsRepo.findByOrderId.mockResolvedValue({
+        id: 'ver-2',
+        orgId: 'org-1',
+        status: 'on_hold',
+        lastSentAt: null,
+      });
+
+      const result = await mocks.service.handleNewOrder(
+        buildOrder(),
+        buildIntegration(),
+      );
+
+      expect(result).toEqual({
+        orderId: 'order-db-2',
+        verificationId: 'ver-2',
+      });
+      expect(mocks.ordersRepo.findPossibleDuplicateOf).not.toHaveBeenCalled();
+      expect(mocks.verificationsRepo.create).not.toHaveBeenCalled();
+      expect(mocks.verificationSendService.sendInitial).not.toHaveBeenCalled();
+      expect(
+        mocks.automationProducer.enqueueInitialSend,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleNewOrder — capacity blocks', () => {
     function eligibleNewOrder(mocks: ReturnType<typeof createMocks>) {
       mocks.orderEligibilityService.evaluateOrderForVerification.mockReturnValue(

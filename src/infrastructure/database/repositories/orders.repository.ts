@@ -401,6 +401,76 @@ export class OrdersRepository {
     });
   }
 
+  /**
+   * The newest earlier order of the same store with the same customer phone
+   * and the same total, created within `windowHours` before this one, test
+   * orders excluded. "Earlier" orders by creation time, then id, so of two
+   * orders arriving together only the later one finds the other. The total is
+   * compared as a number, so `450` and `450.00` match.
+   */
+  async findPossibleDuplicateOf(params: {
+    orgId: string;
+    orderId: string;
+    windowHours: number;
+  }): Promise<string | null> {
+    const rows = await this.db.execute<{ id: string }>(sql`
+      SELECT earlier.id
+      FROM orders candidate
+      JOIN orders earlier
+        ON earlier.org_id = candidate.org_id
+        AND earlier.integration_id = candidate.integration_id
+        AND earlier.customer_phone = candidate.customer_phone
+        AND earlier.total_price = candidate.total_price
+        AND earlier.is_test = false
+        AND earlier.id <> candidate.id
+        AND earlier.created_at >= candidate.created_at - make_interval(hours => ${params.windowHours})
+        AND (earlier.created_at, earlier.id) < (candidate.created_at, candidate.id)
+      WHERE candidate.id = ${params.orderId}
+        AND candidate.org_id = ${params.orgId}
+        AND candidate.is_test = false
+        AND candidate.customer_phone <> ''
+        AND candidate.total_price IS NOT NULL
+      ORDER BY earlier.created_at DESC, earlier.id
+      LIMIT 1`);
+    return rows[0]?.id ?? null;
+  }
+
+  /**
+   * Number, time and verification status of the given orders of one org, for
+   * the "possible duplicate of" line beside a held order.
+   */
+  async findDuplicateSummaries(
+    orgId: string,
+    orderIds: readonly string[],
+  ): Promise<
+    {
+      id: string;
+      orderNumber: string | null;
+      createdAt: string | null;
+      status: string | null;
+      verificationId: string | null;
+    }[]
+  > {
+    if (orderIds.length === 0) return [];
+    return this.db
+      .select({
+        id: orders.id,
+        orderNumber: orders.orderNumber,
+        createdAt: orders.createdAt,
+        status: sql<string | null>`${verifications.status}::text`,
+        verificationId: verifications.id,
+      })
+      .from(orders)
+      .leftJoin(
+        verifications,
+        and(
+          eq(verifications.orderId, orders.id),
+          eq(verifications.orgId, orders.orgId),
+        ),
+      )
+      .where(and(eq(orders.orgId, orgId), inArray(orders.id, [...orderIds])));
+  }
+
   async findBySourceExternalId(source: {
     orgId: string;
     integrationId: string;

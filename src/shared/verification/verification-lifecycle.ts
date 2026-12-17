@@ -54,6 +54,7 @@ export const STORE_UNINSTALLED_REASON = 'store_uninstalled';
 export const UNINSTALL_UNSENT_STATUSES: VerificationStatus[] = [
   'pending',
   'blocked',
+  'on_hold',
 ];
 
 /** Open statuses an uninstall closes as `expired`: sent, awaiting a reply. */
@@ -152,6 +153,8 @@ export const AUTOMATION_FINAL_STATUSES: VerificationStatus[] = [
   // Nothing was sent: there is no message to remind about or escalate, and a
   // blocked order must never run out to no-reply. Recovery sends it later.
   'blocked',
+  // A possible duplicate waits for the merchant; nothing was sent.
+  'on_hold',
 ];
 
 export function isTerminalStatus(

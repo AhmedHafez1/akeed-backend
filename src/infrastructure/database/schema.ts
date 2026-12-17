@@ -112,6 +112,7 @@ export const verificationStatus = pgEnum('verification_status', [
   'no_whatsapp',
   'blocked',
   'awaiting_deposit',
+  'on_hold',
 ]);
 
 export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
@@ -1225,6 +1226,15 @@ export const orders = pgTable(
       table.orgId.asc().nullsLast().op('uuid_ops'),
       table.orderNumber.asc().nullsLast().op('text_ops'),
     ),
+    // A store's recent orders for one phone: the duplicate-order check.
+    index('idx_orders_integration_phone_created')
+      .using(
+        'btree',
+        table.integrationId.asc().nullsLast().op('uuid_ops'),
+        table.customerPhone.asc().nullsLast().op('text_ops'),
+        table.createdAt.desc().nullsFirst().op('timestamptz_ops'),
+      )
+      .where(sql`(is_test = false)`),
     index('idx_orders_integration_customer_country')
       .using(
         'btree',
@@ -1355,6 +1365,9 @@ export const verifications = pgTable(
     // moves the order to the next cycle and retires the earlier buttons.
     confirmationCycle: integer('confirmation_cycle').default(1).notNull(),
     customerOrderEditClaimId: uuid('customer_order_edit_claim_id'),
+    // The earlier order of the same store this one was held as a possible
+    // duplicate of (status `on_hold`). Kept after the merchant decides.
+    duplicateOfOrderId: uuid('duplicate_of_order_id'),
     metadata: jsonb().default({}),
     createdAt: timestamp('created_at', {
       withTimezone: true,
@@ -1403,6 +1416,15 @@ export const verifications = pgTable(
       foreignColumns: [orders.id, orders.orgId],
       name: 'verifications_order_id_fkey',
     }),
+    foreignKey({
+      columns: [table.duplicateOfOrderId, table.orgId],
+      foreignColumns: [orders.id, orders.orgId],
+      name: 'verifications_duplicate_of_order_fkey',
+    }),
+    check(
+      'verifications_on_hold_duplicate_check',
+      sql`status::text <> 'on_hold' OR duplicate_of_order_id IS NOT NULL`,
+    ),
     foreignKey({
       columns: [table.orgId],
       foreignColumns: [organizations.id],

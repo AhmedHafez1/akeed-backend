@@ -92,12 +92,13 @@ describe('Merchant cancellation persistence', () => {
     const [query, params] = execute.mock.calls[0];
     expect(query).toContain('COALESCE("verifications"."metadata",');
     expect(query).toContain('||');
-    expect(query).toContain('"verifications"."status" in ($8, $9)');
+    expect(query).toContain('"verifications"."status" in ($8, $9, $10)');
     expect(query).toMatch(
-      /CASE[^]*END in \(\$\d+, \$\d+, \$\d+, \$\d+, \$\d+\)/,
+      /CASE[^]*END in \(\$\d+, \$\d+, \$\d+, \$\d+, \$\d+, \$\d+\)/,
     );
     expect(params).toEqual(
       expect.arrayContaining([
+        'possible_duplicate',
         'auto_cancel_failed',
         'no_whatsapp',
         'no_reply_after_follow_up',
@@ -116,7 +117,7 @@ describe('Merchant cancellation persistence', () => {
     expect(params).toEqual(expect.arrayContaining(['ver-1', 'org-1']));
     // The source follows the status being canceled, in the same statement.
     expect(query).toContain(
-      `"cancellation_source" = CASE WHEN "verifications"."status" = 'no_whatsapp' THEN 'merchant_no_whatsapp' ELSE 'merchant_no_reply' END`,
+      `"cancellation_source" = CASE WHEN "verifications"."status" = 'no_whatsapp' THEN 'merchant_no_whatsapp' WHEN "verifications"."status" = 'on_hold' THEN 'merchant_duplicate' ELSE 'merchant_no_reply' END`,
     );
   });
 });

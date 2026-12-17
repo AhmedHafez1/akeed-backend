@@ -23,6 +23,8 @@ export const NEEDS_ACTION_REASONS = [
   // not on WhatsApp).
   'shipping_not_reachable',
   'late_reply_after_auto_cancel',
+  // Held as a possible duplicate of an earlier order: send it or cancel it.
+  'possible_duplicate',
   'no_whatsapp',
   'delivery_failed',
   'send_failed',
@@ -44,13 +46,15 @@ export type NeedsActionReasonFilter =
   (typeof NEEDS_ACTION_REASON_FILTERS)[number];
 
 /**
- * Reasons the merchant may cancel for: the customer never answered, or their
- * number cannot receive WhatsApp and the merchant settled it by phone. A
+ * Reasons the merchant may cancel for: the customer never answered, their
+ * number cannot receive WhatsApp and the merchant settled it by phone, or the
+ * order was held as a possible duplicate. A
  * `no_reply` order whose automatic cancellation failed at the store is still
  * the merchant's to cancel. Other delivery and send failures are left out because the customer
  * never saw the question.
  */
 export const NO_REPLY_CANCELLABLE_REASONS = [
+  'possible_duplicate',
   'no_whatsapp',
   'auto_cancel_failed',
   'no_reply_after_follow_up',
@@ -62,6 +66,7 @@ export const NO_REPLY_CANCELLABLE_REASONS = [
 export const NO_REPLY_CANCELLABLE_STATUSES = [
   'no_reply',
   'no_whatsapp',
+  'on_hold',
 ] as const;
 
 /**
@@ -75,6 +80,8 @@ export const MERCHANT_CANCELLATION_SOURCES = [
   'merchant_no_whatsapp',
   // After contacting a customer who asked for a change.
   'merchant_change_request',
+  // An order held as a possible duplicate of an earlier one.
+  'merchant_duplicate',
 ] as const;
 
 export type MerchantCancellationSource =

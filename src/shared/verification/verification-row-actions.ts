@@ -14,7 +14,9 @@ export type VerificationRowAction =
   | Extract<CommerceOutcomeAction, 'merchant_no_reply_cancellation'>
   | 'retry_verification'
   | 'merchant_manual_confirmation'
-  | 'auto_cancel_exclusion';
+  | 'auto_cancel_exclusion'
+  /** Send an order held as a possible duplicate. */
+  | 'send_held_duplicate';
 
 export interface VerificationRowCapability {
   action: VerificationRowAction;
