@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { ConfigService } from '@nestjs/config';
 import { eq, sql } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { creditUsageHarness } from './contracts/credit-usage-harness';
 import * as tables from '../src/infrastructure/database/schema';
 import { AdminStoreDeletionRepository } from '../src/infrastructure/database/repositories/admin-store-deletion.repository';
+import { CustomerPhoneHasher } from '../src/shared/customers/customer-phone-hasher';
 
 const h = creditUsageHarness();
-const deletions = new AdminStoreDeletionRepository(h.db as never);
+const deletions = new AdminStoreDeletionRepository(
+  h.db as never,
+  new CustomerPhoneHasher(new ConfigService({})),
+);
 
 beforeAll(async () => {
   await h.setup();
@@ -26,6 +31,10 @@ beforeAll(async () => {
     tables.billingReconciliationFindings,
     tables.paymentPurchases,
     tables.deletedStoreOrderTotals,
+    tables.verificationShippingNotifications,
+    tables.verificationDeposits,
+    tables.customerOrderOutcomes,
+    tables.customerPhoneArchive,
   ];
   for (const table of needed) {
     const name = (table as unknown as Record<symbol, string>)[
@@ -93,6 +102,18 @@ describe('admin store deletion', () => {
     await expect(
       deletions.findUsersWithoutOrganization([store.userId]),
     ).resolves.toEqual([store.userId]);
+  });
+
+  it('archives the history of a dead store: an unanswered order says nothing about its customer', async () => {
+    const store = await deadShopifyStore();
+    const before =
+      await h.client`SELECT count(*)::int AS n FROM customer_phone_archive`;
+
+    await deletions.deleteOrganization(store);
+
+    const after =
+      await h.client`SELECT count(*)::int AS n FROM customer_phone_archive`;
+    expect(after[0].n).toBe(before[0].n);
   });
 
   it('keeps a login that still belongs to another organization', async () => {

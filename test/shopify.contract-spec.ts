@@ -10,6 +10,7 @@ import { WebhookEventsRepository } from '../src/infrastructure/database/reposito
 import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
 import { ShopifyGdprWebhookService } from '../src/infrastructure/spokes/shopify/services/shopify-gdpr-webhook.service';
 import { PhoneService } from '../src/shared/services/phone.service';
+import { CustomerPhoneHasher } from '../src/shared/customers/customer-phone-hasher';
 import { replayShopifyCustomerRedactions } from '../scripts/replay-shopify-customer-redactions';
 import { backfillFreePlanClaimPhones } from '../scripts/backfill-free-plan-claim-phones';
 import { hashClaimPhone } from '../src/shared/billing/free-plan-claim-phone';
@@ -712,6 +713,8 @@ describe('Shopify isolated PostgreSQL contract', () => {
         new WebhookEventsRepository(redactDb),
         {} as never,
         new PhoneService(),
+        new CustomerPhoneHasher(new ConfigService({})),
+        { deleteByPhoneHashes: () => Promise.resolve(0) } as never,
       );
     }
 

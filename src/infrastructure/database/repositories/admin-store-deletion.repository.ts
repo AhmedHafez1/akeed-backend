@@ -3,6 +3,8 @@ import { sql, type SQL } from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '../index';
 import { DRIZZLE } from '../database.provider';
+import { CustomerPhoneHasher } from '../../../shared/customers/customer-phone-hasher';
+import { archiveStoreCustomerHistory } from './customer-phone-archive.sql';
 import { recordDeletedStoreOrderTotals } from './deleted-store-totals.sql';
 
 /**
@@ -58,6 +60,7 @@ export class AdminStoreDeletionRepository {
   constructor(
     @Inject(DRIZZLE)
     private readonly db: PostgresJsDatabase<typeof schema>,
+    private readonly phoneHasher: CustomerPhoneHasher,
   ) {}
 
   /**
@@ -108,6 +111,11 @@ export class AdminStoreDeletionRepository {
       const storeOrders = sql`SELECT id FROM orders WHERE org_id = ${org} OR integration_id = ${params.integrationId}`;
       const storeVerifications = sql`SELECT id FROM verifications WHERE order_id IN (${storeOrders})`;
       const storeDispatches = sql`SELECT id FROM verification_message_dispatches WHERE org_id = ${org} OR integration_id = ${params.integrationId}`;
+      await archiveStoreCustomerHistory(
+        tx as never,
+        storeOrders,
+        this.phoneHasher,
+      );
       for (const statement of [
         recordDeletedStoreOrderTotals(storeOrders),
         sql`DELETE FROM webhook_events WHERE org_id = ${org} OR integration_id = ${params.integrationId} OR order_id IN (${storeOrders})`,

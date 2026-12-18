@@ -60,9 +60,50 @@ const CURRENT_OUTCOMES = sql`
   JOIN orders o ON o.id = v.order_id AND o.org_id = v.org_id`;
 
 /** Real orders with a phone, as `recordsCustomerOutcome` decides. */
-const RECORDED_ORDER = sql`o.is_test = false
+export const RECORDED_ORDER = sql`o.is_test = false
   AND o.external_order_id NOT LIKE 'akeed-test-%'
   AND o.customer_phone ~ '[0-9]'`;
+
+/**
+ * The statement that adds rows with their current outcome. A confirmation
+ * recorded meanwhile, or one whose order no longer qualifies, is skipped.
+ * The sync and a store delete (which records what the sync has not reached)
+ * run the same one.
+ */
+export function insertOutcomesSql(identities: OutcomeIdentity[]) {
+  const values = sql.join(
+    identities.map(
+      (row) =>
+        sql`(${row.verificationId}::uuid, ${row.phoneHash}, ${row.phoneCountry}::char(2))`,
+    ),
+    sql`, `,
+  );
+  return sql`
+    WITH identity (verification_id, phone_hash, phone_country) AS (
+      VALUES ${values}
+    ),
+    current AS (${CURRENT_OUTCOMES}
+      JOIN identity i ON i.verification_id = v.id
+      WHERE ${RECORDED_ORDER}
+    )
+    INSERT INTO customer_order_outcomes (
+      org_id, integration_id, order_id, verification_id, phone_hash,
+      phone_country, order_total, order_currency, order_created_at,
+      verification_created_at, status, confirmation_source,
+      cancellation_source, confirmed_at, canceled_at, no_reply_at,
+      no_whatsapp_at, shipped_at, store_canceled_at, deposit_state
+    )
+    SELECT c.org_id, c.integration_id, c.order_id, c.verification_id,
+      i.phone_hash, i.phone_country, c.order_total, c.order_currency,
+      c.order_created_at, c.verification_created_at, c.status,
+      c.confirmation_source, c.cancellation_source, c.confirmed_at,
+      c.canceled_at, c.no_reply_at, c.no_whatsapp_at, c.shipped_at,
+      c.store_canceled_at, c.deposit_state
+    FROM current c
+    JOIN identity i ON i.verification_id = c.verification_id
+    ON CONFLICT DO NOTHING
+    RETURNING 1`;
+}
 
 /**
  * Customer history: one row per real order. Written only by the background
@@ -109,38 +150,7 @@ export class CustomerOrderOutcomesRepository {
    */
   async insertMany(identities: OutcomeIdentity[]): Promise<number> {
     if (identities.length === 0) return 0;
-    const values = sql.join(
-      identities.map(
-        (row) =>
-          sql`(${row.verificationId}::uuid, ${row.phoneHash}, ${row.phoneCountry}::char(2))`,
-      ),
-      sql`, `,
-    );
-    const inserted = await this.db.execute(sql`
-      WITH identity (verification_id, phone_hash, phone_country) AS (
-        VALUES ${values}
-      ),
-      current AS (${CURRENT_OUTCOMES}
-        JOIN identity i ON i.verification_id = v.id
-        WHERE ${RECORDED_ORDER}
-      )
-      INSERT INTO customer_order_outcomes (
-        org_id, integration_id, order_id, verification_id, phone_hash,
-        phone_country, order_total, order_currency, order_created_at,
-        verification_created_at, status, confirmation_source,
-        cancellation_source, confirmed_at, canceled_at, no_reply_at,
-        no_whatsapp_at, shipped_at, store_canceled_at, deposit_state
-      )
-      SELECT c.org_id, c.integration_id, c.order_id, c.verification_id,
-        i.phone_hash, i.phone_country, c.order_total, c.order_currency,
-        c.order_created_at, c.verification_created_at, c.status,
-        c.confirmation_source, c.cancellation_source, c.confirmed_at,
-        c.canceled_at, c.no_reply_at, c.no_whatsapp_at, c.shipped_at,
-        c.store_canceled_at, c.deposit_state
-      FROM current c
-      JOIN identity i ON i.verification_id = c.verification_id
-      ON CONFLICT DO NOTHING
-      RETURNING 1`);
+    const inserted = await this.db.execute(insertOutcomesSql(identities));
     return inserted.length;
   }
 

@@ -67,6 +67,8 @@ import { CustomerMessageRepliesRepository } from './repositories/customer-messag
 import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-reports.repository';
 import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-overage-authorizations.repository';
 import { CustomerOrderOutcomesRepository } from './repositories/customer-order-outcomes.repository';
+import { CustomerPhoneArchiveRepository } from './repositories/customer-phone-archive.repository';
+import { CustomerPhoneHasher } from '../../shared/customers/customer-phone-hasher';
 
 @Module({
   imports: [ConfigModule],
@@ -76,6 +78,8 @@ import { CustomerOrderOutcomesRepository } from './repositories/customer-order-o
     CustomerMessagesRepository,
     CustomerMessageRepliesRepository,
     CustomerOrderOutcomesRepository,
+    CustomerPhoneArchiveRepository,
+    CustomerPhoneHasher,
     CustomerInquiriesRepository,
     CreditAccountingRepository,
     PeriodicPlanAccounting,
@@ -144,6 +148,8 @@ import { CustomerOrderOutcomesRepository } from './repositories/customer-order-o
     CustomerMessagesRepository,
     CustomerMessageRepliesRepository,
     CustomerOrderOutcomesRepository,
+    CustomerPhoneArchiveRepository,
+    CustomerPhoneHasher,
     CustomerInquiriesRepository,
     CreditAccountingRepository,
     PeriodicPlanAccounting,
