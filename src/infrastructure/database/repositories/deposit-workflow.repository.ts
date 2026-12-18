@@ -452,9 +452,11 @@ export class DepositWorkflowRepository {
     return rows.length === 1;
   }
 
-  async deadlineHealth() {
+  /** One snapshot for the two read-only sweep checks, after reconciliation. */
+  async maintenanceSnapshot() {
     // Store payment and fulfillment are checked live by the worker, never inferred here.
-    const [counts] = await this.db.execute<{
+    const [{ work, ...counts }] = await this.db.execute<{
+      work: Array<{ id: string; org_id: string }>;
       eligible: number;
       unclaimed: number;
       stuck: number;
@@ -477,20 +479,18 @@ export class DepositWorkflowRepository {
       SELECT count(*)::int AS awaiting, count(*) FILTER (WHERE NOT enabled)::int AS disabled,
         count(*) FILTER (WHERE candidate)::int AS eligible,
         count(*) FILTER (WHERE candidate AND cancel_claimed_at IS NULL)::int AS unclaimed,
-        count(*) FILTER (WHERE candidate AND due_at < now()-interval '15 minutes')::int AS stuck
-      FROM waiting`);
-    return counts;
-  }
-
-  async dueWork() {
-    return this.db.execute<{ id: string; org_id: string }>(sql`
-      SELECT d.id, d.org_id FROM verification_deposits d
-      JOIN integrations i ON i.id = d.integration_id AND i.org_id = d.org_id AND i.is_active
-      WHERE (d.sync_lease_until IS NULL OR d.sync_lease_until <= now())
-        AND ((d.store_sync_state = 'pending' AND (d.next_sync_at IS NULL OR d.next_sync_at <= now()))
-        OR (d.due_at <= now() AND d.overdue_at IS NULL AND d.state IN ('requested','receipt_rejected')))
-      ORDER BY d.updated_at LIMIT 100
+        count(*) FILTER (WHERE candidate AND due_at < now()-interval '15 minutes')::int AS stuck,
+        (SELECT coalesce(json_agg(due), '[]'::json) FROM (
+          SELECT d.id, d.org_id FROM verification_deposits d
+          JOIN integrations i ON i.id = d.integration_id AND i.org_id = d.org_id AND i.is_active
+          WHERE (d.sync_lease_until IS NULL OR d.sync_lease_until <= now())
+            AND ((d.store_sync_state = 'pending' AND (d.next_sync_at IS NULL OR d.next_sync_at <= now()))
+            OR (d.due_at <= now() AND d.overdue_at IS NULL AND d.state IN ('requested','receipt_rejected')))
+          ORDER BY d.updated_at LIMIT 100
+        ) due) AS work
+      FROM waiting
     `);
+    return { work, counts };
   }
 
   async markOrderChanged(

@@ -83,6 +83,7 @@ export class CustomerInquiriesRepository {
     limit: number,
     cursor?: Cursor,
     search?: string,
+    includeTotal = true,
   ) {
     const rows = await this.db.execute<{
       id: string | null;
@@ -106,7 +107,7 @@ export class CustomerInquiriesRepository {
       ORDER BY latest DESC,id DESC LIMIT ${limit + 1}
     )
     SELECT page.id, page.latest::text AS latest, totals.total FROM
-      (SELECT count(*)::int AS total FROM grouped) totals LEFT JOIN page ON true
+      (SELECT ${includeTotal ? sql`count(*)::int AS total FROM grouped` : sql`0 AS total`}) totals LEFT JOIN page ON true
     ORDER BY page.latest DESC,page.id DESC`);
     return {
       total: rows[0].total,

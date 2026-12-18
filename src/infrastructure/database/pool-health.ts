@@ -1,3 +1,4 @@
+import { databaseTlsOptions } from '../../shared/config/database-tls.config';
 import { performance } from 'node:perf_hooks';
 import postgres from 'postgres';
 import { DatabaseTimeoutError } from '../../shared/errors/database-timeout.error';
@@ -53,6 +54,7 @@ export async function pingWithFreshClient(
   timeoutMs: number,
 ): Promise<PingResult> {
   const client = postgres(databaseUrl, {
+    ...databaseTlsOptions(),
     max: 1,
     prepare: !usesTransactionPooler(databaseUrl),
     fetch_types: false,

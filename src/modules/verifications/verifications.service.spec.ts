@@ -1182,6 +1182,14 @@ describe('Listing fetch size', () => {
     repo: { findByOrg: jest.Mock; countByOrg: jest.Mock },
     inquiries?: { page: jest.Mock; forList: jest.Mock },
   ) {
+    const findListSources = jest.fn().mockResolvedValue([
+      {
+        id: 'int-1',
+        orgId: 'org-1',
+        isActive: true,
+        platformType: 'shopify',
+      },
+    ]);
     return new VerificationsService(
       withHeldDefaults(repo) as never,
       {
@@ -1193,6 +1201,7 @@ describe('Listing fetch size', () => {
         }),
       } as never,
       {
+        findListSources,
         findByOrg: jest.fn().mockResolvedValue([
           {
             id: 'int-1',
@@ -1270,6 +1279,23 @@ describe('Listing fetch size', () => {
       1,
       { id: ids[0], createdAt: latest },
       undefined,
+      true,
+    );
+    const continuation = await service.listByOrg('org-1', {
+      ...query,
+      cursor: page.next_cursor!,
+      include_context: 'false',
+    });
+    expect(continuation.data).toEqual(page.data);
+    expect(continuation.page_context).toBeUndefined();
+    expect(continuation.total_count).toBeUndefined();
+    expect(inquiries.page).toHaveBeenLastCalledWith(
+      'org-1',
+      'unread',
+      1,
+      { id: ids[0], createdAt: latest },
+      undefined,
+      false,
     );
   });
 

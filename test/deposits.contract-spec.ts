@@ -8,6 +8,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as tables from '../src/infrastructure/database/schema';
 import * as schema from '../src/infrastructure/database';
+import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { DepositReceiptsRepository } from '../src/infrastructure/database/repositories/deposit-receipts.repository';
 import { DepositWorkflowRepository } from '../src/infrastructure/database/repositories/deposit-workflow.repository';
 import { VerificationDepositsRepository } from '../src/infrastructure/database/repositories/verification-deposits.repository';
@@ -691,7 +692,9 @@ describe('COD deposits against PostgreSQL', () => {
       });
       expect(await statusOf(verificationId)).toBe('awaiting_deposit');
       expect(
-        (await deposits.dueWork()).some((row) => row.id === deposit.id),
+        (await deposits.maintenanceSnapshot()).work.some(
+          (row) => row.id === deposit.id,
+        ),
       ).toBe(true);
       shop.order.canceled = true;
       const restarted = workflow(shop.outcomes);
@@ -806,9 +809,11 @@ describe('COD deposits against PostgreSQL', () => {
         'lost response',
       );
       expect(await statusOf(verificationId)).toBe('awaiting_deposit');
-      expect((await deposits.dueWork()).some((r) => r.id === deposit.id)).toBe(
-        true,
-      );
+      expect(
+        (await deposits.maintenanceSnapshot()).work.some(
+          (r) => r.id === deposit.id,
+        ),
+      ).toBe(true);
       await workflow(shop.outcomes).sync(orgA, deposit.id);
       expect(shop.dispatch).toHaveBeenCalledTimes(1);
       shop.order.canceled = true;
@@ -857,11 +862,15 @@ describe('COD deposits against PostgreSQL', () => {
         expect(
           await deposits.recoveryCandidate(orgId, deposit.id, deposit.revision),
         ).toBe(true);
-        expect((await deposits.deadlineHealth()).stuck).toBeGreaterThan(0);
+        expect(
+          (await deposits.maintenanceSnapshot()).counts.stuck,
+        ).toBeGreaterThan(0);
         await Promise.all([recover(), recover()]);
         await recover();
         expect(
-          (await deposits.dueWork()).some((r) => r.id === deposit.id),
+          (await deposits.maintenanceSnapshot()).work.some(
+            (r) => r.id === deposit.id,
+          ),
         ).toBe(true);
         expect(shop.dispatch).toHaveBeenCalledTimes(1);
       }
@@ -1040,6 +1049,10 @@ describe('COD deposits against PostgreSQL', () => {
       expect(await statusOf(verificationId)).toBe('awaiting_deposit');
       const afterFirst = await syncRow(deposit.id);
       expect(afterFirst.store_sync_state).toBe('pending');
+      const progress = new VerificationsRepository(db as never);
+      expect(
+        await progress.completedProgress(orgA, [verificationId], 'deposits'),
+      ).toEqual([]);
       expect(
         afterFirst.next_sync_at === null ||
           Date.parse(afterFirst.next_sync_at) <= Date.now() + 1_000,
@@ -1061,6 +1074,12 @@ describe('COD deposits against PostgreSQL', () => {
       });
       expect(await statusOf(verificationId)).toBe('confirmed');
       expect((await syncRow(deposit.id)).store_sync_state).toBe('synced');
+      expect(
+        await progress.completedProgress(orgA, [verificationId], 'deposits'),
+      ).toEqual([verificationId]);
+      expect(
+        await progress.completedProgress(orgB, [verificationId], 'deposits'),
+      ).toEqual([]);
       // The follow-up only re-reads the order: no second edit.
       expect(
         shopify.operations
@@ -1094,7 +1113,9 @@ describe('COD deposits against PostgreSQL', () => {
       expect((await syncRow(deposit.id)).store_sync_state).toBe('pending');
       expect(queue.kickSync).not.toHaveBeenCalled();
       expect(
-        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+        (await deposits.maintenanceSnapshot()).work.some(
+          ({ id }) => id === deposit.id,
+        ),
       ).toBe(true);
     });
 
@@ -1122,7 +1143,9 @@ describe('COD deposits against PostgreSQL', () => {
 
       await client`UPDATE verification_deposits SET next_sync_at = now() - interval '1 second' WHERE id = ${deposit.id}`;
       expect(
-        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+        (await deposits.maintenanceSnapshot()).work.some(
+          ({ id }) => id === deposit.id,
+        ),
       ).toBe(true);
       await service.sync(orgA, deposit.id, { trigger: 'sweep' });
       expect(await statusOf(verificationId)).toBe('confirmed');
@@ -1140,13 +1163,17 @@ describe('COD deposits against PostgreSQL', () => {
       await service.sync(orgA, deposit.id, { trigger: 'order_changed' });
       expect(shopify.operations).toEqual([]);
       expect(
-        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+        (await deposits.maintenanceSnapshot()).work.some(
+          ({ id }) => id === deposit.id,
+        ),
       ).toBe(false);
 
       // A worker that died mid-sync: its lease runs out and the sweep finds it.
       await client`UPDATE verification_deposits SET sync_lease_until = now() - interval '1 second' WHERE id = ${deposit.id}`;
       expect(
-        (await deposits.dueWork()).some(({ id }) => id === deposit.id),
+        (await deposits.maintenanceSnapshot()).work.some(
+          ({ id }) => id === deposit.id,
+        ),
       ).toBe(true);
       await service.sync(orgA, deposit.id, { trigger: 'sweep' });
       expect(await statusOf(verificationId)).toBe('confirmed');

@@ -112,10 +112,8 @@ describe('request-scoped readiness reads', () => {
         .sort(),
     ).toEqual([...keys].sort());
     expect(
-      f.persisted.findImageTwinsInChangeRequestScope.mock.calls
-        .map(([key]) => key as string)
-        .sort(),
-    ).toEqual([...keys].sort());
+      f.persisted.findImageTwinsInChangeRequestScope,
+    ).not.toHaveBeenCalled();
     f.siblings[0].isActive = false;
     const second = await f.service.readiness(f.integration());
     expect(second.ready).toBe(false);
@@ -123,7 +121,19 @@ describe('request-scoped readiness reads', () => {
     expect(f.persisted.findChangeRequestScope).toHaveBeenCalledTimes(12);
     expect(
       f.persisted.findImageTwinsInChangeRequestScope,
-    ).toHaveBeenCalledTimes(12);
+    ).not.toHaveBeenCalled();
+  });
+
+  it('reads each branded variant once when a usable banner exists', async () => {
+    const f = setup();
+    const store = Object.assign(f.integration(), {
+      logoHeaderEnabled: true,
+      logoBannerUrl: 'https://example.com/logo.png',
+    });
+    await f.service.readiness(store);
+    expect(
+      f.persisted.findImageTwinsInChangeRequestScope,
+    ).toHaveBeenCalledTimes(6);
   });
 
   it('bounds sender reads to four and preserves output order when they finish out of order', async () => {

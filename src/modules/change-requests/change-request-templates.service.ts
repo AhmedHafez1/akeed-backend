@@ -339,7 +339,11 @@ export class ChangeRequestTemplatesService {
     reads: TemplateReads,
   ) {
     const twins =
-      sender.kind === 'akeed_system' ? await reads.twins(base.registryKey) : [];
+      sender.kind === 'akeed_system' &&
+      integration.logoHeaderEnabled &&
+      isHttpsUrl(integration.logoBannerUrl)
+        ? await reads.twins(base.registryKey)
+        : [];
     const branded =
       sender.kind === 'akeed_system' &&
       integration.logoHeaderEnabled &&

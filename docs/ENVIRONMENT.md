@@ -60,7 +60,8 @@ Without a healthcheck, Railway routes traffic as soon as the container starts, b
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | required | Runtime queries. Production uses the Supabase transaction pooler (port 6543), where prepared statements are switched off automatically. |
+| `DATABASE_URL` | required | Runtime queries. Direct Postgres and session connections use port 5432. Port 6543 uses transaction pooling with prepared statements off. |
+| `DATABASE_TLS_CA` | unset | Supabase CA in PEM format, multiline or with literal `\n`. Supplying it requires verified TLS for the pool, diagnostics, watchdog and migrations. Use the DNS hostnames from Supabase. Unset preserves existing URL settings. |
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` | Migrations take a session-scoped advisory lock the transaction pooler cannot hold; point this at the session pooler (port 5432). |
 | `DATABASE_POOL_MAX` | `10` | Connections per backend process. On the session pooler the total across every process and tool must stay below the project's `pool_size`. |
 | `DATABASE_IDLE_TIMEOUT_SECONDS` | `20` | How long an idle pooled connection stays open. Preserve the default during attribution. After measuring setup overhead and churn, transaction-pool deployments can opt in to `300`; session-pool deployments must continue releasing server slots promptly. |
@@ -101,7 +102,17 @@ The pool watchdog works as follows. Every `DATABASE_POOL_WATCHDOG_INTERVAL_MS` i
 
 HTTP responses carry numeric `Server-Timing` fields: `auth` (when authentication was attempted), `handler`, `total`, `db`, `dbmax`, `dbq` and `dbconn`. Guard failures and handler errors are covered; preflights report zero counters. Database duration includes pool wait and sums concurrent statements, so it can exceed wall time. Counts cover application statements, including nested savepoints' statements, but exclude driver-issued transaction-control/type-discovery SQL. New connection generations are observed at first statement use after opening or closing; the process-wide delta covers the request's time window and may appear in overlapping requests. It is not exclusive request ownership.
 
-The `onboarding-state-read`, `verifications-list-read` and `verifications-overview-read` logs include the same database counters. The latter two report `sourcesMs`, `pageMs` and `enrichMs`. New performance records contain numeric measurements and fixed action names, without tenant identities, SQL, credentials or payloads. `DATABASE_LATENCY_PROBE=false` disables the boot measurement; it never runs under `NODE_ENV=test`.
+The `onboarding-state-read`, `verifications-list-read` and `verifications-overview-read` logs include the same database counters. The latter two report `sourcesMs`, `pageMs` and `enrichMs`. The list also reports `pageKind` (first or continuation), `includeContext` and `returnedRows`. Keep logs free of tenant identities, SQL, credentials, cursors and payloads. `DATABASE_LATENCY_PROBE=false` disables the boot measurement; it never runs under `NODE_ENV=test`.
+
+### Measuring dashboard traffic
+
+`GET /api/verifications` includes totals, capacity and permissions by default. Only requests with a valid continuation cursor and `include_context=false` omit `total_count` and `page_context`. The confirmations table loads 30 rows at a time and refreshes up to 90 in one request. Each refresh starts at the first page and follows the new cursors. Deploy the API first so older clients continue to receive all fields.
+
+Compare seven complete UTC days before and after deployment. Record daily order and webhook counts, dashboard requests, rows per request, total `dbQueryCount`, errors and p95 duration. Compare Supabase Database and Shared Pooler Egress together, both per day and per order. Use Railway inbound bytes from ports 5432 and 6543 as a separate cross-check. Exclude days with incomplete reporting or a database route change. Check webhook backlogs, message failures and database timeouts before attributing a drop to the release.
+
+### Activating verified database TLS
+
+Use the project CA from Supabase database settings and DNS hostnames for both the runtime and migration URLs. Validate a separate connection with the same CA and a read-only query before rollout. Set `DATABASE_TLS_CA` for the backend and check that both migrations and the application pool connect. Confirm the new application sessions have `ssl = true` in `pg_stat_ssl` joined to `pg_stat_activity` by PID. Only enable server-side SSL enforcement once all clients have been verified. Check the hostname and CA if verification fails.
 
 ## Database Migrations
 

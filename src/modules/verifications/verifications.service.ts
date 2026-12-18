@@ -35,6 +35,7 @@ import {
   DashboardUsageBudgetDto,
   GetVerificationStatsQueryDto,
   GetVerificationsQueryDto,
+  VerificationProgressQueryDto,
   PaginatedResponse,
   VerificationListItemDto,
   VerificationStatsDto,
@@ -59,7 +60,10 @@ import {
   decodeCursor,
   encodeCursor,
 } from '../orders/services/pagination.helpers';
-import { dbCounters } from '../../shared/request-context/request-context';
+import {
+  dbCounters,
+  recallAuthIntegration,
+} from '../../shared/request-context/request-context';
 import { CommerceOutcomeRegistryService } from '../commerce-outcomes/commerce-outcome-registry.service';
 import { CommerceOutcomeSyncsRepository } from '../../infrastructure/database/repositories/commerce-outcome-syncs.repository';
 import { VerificationAutoCancellationsRepository } from '../../infrastructure/database/repositories/verification-auto-cancellations.repository';
@@ -349,9 +353,11 @@ interface VerificationStatusCounts {
 }
 
 /** Stage durations of one dashboard read, in milliseconds. */
-type DashboardReadTimings = Partial<
-  Record<'sourcesMs' | 'pageMs' | 'enrichMs', number>
->;
+type DashboardReadTimings = {
+  pageKind?: 'first' | 'continuation';
+  returnedRows?: number;
+  includeContext?: boolean;
+} & Partial<Record<'sourcesMs' | 'pageMs' | 'enrichMs', number>>;
 
 import {
   DepositWorkflowRepository,
@@ -428,10 +434,40 @@ export class VerificationsService {
     }
   }
 
+  async progress(
+    orgId: string,
+    { kind, ids = [] }: VerificationProgressQueryDto,
+  ) {
+    const [changed, budget] = await Promise.all([
+      kind === 'row'
+        ? ids.slice(0, 1)
+        : this.verificationsRepo.completedProgress(orgId, ids, kind),
+      kind === 'capacity'
+        ? this.dashboardSources(orgId).then((sources) =>
+            this.resolvePageBudget(
+              orgId,
+              sources.filter((source) => source.isActive === true),
+            ),
+          )
+        : undefined,
+    ]);
+    const data = changed.length
+      ? (await this.readList(orgId, { limit: changed.length }, {}, changed))
+          .data
+      : [];
+    return {
+      data,
+      ...(budget
+        ? { capacity: budget.capacity ?? null, usage: budget.usage }
+        : {}),
+    };
+  }
+
   private async readList(
     orgId: string,
     query: GetVerificationsQueryDto,
     timings: DashboardReadTimings,
+    targets?: string[],
   ): Promise<PaginatedResponse<VerificationListItemDto>> {
     const statuses = query.messages
       ? undefined
@@ -442,14 +478,25 @@ export class VerificationsService {
       ? decodeMessageCursor(query.cursor)
       : decodeCursor(query.cursor);
 
+    const includeContext =
+      !targets && (!cursor || query.include_context !== 'false');
+    timings.pageKind = cursor ? 'continuation' : 'first';
+    timings.includeContext = includeContext;
     // The reporting timezone has to be known before the date range can be
     // resolved, so this read is not part of the parallel batch below.
     const sourcesStartedAt = Date.now();
-    const integrations = await this.integrationsRepo.findByOrg(orgId);
+    const fullSources = includeContext
+      ? await this.dashboardSources(orgId)
+      : undefined;
+    const integrations =
+      fullSources ?? (await this.integrationsRepo.findListSources(orgId));
     timings.sourcesMs = Date.now() - sourcesStartedAt;
     const reportingTimezone = this.resolveReportingTimezone(integrations);
     const activeIntegrations = integrations.filter(
       (integration) => integration.isActive === true,
+    );
+    const contextSources = fullSources?.filter(
+      (source) => source.isActive === true,
     );
     const filterPeriod = resolveDashboardDateRangeBounds(
       dateRange,
@@ -470,6 +517,7 @@ export class VerificationsService {
     // A held order has no verification, so it belongs to no outcome tab, and
     // it has not been messaged, so a search for "who did we message" skips it.
     const wantsHeld =
+      !targets &&
       !query.messages &&
       (!statuses || statuses.includes(HELD_STATUS)) &&
       !tab &&
@@ -477,7 +525,17 @@ export class VerificationsService {
       !query.reason;
     const importBatchId = query.importBatchId;
     const reason = query.reason;
-    const refinement = { tab, searchDigits, reason, withActionReason: true };
+    const details =
+      !cursor && query.known_details
+        ? { knownDetails: query.known_details }
+        : {};
+    const refinement = {
+      tab,
+      searchDigits,
+      reason,
+      withActionReason: true,
+      ...details,
+    };
     const reuseTabCount =
       !query.messages && !statuses && !searchDigits && !reason;
     const messagePage = query.messages
@@ -487,9 +545,10 @@ export class VerificationsService {
           limit,
           cursor,
           searchDigits,
+          includeContext,
         )
       : undefined;
-    const messageIds = messagePage?.items.map((item) => item.id);
+    const selectedIds = targets ?? messagePage?.items.map((item) => item.id);
 
     const pageStartedAt = Date.now();
     const [
@@ -500,10 +559,11 @@ export class VerificationsService {
       budget,
       tabCounts,
     ] = await Promise.all([
-      messageIds
-        ? messageIds.length
+      selectedIds
+        ? selectedIds.length
           ? this.verificationsRepo.findByOrg(orgId, undefined, undefined, {
-              verificationIds: messageIds,
+              verificationIds: selectedIds,
+              ...details,
               limit: limit + 1,
               withActionReason: true,
             })
@@ -521,17 +581,19 @@ export class VerificationsService {
               },
             )
           : [],
-      messagePage
-        ? messagePage.total
-        : wantsVerifications && !reuseTabCount
-          ? this.verificationsRepo.countByOrg(
-              orgId,
-              verificationStatuses,
-              filterPeriod,
-              importBatchId,
-              refinement,
-            )
-          : 0,
+      !includeContext
+        ? 0
+        : messagePage
+          ? messagePage.total
+          : wantsVerifications && !reuseTabCount
+            ? this.verificationsRepo.countByOrg(
+                orgId,
+                verificationStatuses,
+                filterPeriod,
+                importBatchId,
+                refinement,
+              )
+            : 0,
       wantsHeld
         ? this.verificationsRepo.findHeldByOrg(orgId, filterPeriod, {
             cursor,
@@ -539,16 +601,27 @@ export class VerificationsService {
             importBatchId,
           })
         : [],
-      this.verificationsRepo.countHeldByOrg(orgId, filterPeriod, importBatchId),
-      this.resolvePageBudget(orgId, activeIntegrations),
-      this.verificationsRepo.countByTab(orgId, filterPeriod, importBatchId),
+      includeContext
+        ? this.verificationsRepo.countHeldByOrg(
+            orgId,
+            filterPeriod,
+            importBatchId,
+          )
+        : 0,
+      contextSources
+        ? this.resolvePageBudget(orgId, contextSources)
+        : undefined,
+      includeContext
+        ? this.verificationsRepo.countByTab(orgId, filterPeriod, importBatchId)
+        : undefined,
     ]);
     timings.pageMs = Date.now() - pageStartedAt;
-    const totalCount = reuseTabCount ? tabCounts[tab ?? 'all'] : filteredCount;
+    const totalCount =
+      reuseTabCount && tabCounts ? tabCounts[tab ?? 'all'] : filteredCount;
 
-    if (messageIds)
+    if (selectedIds)
       verifications.sort(
-        (a, b) => messageIds.indexOf(a.id) - messageIds.indexOf(b.id),
+        (a, b) => selectedIds.indexOf(a.id) - selectedIds.indexOf(b.id),
       );
     const merged = mergeByRecency(
       verifications,
@@ -558,6 +631,7 @@ export class VerificationsService {
     const hasMore = merged.length > limit;
     const items = hasMore ? merged.slice(0, limit) : merged;
 
+    timings.returnedRows = items.length;
     const nextCursor =
       hasMore && items.length > 0
         ? encodeCursor(
@@ -658,6 +732,13 @@ export class VerificationsService {
           is_test: isSyntheticOrder(verification.order),
           customer_name: verification.order?.customerName ?? null,
           customer_phone: verification.order?.customerPhone ?? null,
+          ...(!isHeldRow(verification) &&
+          typeof verification.order?.detailsVersion === 'string'
+            ? {
+                details_version: verification.order.detailsVersion,
+                reuse_details: verification.order.reuseDetails === true,
+              }
+            : {}),
           line_items:
             verification.order?.lineItems?.map((item) => ({
               name: item.name,
@@ -748,23 +829,28 @@ export class VerificationsService {
         }))
         .map((item) => this.withAutoCancelCapability(item)),
       next_cursor: nextCursor,
-      total_count: totalCount + (wantsHeld ? heldCount : 0),
-      page_context: {
-        source: this.resolveDashboardSourceState(integrations),
-        reporting_timezone: reportingTimezone,
-        automation: this.resolveDashboardAutomationSettings(activeIntegrations),
-        // Several active sources have no one answer; the line is left out.
-        settings:
-          activeIntegrations.length === 1
-            ? this.resolveSettingsSummary(activeIntegrations[0])
-            : undefined,
-        usage: budget.usage,
-        capacity: budget.capacity,
-        tab_counts: {
-          ...tabCounts,
-          all: tabCounts.all + heldCount,
-        },
-      },
+      ...(fullSources && contextSources && budget && tabCounts
+        ? {
+            total_count: totalCount + (wantsHeld ? heldCount : 0),
+            page_context: {
+              source: this.resolveDashboardSourceState(fullSources),
+              reporting_timezone: reportingTimezone,
+              automation:
+                this.resolveDashboardAutomationSettings(contextSources),
+              // Several active sources have no one answer; the line is left out.
+              settings:
+                contextSources.length === 1
+                  ? this.resolveSettingsSummary(contextSources[0])
+                  : undefined,
+              usage: budget.usage,
+              capacity: budget.capacity,
+              tab_counts: {
+                ...tabCounts,
+                all: tabCounts.all + heldCount,
+              },
+            },
+          }
+        : {}),
     };
   }
 
@@ -791,7 +877,7 @@ export class VerificationsService {
   ): Promise<VerificationOverviewDto> {
     const dateRange = query.date_range ?? DEFAULT_STATS_DATE_RANGE;
     const sourcesStartedAt = Date.now();
-    const integrations = await this.integrationsRepo.findByOrg(orgId);
+    const integrations = await this.dashboardSources(orgId);
     timings.sourcesMs = Date.now() - sourcesStartedAt;
     const activeIntegrations = integrations.filter(
       (integration) => integration.isActive === true,
@@ -1449,7 +1535,7 @@ export class VerificationsService {
 
   private resolvePlatform(
     integrationId: string | null | undefined,
-    integrations: IntegrationRecord[],
+    integrations: Pick<IntegrationRecord, 'id' | 'platformType'>[],
   ): string | null {
     if (!integrationId) return null;
     return (
@@ -1584,7 +1670,10 @@ export class VerificationsService {
       } | null;
     },
     orgId: string,
-    activeIntegrations: IntegrationRecord[],
+    activeIntegrations: Pick<
+      IntegrationRecord,
+      'id' | 'orgId' | 'isActive' | 'platformType'
+    >[],
   ): VerificationRowCapability[] {
     const ownedByOrg =
       !isSyntheticOrder(verification.order) &&
@@ -1665,7 +1754,33 @@ export class VerificationsService {
     };
   }
 
-  private resolveReportingTimezone(integrations: IntegrationRecord[]): string {
+  /** The guard has already read the Shopify row. Check the complete source
+   * set before reusing it so a second store cannot disappear from the page. */
+  private async dashboardSources(orgId: string): Promise<IntegrationRecord[]> {
+    const remembered = recallAuthIntegration();
+    if (
+      remembered?.orgId === orgId &&
+      remembered.platformType === 'shopify' &&
+      remembered.isActive
+    ) {
+      const sources = await this.integrationsRepo.findListSources(orgId);
+      const [only] = sources;
+      if (
+        sources.length === 1 &&
+        only.id === remembered.id &&
+        only.orgId === orgId &&
+        only.isActive &&
+        only.updatedAt === remembered.updatedAt &&
+        recallAuthIntegration() === remembered
+      )
+        return [remembered];
+    }
+    return this.integrationsRepo.findByOrg(orgId);
+  }
+
+  private resolveReportingTimezone(
+    integrations: Pick<IntegrationRecord, 'isActive' | 'timezone'>[],
+  ): string {
     const source =
       integrations.find((integration) => integration.isActive === true) ??
       integrations[0];

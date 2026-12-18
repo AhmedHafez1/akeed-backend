@@ -28,6 +28,8 @@ import type {
 } from '../../../shared/verification/verification-metrics';
 import { TrimOptionalString } from '../../../shared/validation/trim.transform';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsInt,
   IsOptional,
@@ -38,7 +40,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 export const DASHBOARD_DATE_RANGE_VALUES = [
   'today',
@@ -49,7 +51,33 @@ export const DASHBOARD_DATE_RANGE_VALUES = [
 
 export type DashboardDateRange = (typeof DASHBOARD_DATE_RANGE_VALUES)[number];
 
+export class VerificationProgressQueryDto {
+  @IsIn(['deposits', 'capacity', 'row'])
+  kind!: 'deposits' | 'capacity' | 'row';
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.split(',') : value,
+  )
+  @IsArray()
+  @ArrayMaxSize(30)
+  @IsUUID('all', { each: true })
+  ids?: string[];
+}
+
 export class GetVerificationsQueryDto {
+  /** Opt in to reusing unchanged product and delivery details on the first page. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(989)
+  @Matches(/^(?:initial|[a-f0-9]{32}(?:,[a-f0-9]{32}){0,29})$/)
+  known_details?: string;
+
+  /** Only cursor requests may omit the totals already returned on page one. */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  include_context?: 'true' | 'false';
+
   @IsOptional()
   @IsIn(['unread', 'any'])
   messages?: 'unread' | 'any';
@@ -146,6 +174,8 @@ export interface DuplicateOfSummaryDto {
 }
 
 export interface VerificationListItemDto {
+  details_version?: string;
+  reuse_details?: boolean;
   /** Set while the order is `on_hold` as a possible duplicate, and after. */
   duplicate_of?: DuplicateOfSummaryDto | null;
   customer_messages?: {

@@ -1,3 +1,4 @@
+import { databaseTlsOptions } from '../../shared/config/database-tls.config';
 import { AsyncResource } from 'node:async_hooks';
 import { Logger, Provider } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -195,6 +196,7 @@ export const databasePoolProvider: Provider = {
     const swappable = createSwappableClient((generation) => {
       const { databaseUrl, pool } = connection();
       return postgres(databaseUrl, {
+        ...databaseTlsOptions(),
         ...pool,
         // The first statement after each socket close observes a new generation.
         debug: (connectionId: number) =>

@@ -160,6 +160,29 @@ export class IntegrationsRepository {
     });
   }
 
+  /** Cursor pages need scheduling and action support, never credentials. */
+  async findListSources(orgId: string) {
+    return this.db.query.integrations.findMany({
+      columns: {
+        id: true,
+        orgId: true,
+        platformType: true,
+        isActive: true,
+        updatedAt: true,
+        timezone: true,
+        quietHoursEnabled: true,
+        quietHoursStart: true,
+        quietHoursEnd: true,
+        followUpEnabled: true,
+        autoCancelEnabled: true,
+        escalationEnabled: true,
+        escalationDelayMinutes: true,
+      },
+      where: eq(integrations.orgId, orgId),
+      orderBy: desc(integrations.createdAt),
+    });
+  }
+
   async findByOrg(orgId: string) {
     return await this.db.query.integrations.findMany({
       where: eq(integrations.orgId, orgId),
