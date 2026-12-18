@@ -953,6 +953,13 @@
       "when": 1798502400000,
       "tag": "0134_purchase_bonus",
       "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1798588800000,
+      "tag": "0135_customer_phone_archive",
+      "breakpoints": true
     }
   ]
 }

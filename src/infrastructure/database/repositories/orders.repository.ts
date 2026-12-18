@@ -750,6 +750,30 @@ export class OrdersRepository {
   }
 
   /**
+   * The phones on the orders a customer request matches, as stored. The
+   * customer phone archive is keyed by them.
+   */
+  async findShopifyCustomerPhones(
+    orgId: string,
+    integrationId: string,
+    keys: ShopifyCustomerKeys,
+  ): Promise<string[]> {
+    const orderMatch = shopifyCustomerOrderMatch(keys);
+    if (!orderMatch) return [];
+    const rows = await this.db
+      .select({ customerPhone: orders.customerPhone })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.orgId, orgId),
+          eq(orders.integrationId, integrationId),
+          orderMatch,
+        ),
+      );
+    return rows.map((row) => row.customerPhone).filter(Boolean);
+  }
+
+  /**
    * Anonymises one Shopify customer's orders, clears their verification
    * metadata and empties the stored order webhook payloads that name them, in
    * one transaction. Orders stay (anonymised) so usage and billing history

@@ -19,6 +19,11 @@ import { WebhookEventsRepository } from '../src/infrastructure/database/reposito
 import { cleanupWebhookEventsBacklog } from '../scripts/cleanup-webhook-events-backlog';
 import { ConfigService } from '@nestjs/config';
 import { IntegrationsRepository } from '../src/infrastructure/database/repositories/integrations.repository';
+import { CustomerOrderOutcomesRepository } from '../src/infrastructure/database/repositories/customer-order-outcomes.repository';
+import { CustomerPhoneArchiveRepository } from '../src/infrastructure/database/repositories/customer-phone-archive.repository';
+import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
+import { CustomerHistoryService } from '../src/modules/customer-history/customer-history.service';
+import { CustomerPhoneHasher } from '../src/shared/customers/customer-phone-hasher';
 import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { VerificationAutoCancellationsRepository } from '../src/infrastructure/database/repositories/verification-auto-cancellations.repository';
 import { ShopifyBillingWebhookService } from '../src/infrastructure/spokes/shopify/services/shopify-billing-webhook.service';
@@ -69,7 +74,13 @@ const client = postgres(testDatabaseUrl(), {
   connection: { search_path: `${namespace},public` },
 });
 const db = drizzle(client, { schema }) as unknown as DrizzleDB;
-const deletion = new StoreDataDeletionRepository(db);
+const phoneHasher = new CustomerPhoneHasher(new ConfigService({}));
+const deletion = new StoreDataDeletionRepository(db, phoneHasher);
+const history = new CustomerHistoryService(
+  new CustomerOrderOutcomesRepository(db),
+  new ConfigService({}),
+);
+const phoneArchive = new CustomerPhoneArchiveRepository(db);
 const retention = new WebhookEventsRetentionRepository(db);
 const events = new WebhookEventsRepository(db as never);
 let createdSchema = false;
@@ -699,6 +710,379 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
     });
   });
 
+  describe('customer phone archive', () => {
+    const COUNTERS = [
+      'orders',
+      'confirmed',
+      'canceled_by_customer',
+      'canceled_other',
+      'no_reply',
+      'no_whatsapp',
+      'delivered',
+      'stores',
+    ] as const;
+    type Counter = (typeof COUNTERS)[number];
+    const zero = (partial: Partial<Record<Counter, number>> = {}) =>
+      Object.fromEntries(COUNTERS.map((c) => [c, partial[c] ?? 0]));
+
+    let phoneSequence = 0;
+    const uniquePhone = () =>
+      `+2010${String(Date.now()).slice(-5)}${String(++phoneSequence).padStart(3, '0')}`;
+
+    async function addOrder(
+      store: StoreIdentity,
+      order: {
+        phone: string;
+        status: string;
+        cancellationSource?: string | null;
+        duplicateOfOrderId?: string;
+        isTest?: boolean;
+        externalOrderId?: string;
+        createdAt?: string;
+      },
+    ) {
+      const orderId = (await seed('orders', {
+        org_id: store.orgId,
+        integration_id: store.integrationId,
+        external_order_id: order.externalOrderId ?? `hist-${randomUUID()}`,
+        customer_phone: order.phone,
+        is_test: order.isTest ?? false,
+        created_at: order.createdAt ?? NOW.toISOString(),
+      }))!;
+      const verificationId = (await seed('verifications', {
+        org_id: store.orgId,
+        order_id: orderId,
+        status: order.status,
+        cancellation_source: order.cancellationSource ?? null,
+        duplicate_of_order_id: order.duplicateOfOrderId ?? null,
+      }))!;
+      return { orderId, verificationId };
+    }
+
+    async function archived(phone: string) {
+      const [row] = await client.unsafe<Array<Record<string, unknown>>>(
+        `SELECT *, to_char(first_seen_month, 'YYYY-MM-DD') AS first_month,
+            to_char(last_seen_month, 'YYYY-MM-DD') AS last_month
+         FROM "${namespace}".customer_phone_archive WHERE phone_hash = $1`,
+        [phoneHasher.hash(phone)!],
+      );
+      return row;
+    }
+    const counters = (row: Record<string, unknown> | undefined) =>
+      row ? Object.fromEntries(COUNTERS.map((c) => [c, row[c]])) : undefined;
+    const archiveSnapshot = async () =>
+      JSON.stringify(
+        await client.unsafe(
+          `SELECT * FROM "${namespace}".customer_phone_archive ORDER BY phone_hash`,
+        ),
+      );
+    const outcomeRows = (store: StoreIdentity) =>
+      countWhere('customer_order_outcomes', `org_id = '${store.orgId}'`);
+
+    it('counts each outcome in the right counter and skips what says nothing about the customer', async () => {
+      const store = await seedStore('mapping');
+      const cases: Array<
+        [string, string | null, Partial<Record<Counter, number>> | null]
+      > = [
+        ['confirmed', null, { orders: 1, confirmed: 1 }],
+        ['delivered', null, { orders: 1, confirmed: 1, delivered: 1 }],
+        ['canceled', 'customer', { orders: 1, canceled_by_customer: 1 }],
+        ['canceled', 'automatic_no_reply', { orders: 1, no_reply: 1 }],
+        ['canceled', 'merchant_no_reply', { orders: 1, no_reply: 1 }],
+        ['canceled', 'merchant_no_whatsapp', { orders: 1, no_whatsapp: 1 }],
+        [
+          'canceled',
+          'automatic_deposit_overdue',
+          { orders: 1, canceled_other: 1 },
+        ],
+        ['canceled', 'store', { orders: 1, canceled_other: 1 }],
+        ['canceled', 'merchant_duplicate', { orders: 1, canceled_other: 1 }],
+        [
+          'canceled',
+          'merchant_change_request',
+          { orders: 1, canceled_other: 1 },
+        ],
+        ['canceled', null, { orders: 1, canceled_other: 1 }],
+        ['no_reply', null, { orders: 1, no_reply: 1 }],
+        ['no_whatsapp', null, { orders: 1, no_whatsapp: 1 }],
+        ...[
+          'pending',
+          'failed',
+          'blocked',
+          'on_hold',
+          'sent',
+          'read',
+          'awaiting_deposit',
+          'expired',
+        ].map((status): [string, null, null] => [status, null, null]),
+      ];
+      const seeded = [] as Array<{
+        label: string;
+        phone: string;
+        expected: ReturnType<typeof zero> | null;
+      }>;
+      for (const [status, source, expected] of cases) {
+        const phone = uniquePhone();
+        await addOrder(store, {
+          phone,
+          status,
+          cancellationSource: source,
+          duplicateOfOrderId: status === 'on_hold' ? store.orderId : undefined,
+        });
+        seeded.push({
+          label: `${status}/${source ?? '-'}`,
+          phone,
+          expected: expected ? zero({ ...expected, stores: 1 }) : null,
+        });
+      }
+      await history.sync();
+
+      await deletion.deleteStoreData(store, { scope: 'organization' });
+
+      for (const { label, phone, expected } of seeded)
+        expect([label, counters(await archived(phone))]).toEqual([
+          label,
+          expected ?? undefined,
+        ]);
+    });
+
+    it('writes the counts in the deleting transaction, keeps only months, and removes the per-order rows', async () => {
+      const store = await seedStore('fold');
+      const phone = uniquePhone();
+      await addOrder(store, {
+        phone,
+        status: 'confirmed',
+        createdAt: '2026-03-15T10:00:00Z',
+      });
+      await addOrder(store, {
+        phone,
+        status: 'canceled',
+        cancellationSource: 'customer',
+        createdAt: '2026-05-20T10:00:00Z',
+      });
+      await history.sync();
+      expect(await outcomeRows(store)).toBeGreaterThan(0);
+
+      await deletion.deleteStoreData(store, { scope: 'organization' });
+
+      const row = await archived(phone);
+      expect(counters(row)).toEqual(
+        zero({ orders: 2, confirmed: 1, canceled_by_customer: 1, stores: 1 }),
+      );
+      expect([row.first_month, row.last_month, row.phone_country]).toEqual([
+        '2026-03-01',
+        '2026-05-01',
+        'EG',
+      ]);
+      expect(row.phone_hash).toBe(phoneHasher.hash(phone));
+      expect(await outcomeRows(store)).toBe(0);
+      expect(await countWhere('orders', `org_id = '${store.orgId}'`)).toBe(0);
+      // Nothing that names a store, an order, an amount or a moment.
+      const columns = await client<Array<{ name: string }>>`
+        SELECT column_name AS name FROM information_schema.columns
+        WHERE table_schema = ${namespace} AND table_name = 'customer_phone_archive'
+        ORDER BY column_name`;
+      expect(columns.map((c) => c.name)).toEqual(
+        [
+          'phone_hash',
+          'phone_country',
+          ...COUNTERS,
+          'first_seen_month',
+          'last_seen_month',
+          'updated_at',
+        ].sort(),
+      );
+    });
+
+    it('adds nothing when a deletion is rerun', async () => {
+      const store = await seedStore('rerun');
+      const phone = uniquePhone();
+      await addOrder(store, { phone, status: 'confirmed' });
+      await history.sync();
+      await deletion.deleteStoreData(store, { scope: 'store' });
+      const first = await archiveSnapshot();
+      expect(counters(await archived(phone))).toEqual(
+        zero({ orders: 1, confirmed: 1, stores: 1 }),
+      );
+
+      await deletion.deleteStoreData(store, { scope: 'store' });
+      await deletion.deleteStoreData(store, { scope: 'organization' });
+
+      expect(await archiveSnapshot()).toBe(first);
+    });
+
+    it("keeps both stores' counts for a phone seen at two stores", async () => {
+      const first = await seedStore('twin-a');
+      const second = await seedStore('twin-b');
+      const phone = uniquePhone();
+      await addOrder(first, { phone, status: 'confirmed' });
+      await addOrder(first, {
+        phone,
+        status: 'canceled',
+        cancellationSource: 'customer',
+      });
+      await addOrder(second, { phone, status: 'confirmed' });
+      await history.sync();
+      const secondRows = await outcomeRows(second);
+
+      await deletion.deleteStoreData(first, { scope: 'organization' });
+
+      expect(counters(await archived(phone))).toEqual(
+        zero({ orders: 2, confirmed: 1, canceled_by_customer: 1, stores: 1 }),
+      );
+      // The other store's history is untouched.
+      expect(await outcomeRows(second)).toBe(secondRows);
+
+      await deletion.deleteStoreData(second, { scope: 'organization' });
+
+      expect(counters(await archived(phone))).toEqual(
+        zero({ orders: 3, confirmed: 2, canceled_by_customer: 1, stores: 2 }),
+      );
+    });
+
+    it('records the orders the sync has not reached before it folds', async () => {
+      const store = await seedStore('unreached');
+      const phone = uniquePhone();
+      await addOrder(store, { phone, status: 'confirmed' });
+      await history.sync();
+      const { verificationId } = await addOrder(store, {
+        phone,
+        status: 'canceled',
+        cancellationSource: 'customer',
+      });
+      expect(
+        await countWhere(
+          'customer_order_outcomes',
+          `verification_id = '${verificationId}'`,
+        ),
+      ).toBe(0);
+
+      await deletion.deleteStoreData(store, { scope: 'organization' });
+
+      expect(counters(await archived(phone))).toEqual(
+        zero({ orders: 2, confirmed: 1, canceled_by_customer: 1, stores: 1 }),
+      );
+    });
+
+    it('never counts a test order', async () => {
+      const store = await seedStore('tests');
+      const phone = uniquePhone();
+      await addOrder(store, { phone, status: 'confirmed', isTest: true });
+      await addOrder(store, {
+        phone,
+        status: 'confirmed',
+        externalOrderId: 'akeed-test-1',
+      });
+      // A row the sync recorded before the order was flagged a test.
+      const flagged = await addOrder(store, {
+        phone,
+        status: 'confirmed',
+        isTest: true,
+      });
+      await seed('customer_order_outcomes', {
+        org_id: store.orgId,
+        integration_id: store.integrationId,
+        order_id: flagged.orderId,
+        verification_id: flagged.verificationId,
+        phone_hash: phoneHasher.hash(phone),
+        status: 'confirmed',
+      });
+
+      await deletion.deleteStoreData(store, { scope: 'organization' });
+
+      expect(await archived(phone)).toBeUndefined();
+    });
+
+    it('rolls back with no archive write when credit records block the delete', async () => {
+      const store = await seedStore('blocked');
+      await seed('credit_accounts', { org_id: store.orgId });
+      await seed('credit_reservations', {
+        org_id: store.orgId,
+        dispatch_id: store.dispatchId,
+        verification_id: store.verificationId,
+        kind: 'initial',
+        generation: 1,
+        status: 'held',
+      });
+      const phone = uniquePhone();
+      await addOrder(store, { phone, status: 'confirmed' });
+      await history.sync();
+      await addOrder(store, { phone, status: 'confirmed' });
+      const archiveBefore = await archiveSnapshot();
+      const outcomesBefore = await outcomeRows(store);
+
+      await expect(
+        deletion.deleteStoreData(store, { scope: 'store' }),
+      ).rejects.toBeInstanceOf(StoreDataDeletionBlockedError);
+
+      expect(await archiveSnapshot()).toBe(archiveBefore);
+      expect(await archived(phone)).toBeUndefined();
+      expect(await outcomeRows(store)).toBe(outcomesBefore);
+    });
+
+    describe('customers/redact', () => {
+      const customerGdpr = new ShopifyGdprWebhookService(
+        new OrdersRepository(db as never),
+        new IntegrationsRepository(
+          db as never,
+          new ConfigService({ SHOPIFY_TOKEN_ENCRYPTION_KEY: 'k'.repeat(32) }),
+        ),
+        events,
+        deletion,
+        new PhoneService(),
+        phoneHasher,
+        phoneArchive,
+      );
+
+      it("deletes the archive row after the store is gone, and only that phone's", async () => {
+        const store = await seedStore('gone');
+        const phone = uniquePhone();
+        const bystander = uniquePhone();
+        await addOrder(store, { phone, status: 'confirmed' });
+        await addOrder(store, { phone: bystander, status: 'confirmed' });
+        await history.sync();
+        await deletion.deleteStoreData(store, { scope: 'organization' });
+        expect(await archived(phone)).toBeDefined();
+
+        await expect(
+          customerGdpr.handleCustomerRedact(
+            { customer: { id: '77', phone } },
+            store.storeDomain,
+            `redact-gone-${randomUUID()}`,
+            'customers/redact',
+          ),
+        ).resolves.toEqual({ received: true });
+
+        expect(await archived(phone)).toBeUndefined();
+        expect(await archived(bystander)).toBeDefined();
+      });
+
+      it('deletes the row of a phone found only through the matched orders', async () => {
+        const gone = await seedStore('history-gone');
+        const live = await seedStore('history-live');
+        const phone = uniquePhone();
+        await addOrder(gone, { phone, status: 'confirmed' });
+        await history.sync();
+        await deletion.deleteStoreData(gone, { scope: 'organization' });
+        expect(await archived(phone)).toBeDefined();
+        await addOrder(live, {
+          phone,
+          status: 'confirmed',
+          externalOrderId: 'live-redact-1',
+        });
+
+        await customerGdpr.handleCustomerRedact(
+          { customer: { id: '78' }, orders_to_redact: ['live-redact-1'] },
+          live.storeDomain,
+          `redact-live-${randomUUID()}`,
+          'customers/redact',
+        );
+
+        expect(await archived(phone)).toBeUndefined();
+      });
+    });
+  });
+
   describe('webhook retention', () => {
     let store: SeededStore;
     const ids: Record<string, string> = {};
@@ -1015,6 +1399,8 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       events,
       deletion,
       new PhoneService(),
+      phoneHasher,
+      phoneArchive,
     );
     const job = new ShopifyUninstallRetentionService(
       integrationsRepo,
@@ -1244,6 +1630,46 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       ).toEqual([]);
     });
 
+    it('a reinstall inside 48h skips the deletion and leaves the phone archive unchanged', async () => {
+      const { store } = await installedStore('archive-reinstall');
+      await history.sync();
+      await uninstallStore(store);
+      await backdateUninstall(store, 47);
+      await integrationsRepo.upsertShopifyIntegration(
+        store.orgId,
+        store.storeDomain,
+        'shopify',
+        'new-offline-token',
+      );
+      const archiveBefore = JSON.stringify(
+        await client.unsafe(
+          `SELECT * FROM "${namespace}".customer_phone_archive ORDER BY phone_hash`,
+        ),
+      );
+      const ordersBefore = await countWhere(
+        'orders',
+        `org_id = '${store.orgId}'`,
+      );
+
+      await expect(
+        deletion.deleteUninstalledShopifyStore(store, {
+          dueBefore: new Date(Date.now() + HOUR).toISOString(),
+        }),
+      ).resolves.toEqual({ outcome: 'skipped', reason: 'reinstalled' });
+      await redact(store, 'redact-archive-reinstall');
+
+      expect(
+        JSON.stringify(
+          await client.unsafe(
+            `SELECT * FROM "${namespace}".customer_phone_archive ORDER BY phone_hash`,
+          ),
+        ),
+      ).toBe(archiveBefore);
+      expect(await countWhere('orders', `org_id = '${store.orgId}'`)).toBe(
+        ordersBefore,
+      );
+    });
+
     it('the job deletes a store still uninstalled after 48h, and only that store', async () => {
       const { store } = await installedStore('juliet');
       const { store: fresh } = await installedStore('kilo');
@@ -1381,6 +1807,62 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
                 `"${namespace}"."integrations"`,
               ),
             );
+    });
+  });
+
+  describe('migration 0135', () => {
+    const migration = readFileSync(
+      resolve(__dirname, '../drizzle/0135_customer_phone_archive.sql'),
+      'utf8',
+    );
+    const insert = (values: string) =>
+      client.unsafe(
+        `INSERT INTO "${namespace}".customer_phone_archive
+           (phone_hash, orders, first_seen_month, last_seen_month) VALUES (${values})`,
+      );
+    const hash = 'a'.repeat(64);
+
+    it('creates the archive with row security, and re-applies cleanly', async () => {
+      await client.unsafe(`DROP TABLE "${namespace}".customer_phone_archive`);
+      for (let run = 0; run < 2; run += 1)
+        for (const statement of migration.split('--> statement-breakpoint'))
+          if (statement.trim()) await client.unsafe(statement);
+
+      const [table] = await client<Array<{ secured: boolean }>>`
+        SELECT c.relrowsecurity AS secured FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = ${namespace} AND c.relname = 'customer_phone_archive'`;
+      expect(table.secured).toBe(true);
+      const [foreign] = await client<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM pg_constraint c
+        JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE n.nspname = ${namespace} AND c.contype = 'f'
+          AND c.conrelid = (${namespace + '.customer_phone_archive'})::regclass`;
+      expect(foreign.n).toBe(0);
+    });
+
+    it('refuses a bad hash, a negative counter and a date that is not a month start', async () => {
+      await insert(`'${hash}', 1, '2026-01-01', '2026-02-01'`);
+      await expect(
+        insert(`'not-a-hash', 1, '2026-01-01', '2026-01-01'`),
+      ).rejects.toMatchObject({
+        constraint_name: 'customer_phone_archive_hash_check',
+      });
+      await expect(
+        insert(`'${'b'.repeat(64)}', -1, '2026-01-01', '2026-01-01'`),
+      ).rejects.toMatchObject({
+        constraint_name: 'customer_phone_archive_orders_check',
+      });
+      await expect(
+        insert(`'${'c'.repeat(64)}', 1, '2026-01-15', '2026-02-01'`),
+      ).rejects.toMatchObject({
+        constraint_name: 'customer_phone_archive_months_check',
+      });
+      await expect(
+        insert(`'${'d'.repeat(64)}', 1, '2026-03-01', '2026-02-01'`),
+      ).rejects.toMatchObject({
+        constraint_name: 'customer_phone_archive_months_check',
+      });
     });
   });
 });
