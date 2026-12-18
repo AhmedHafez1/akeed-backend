@@ -30,6 +30,68 @@ const OUTCOME_BUCKET = sql`CASE
 END`;
 
 /**
+ * The counters a phone's history has, in the archive's column order. The
+ * archive fold and the history read both build their columns from this list.
+ */
+export const PHONE_HISTORY_COUNTER_NAMES = [
+  'orders',
+  'confirmed',
+  'canceled_by_customer',
+  'canceled_other',
+  'no_reply',
+  'no_whatsapp',
+  'delivered',
+  'stores',
+] as const;
+
+export type PhoneHistoryCounter = (typeof PHONE_HISTORY_COUNTER_NAMES)[number];
+export type PhoneHistoryCounts = Record<PhoneHistoryCounter, number>;
+
+/** Applies `each` to every counter name and joins the results with commas. */
+function eachCounter(each: (name: SQL) => SQL): SQL {
+  return sql.join(
+    PHONE_HISTORY_COUNTER_NAMES.map((name) => each(sql.raw(name))),
+    sql`, `,
+  );
+}
+
+/**
+ * Live customer history rows that count, aliased `x` with their `bucket`:
+ * real orders only (an order marked as a test after it was recorded drops out)
+ * and only outcomes that say something about the customer. `where` filters
+ * `customer_order_outcomes c`. The archive fold and the history read both
+ * read through this, so live and archived counts are always the same mapping.
+ */
+function countedOutcomeRows(where: SQL): SQL {
+  return sql`(
+    SELECT c.phone_hash, c.phone_country, c.integration_id, c.status,
+      c.order_created_at,
+      date_trunc('month', c.order_created_at AT TIME ZONE 'UTC')::date AS month,
+      ${OUTCOME_BUCKET} AS bucket
+    FROM customer_order_outcomes c
+    JOIN orders o ON o.id = c.order_id AND o.org_id = c.org_id
+    WHERE ${where}
+      AND o.is_test = false
+      AND o.external_order_id NOT LIKE 'akeed-test-%'
+  ) x
+  WHERE x.bucket IS NOT NULL`;
+}
+
+/**
+ * One value per counter over `countedOutcomeRows`, in
+ * `PHONE_HISTORY_COUNTER_NAMES` order. `stores` counts distinct stores.
+ */
+const PHONE_HISTORY_COUNTERS = sql`
+  count(*)::int AS orders,
+  (count(*) FILTER (WHERE x.bucket = 'confirmed'))::int AS confirmed,
+  (count(*) FILTER (WHERE x.bucket = 'canceled_by_customer'))::int AS canceled_by_customer,
+  (count(*) FILTER (WHERE x.bucket = 'canceled_other'))::int AS canceled_other,
+  (count(*) FILTER (WHERE x.bucket = 'no_reply'))::int AS no_reply,
+  (count(*) FILTER (WHERE x.bucket = 'no_whatsapp'))::int AS no_whatsapp,
+  (count(*) FILTER (WHERE x.status = 'delivered'))::int AS delivered,
+  count(DISTINCT x.integration_id)::int AS stores`;
+
+/**
  * Adds a store's customer history to the phone archive, one row per phone,
  * adding to what is already there (`stores` goes up by the stores that
  * contributed). Test orders never count. `storeOrders` selects the store's
@@ -40,49 +102,60 @@ END`;
 export function foldStoreIntoPhoneArchive(storeOrders: SQL): SQL {
   return sql`
     INSERT INTO customer_phone_archive AS a (
-      phone_hash, phone_country, orders, confirmed, canceled_by_customer,
-      canceled_other, no_reply, no_whatsapp, delivered, stores,
+      phone_hash, phone_country, ${eachCounter((name) => name)},
       first_seen_month, last_seen_month
     )
     SELECT x.phone_hash,
       (array_agg(x.phone_country ORDER BY x.order_created_at DESC)
         FILTER (WHERE x.phone_country IS NOT NULL))[1],
-      count(*)::int,
-      (count(*) FILTER (WHERE x.bucket = 'confirmed'))::int,
-      (count(*) FILTER (WHERE x.bucket = 'canceled_by_customer'))::int,
-      (count(*) FILTER (WHERE x.bucket = 'canceled_other'))::int,
-      (count(*) FILTER (WHERE x.bucket = 'no_reply'))::int,
-      (count(*) FILTER (WHERE x.bucket = 'no_whatsapp'))::int,
-      (count(*) FILTER (WHERE x.status = 'delivered'))::int,
-      count(DISTINCT x.integration_id)::int,
+      ${PHONE_HISTORY_COUNTERS},
       min(x.month),
       max(x.month)
-    FROM (
-      SELECT c.phone_hash, c.phone_country, c.integration_id, c.status,
-        c.order_created_at,
-        date_trunc('month', c.order_created_at AT TIME ZONE 'UTC')::date AS month,
-        ${OUTCOME_BUCKET} AS bucket
-      FROM customer_order_outcomes c
-      JOIN orders o ON o.id = c.order_id AND o.org_id = c.org_id
-      WHERE c.order_id IN (${storeOrders})
-        AND o.is_test = false
-        AND o.external_order_id NOT LIKE 'akeed-test-%'
-    ) x
-    WHERE x.bucket IS NOT NULL
+    FROM ${countedOutcomeRows(sql`c.order_id IN (${storeOrders})`)}
     GROUP BY x.phone_hash
     ON CONFLICT (phone_hash) DO UPDATE SET
       phone_country = COALESCE(a.phone_country, EXCLUDED.phone_country),
-      orders = a.orders + EXCLUDED.orders,
-      confirmed = a.confirmed + EXCLUDED.confirmed,
-      canceled_by_customer = a.canceled_by_customer + EXCLUDED.canceled_by_customer,
-      canceled_other = a.canceled_other + EXCLUDED.canceled_other,
-      no_reply = a.no_reply + EXCLUDED.no_reply,
-      no_whatsapp = a.no_whatsapp + EXCLUDED.no_whatsapp,
-      delivered = a.delivered + EXCLUDED.delivered,
-      stores = a.stores + EXCLUDED.stores,
+      ${eachCounter((name) => sql`${name} = a.${name} + EXCLUDED.${name}`)},
       first_seen_month = LEAST(a.first_seen_month, EXCLUDED.first_seen_month),
       last_seen_month = GREATEST(a.last_seen_month, EXCLUDED.last_seen_month),
       updated_at = now()`;
+}
+
+/** The most phones one history read takes: an orders-list page and margin. */
+export const PHONE_HISTORY_BATCH_MAX = 200;
+
+/**
+ * Each phone's counts across installed stores (`customer_order_outcomes`) and
+ * deleted ones (`customer_phone_archive`), one row per distinct hash, zeros
+ * when nothing is known. A deleted store's live rows go in the transaction
+ * that archives them, so nothing is counted twice. `excludeOrgId` leaves out
+ * that org's live rows; the archive never holds a live org's rows.
+ */
+export function phoneHistorySql(
+  phoneHashes: string[],
+  excludeOrgId?: string,
+): SQL {
+  const hashes = sql.join(
+    phoneHashes.map((hash) => sql`${hash}`),
+    sql`, `,
+  );
+  const liveWhere = excludeOrgId
+    ? sql`c.phone_hash IN (${hashes}) AND c.org_id <> ${excludeOrgId}::uuid`
+    : sql`c.phone_hash IN (${hashes})`;
+  return sql`
+    WITH input AS (
+      SELECT DISTINCT unnest(ARRAY[${hashes}]::text[]) AS phone_hash
+    ),
+    live AS (
+      SELECT x.phone_hash, ${PHONE_HISTORY_COUNTERS}
+      FROM ${countedOutcomeRows(liveWhere)}
+      GROUP BY x.phone_hash
+    )
+    SELECT i.phone_hash,
+      ${eachCounter((name) => sql`(COALESCE(l.${name}, 0) + COALESCE(a.${name}, 0))::int AS ${name}`)}
+    FROM input i
+    LEFT JOIN live l ON l.phone_hash = i.phone_hash
+    LEFT JOIN customer_phone_archive a ON a.phone_hash = i.phone_hash`;
 }
 
 /**

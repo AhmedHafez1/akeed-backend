@@ -1020,6 +1020,209 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       expect(await outcomeRows(store)).toBe(outcomesBefore);
     });
 
+    describe('phone history read', () => {
+      const read = async (phones: string[], excludeOrgId?: string) => {
+        const result = await phoneArchive.findPhoneHistory(
+          phones.map((phone) => phoneHasher.hash(phone)!),
+          { excludeOrgId },
+        );
+        return phones.map((phone) => result.get(phoneHasher.hash(phone)!));
+      };
+
+      it('sums the live stores when no store was deleted', async () => {
+        const first = await seedStore('read-live-a');
+        const second = await seedStore('read-live-b');
+        const phone = uniquePhone();
+        await addOrder(first, { phone, status: 'confirmed' });
+        await addOrder(first, { phone, status: 'delivered' });
+        await addOrder(second, {
+          phone,
+          status: 'canceled',
+          cancellationSource: 'customer',
+        });
+        await addOrder(second, { phone, status: 'no_whatsapp' });
+        await addOrder(second, { phone, status: 'pending' });
+        await history.sync();
+
+        expect(await read([phone])).toEqual([
+          zero({
+            orders: 4,
+            confirmed: 2,
+            delivered: 1,
+            canceled_by_customer: 1,
+            no_whatsapp: 1,
+            stores: 2,
+          }),
+        ]);
+        expect(await archived(phone)).toBeUndefined();
+      });
+
+      it('reads the same counts from the archive after the store is deleted', async () => {
+        const store = await seedStore('read-archive');
+        const phones = [uniquePhone(), uniquePhone()];
+        await addOrder(store, { phone: phones[0], status: 'confirmed' });
+        await addOrder(store, {
+          phone: phones[0],
+          status: 'canceled',
+          cancellationSource: 'automatic_no_reply',
+        });
+        await addOrder(store, {
+          phone: phones[1],
+          status: 'canceled',
+          cancellationSource: 'store',
+        });
+        await addOrder(store, { phone: phones[1], status: 'no_reply' });
+        await history.sync();
+        const before = await read(phones);
+
+        await deletion.deleteStoreData(store, { scope: 'organization' });
+
+        expect(await outcomeRows(store)).toBe(0);
+        expect(await read(phones)).toEqual(before);
+        expect(before).toEqual([
+          zero({ orders: 2, confirmed: 1, no_reply: 1, stores: 1 }),
+          zero({ orders: 2, canceled_other: 1, no_reply: 1, stores: 1 }),
+        ]);
+      });
+
+      it('adds live and archived counts without counting a store twice', async () => {
+        const deleted = await seedStore('read-both-deleted');
+        const live = await seedStore('read-both-live');
+        const phone = uniquePhone();
+        await addOrder(deleted, { phone, status: 'confirmed' });
+        await addOrder(deleted, {
+          phone,
+          status: 'canceled',
+          cancellationSource: 'customer',
+        });
+        await addOrder(live, { phone, status: 'confirmed' });
+        await history.sync();
+        await deletion.deleteStoreData(deleted, { scope: 'organization' });
+
+        expect(await read([phone])).toEqual([
+          zero({
+            orders: 3,
+            confirmed: 2,
+            canceled_by_customer: 1,
+            stores: 2,
+          }),
+        ]);
+      });
+
+      it("leaves out the current org's live rows and keeps everything else", async () => {
+        const current = await seedStore('read-exclude-current');
+        const other = await seedStore('read-exclude-other');
+        const deleted = await seedStore('read-exclude-deleted');
+        const phone = uniquePhone();
+        await addOrder(current, { phone, status: 'confirmed' });
+        await addOrder(current, { phone, status: 'confirmed' });
+        await addOrder(other, {
+          phone,
+          status: 'canceled',
+          cancellationSource: 'customer',
+        });
+        await addOrder(deleted, { phone, status: 'no_reply' });
+        await history.sync();
+        await deletion.deleteStoreData(deleted, { scope: 'organization' });
+
+        expect(await read([phone], current.orgId)).toEqual([
+          zero({ orders: 2, canceled_by_customer: 1, no_reply: 1, stores: 2 }),
+        ]);
+        expect(await read([phone])).toEqual([
+          zero({
+            orders: 4,
+            confirmed: 2,
+            canceled_by_customer: 1,
+            no_reply: 1,
+            stores: 3,
+          }),
+        ]);
+      });
+
+      it('never counts a test order, even one flagged after it was recorded', async () => {
+        const store = await seedStore('read-tests');
+        const phone = uniquePhone();
+        await addOrder(store, { phone, status: 'confirmed', isTest: true });
+        await addOrder(store, {
+          phone,
+          status: 'confirmed',
+          externalOrderId: 'akeed-test-read',
+        });
+        const flagged = await addOrder(store, { phone, status: 'confirmed' });
+        await addOrder(store, { phone, status: 'no_reply' });
+        await history.sync();
+        expect(await read([phone])).toEqual([
+          zero({ orders: 2, confirmed: 1, no_reply: 1, stores: 1 }),
+        ]);
+
+        await client.unsafe(
+          `UPDATE "${namespace}".orders SET is_test = true WHERE id = $1`,
+          [flagged.orderId],
+        );
+
+        expect(await read([phone])).toEqual([
+          zero({ orders: 1, no_reply: 1, stores: 1 }),
+        ]);
+      });
+
+      it('returns zeros for an unknown phone and one entry per repeated hash', async () => {
+        const phone = uniquePhone();
+        const hash = phoneHasher.hash(phone)!;
+        const result = await phoneArchive.findPhoneHistory([hash, hash]);
+        expect([...result.entries()]).toEqual([[hash, zero()]]);
+        expect(await phoneArchive.findPhoneHistory([])).toEqual(new Map());
+      });
+
+      it('reads a 100-phone page in one call', async () => {
+        const live = await seedStore('read-page-live');
+        const deleted = await seedStore('read-page-deleted');
+        const phones = Array.from({ length: 100 }, () => uniquePhone());
+        // 0–39 live only, 40–79 deleted only, 80–89 both, 90–99 unknown.
+        for (const [index, phone] of phones.entries()) {
+          if (index < 40 || (index >= 80 && index < 90))
+            await addOrder(live, { phone, status: 'confirmed' });
+          if (index >= 40 && index < 90)
+            await addOrder(deleted, {
+              phone,
+              status: 'canceled',
+              cancellationSource: 'customer',
+            });
+        }
+        await history.sync();
+        await deletion.deleteStoreData(deleted, { scope: 'organization' });
+
+        const result = await phoneArchive.findPhoneHistory(
+          phones.map((phone) => phoneHasher.hash(phone)!),
+        );
+
+        expect(result.size).toBe(100);
+        const liveOnly = zero({ orders: 1, confirmed: 1, stores: 1 });
+        const archivedOnly = zero({
+          orders: 1,
+          canceled_by_customer: 1,
+          stores: 1,
+        });
+        const both = zero({
+          orders: 2,
+          confirmed: 1,
+          canceled_by_customer: 1,
+          stores: 2,
+        });
+        phones.forEach((phone, index) =>
+          expect([index, result.get(phoneHasher.hash(phone)!)]).toEqual([
+            index,
+            index < 40
+              ? liveOnly
+              : index < 80
+                ? archivedOnly
+                : index < 90
+                  ? both
+                  : zero(),
+          ]),
+        );
+      });
+    });
+
     describe('customers/redact', () => {
       const customerGdpr = new ShopifyGdprWebhookService(
         new OrdersRepository(db as never),
