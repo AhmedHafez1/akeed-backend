@@ -251,6 +251,7 @@ export function paymobBillingHarness(
     // Every dispatch claim reads the order-editor flag, including paid replies.
     await migrate('0124_customer_order_editor.sql');
     await migrate('0131_customer_message_replies.sql');
+    await migrate('0132_security_advisor_hardening.sql');
   }
 
   /** An active Standalone merchant holding `quantity` granted credits. */
