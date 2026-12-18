@@ -102,7 +102,7 @@ export const BASIC_ALLOWANCE_COUNTRIES: Readonly<
   Record<Exclude<BasicAllowanceGroup, 'default'>, readonly string[]>
 > = {
   // Utility rate at or below about $0.009 a message (Mexico is the highest).
-  low: ['EG', 'TR', 'IN', 'CO', 'MX', 'DZ', 'BR', 'IQ'],
+  low: ['EG', 'TR', 'IN', 'CO', 'MX', 'DZ', 'BR', 'IQ', 'US', 'LY'],
   expensive: ['KW'],
 };
 
