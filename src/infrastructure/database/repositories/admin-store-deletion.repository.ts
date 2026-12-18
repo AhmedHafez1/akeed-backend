@@ -114,6 +114,7 @@ export class AdminStoreDeletionRepository {
         sql`DELETE FROM verification_service_messages WHERE dispatch_id IN (${storeDispatches})`,
         sql`DELETE FROM credit_reservations WHERE org_id = ${org}`,
         sql`DELETE FROM customer_messages WHERE org_id = ${org}`,
+        sql`DELETE FROM customer_message_replies WHERE org_id = ${org}`,
         sql`DELETE FROM verification_sender_attempts WHERE org_id = ${org}`,
         sql`DELETE FROM verification_change_request_events WHERE org_id = ${org} OR verification_id IN (${storeVerifications})`,
         sql`DELETE FROM verification_message_dispatches WHERE id IN (${storeDispatches})`,

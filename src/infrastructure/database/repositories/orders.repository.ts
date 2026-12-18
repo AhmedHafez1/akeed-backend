@@ -22,6 +22,7 @@ import {
   verifications,
   webhookEvents,
   customerMessages,
+  customerMessageReplies,
   metaWebhookEvents,
 } from '../schema';
 import {
@@ -627,6 +628,7 @@ export class OrdersRepository {
       typeof orders.$inferSelect & {
         verifications: Array<typeof schema.verifications.$inferSelect>;
         customerInquiries: Array<{ body: string | null; receivedAt: string }>;
+        merchantReplies: Array<{ body: string | null; sentAt: string }>;
       }
     >
   > {
@@ -698,7 +700,45 @@ export class OrdersRepository {
           AND ${customerMessages.customerPhone} = regexp_replace(${orders.customerPhone},'[^0-9]','','g')`,
         ),
       );
+    // The store's replies to the same customer on the same orders.
+    const replies = await this.db
+      .select({
+        orderId: orders.id,
+        body: customerMessageReplies.body,
+        sentAt: customerMessageReplies.createdAt,
+      })
+      .from(customerMessageReplies)
+      .innerJoin(
+        verifications,
+        and(
+          eq(verifications.orgId, orgId),
+          eq(verifications.id, customerMessageReplies.verificationId),
+        ),
+      )
+      .innerJoin(
+        orders,
+        and(
+          eq(orders.orgId, orgId),
+          eq(orders.integrationId, integrationId),
+          eq(orders.id, verifications.orderId),
+        ),
+      )
+      .where(
+        and(
+          eq(customerMessageReplies.orgId, orgId),
+          eq(customerMessageReplies.state, 'sent'),
+          inArray(
+            orders.id,
+            customerOrders.map((order) => order.id),
+          ),
+          sql`${customerMessageReplies.redactedAt} IS NULL AND ${customerMessageReplies.expiresAt}>now()
+          AND ${customerMessageReplies.customerPhone} = regexp_replace(${orders.customerPhone},'[^0-9]','','g')`,
+        ),
+      );
     return customerOrders.map((order) => ({
+      merchantReplies: replies
+        .filter((row) => row.orderId === order.id)
+        .map(({ body, sentAt }) => ({ body, sentAt })),
       customerInquiries: inquiries
         .filter((row) => row.orderId === order.id)
         .map(({ body, receivedAt }) => ({ body, receivedAt })),
@@ -824,6 +864,27 @@ export class OrdersRepository {
       const erasedIds = erasedMessages.map(
         (message) => message.providerMessageId,
       );
+      // The store's replies to that customer go with their messages.
+      await tx
+        .update(customerMessageReplies)
+        .set({ body: null, customerPhone: null, redactedAt: now })
+        .where(
+          and(
+            eq(customerMessageReplies.orgId, orgId),
+            sql`${customerMessageReplies.redactedAt} IS NULL`,
+            or(
+              phones.length
+                ? inArray(customerMessageReplies.customerPhone, phones)
+                : undefined,
+              orderIds.length
+                ? sql`${customerMessageReplies.verificationId} IN (SELECT v.id FROM verifications v WHERE v.org_id = ${orgId} AND v.order_id IN (${sql.join(
+                    orderIds.map((id) => sql`${id}::uuid`),
+                    sql`, `,
+                  )}))`
+                : undefined,
+            ) ?? sql`false`,
+          ),
+        );
       const phoneArray = sql`ARRAY[${sql.join(
         phones.map((value) => sql`${value}`),
         sql`, `,

@@ -237,6 +237,7 @@ beforeAll(async () => {
     ALTER TABLE verification_message_dispatches DROP COLUMN automatic_order_edit_button;
   `);
   await migrate('0124_customer_order_editor.sql');
+  await migrate('0131_customer_message_replies.sql');
 
   await db
     .insert(tables.organizations)
