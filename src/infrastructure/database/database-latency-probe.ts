@@ -1,3 +1,4 @@
+import { databaseTlsOptions } from '../../shared/config/database-tls.config';
 import {
   Injectable,
   Logger,
@@ -46,6 +47,7 @@ export class DatabaseLatencyProbe implements OnApplicationBootstrap {
       // A separate one-shot client makes the first sample genuinely cold,
       // even if boot tasks have already warmed the application's pool.
       client = postgres(databaseUrl, {
+        ...databaseTlsOptions(),
         max: 1,
         prepare: !usesTransactionPooler(databaseUrl),
         fetch_types: false,

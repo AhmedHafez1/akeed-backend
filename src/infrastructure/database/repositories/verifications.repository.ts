@@ -38,6 +38,7 @@ import {
   orderImportRows,
   orders,
   verificationShippingNotifications,
+  verificationDeposits,
   verificationAutoCancellations,
   webhookEvents,
 } from '../schema';
@@ -510,6 +511,35 @@ export class VerificationsRepository {
     });
   }
 
+  /** Poll only state, and hydrate a row only once it leaves the watched state. */
+  async completedProgress(
+    orgId: string,
+    ids: string[],
+    kind: 'capacity' | 'deposits',
+  ) {
+    if (!ids.length) return [];
+    const changed =
+      kind === 'capacity'
+        ? sql`${verifications.status} <> 'blocked'`
+        : sql`NOT EXISTS (
+        SELECT 1 FROM ${verificationDeposits} d
+        WHERE d.org_id = ${verifications.orgId} AND d.verification_id = ${verifications.id}
+          AND (d.confirmation_cycle = ${verifications.confirmationCycle} OR d.state = 'received')
+          AND d.state IN ('received','waived') AND d.store_sync_state = 'pending'
+      )`;
+    const rows = await this.db
+      .select({ id: verifications.id })
+      .from(verifications)
+      .where(
+        and(
+          eq(verifications.orgId, orgId),
+          inArray(verifications.id, ids),
+          changed,
+        ),
+      );
+    return rows.map((row) => row.id);
+  }
+
   async findByOrg(
     orgId: string,
     statuses?: VerificationStatus[],
@@ -519,28 +549,7 @@ export class VerificationsRepository {
       limit?: number;
       importBatchId?: string;
     } & VerificationListRefinement,
-  ): Promise<
-    Array<
-      typeof verifications.$inferSelect & {
-        actionReason?: NeedsActionReason | null;
-        order: Pick<
-          typeof schema.orders.$inferSelect,
-          | 'orgId'
-          | 'integrationId'
-          | 'externalOrderId'
-          | 'orderNumber'
-          | 'customerName'
-          | 'customerPhone'
-          | 'totalPrice'
-          | 'currency'
-          | 'lineItems'
-          | 'shippingRegion'
-          | 'shippingAddress'
-          | 'isTest'
-        > | null;
-      }
-    >
-  > {
+  ) {
     const limit = opts?.limit ?? 50;
 
     const conditions = this.buildOrgListConditions(
@@ -566,7 +575,40 @@ export class VerificationsRepository {
       );
     }
 
-    return await this.db.query.verifications.findMany({
+    // Check the actual order content in Postgres. A status, permissions or
+    // receipt change must still be returned even if the order did not change.
+    const known = opts?.knownDetails;
+    const version = sql<string>`md5(jsonb_build_array(${orders.id},${orders.lineItems},${orders.shippingAddress})::text)`;
+    const reuse =
+      known && known !== 'initial'
+        ? sql<boolean>`${version} = ANY(string_to_array(${known}, ','))`
+        : sql<boolean>`false`;
+    const rows = await this.db.query.verifications.findMany({
+      columns: {
+        id: true,
+        orderId: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+        metadata: true,
+        lastSentAt: true,
+        nextRetryAt: true,
+        deliveredAt: true,
+        readAt: true,
+        confirmedAt: true,
+        canceledAt: true,
+        expiredAt: true,
+        noReplyAt: true,
+        noWhatsappAt: true,
+        followUpAttempts: true,
+        followUpSentAt: true,
+        autoCancelExcludedAt: true,
+        confirmationCycle: true,
+        confirmationSource: true,
+        cancellationSource: true,
+        deliveryErrorCode: true,
+        duplicateOfOrderId: true,
+      },
       where: and(...conditions),
       ...(opts?.withActionReason
         ? {
@@ -588,10 +630,26 @@ export class VerificationsRepository {
             customerPhone: true,
             totalPrice: true,
             currency: true,
-            lineItems: true,
             shippingRegion: true,
-            shippingAddress: true,
             isTest: true,
+          },
+          extras: {
+            lineItems: sql<
+              OrderLineItem[] | null
+            >`CASE WHEN ${reuse} THEN NULL ELSE ${orders.lineItems} END`.as(
+              'detail_lines',
+            ),
+            shippingAddress: sql<
+              string | null
+            >`CASE WHEN ${reuse} THEN NULL ELSE ${orders.shippingAddress} END`.as(
+              'detail_address',
+            ),
+            ...(known
+              ? {
+                  detailsVersion: version.as('details_version'),
+                  reuseDetails: reuse.as('reuse_details'),
+                }
+              : {}),
           },
         },
       },
@@ -601,6 +659,11 @@ export class VerificationsRepository {
       ],
       limit,
     });
+    // Drizzle cannot infer the conditional actionReason extra.
+    const result: Array<
+      (typeof rows)[number] & { actionReason?: NeedsActionReason | null }
+    > = rows;
+    return result;
   }
 
   /**
@@ -1903,6 +1966,7 @@ export class VerificationsRepository {
 
 /** Tab and search narrowing for the confirmations list. */
 export interface VerificationListRefinement {
+  knownDetails?: string;
   verificationIds?: string[];
   tab?: VerificationListTab;
   /** Digits only; matched within the order number or phone number. */

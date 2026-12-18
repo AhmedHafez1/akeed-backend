@@ -133,9 +133,9 @@ export class DepositMaintenanceProcessor extends WorkerHost {
     }
     if (job.name === SWEEP_WORK) {
       await this.workflowRows.reconcileRequestDelivery();
-      const [receipts, deposits] = await Promise.all([
+      const [receipts, { work: deposits, counts }] = await Promise.all([
         this.receiptRows.due(),
-        this.workflowRows.dueWork(),
+        this.workflowRows.maintenanceSnapshot(),
       ]);
       await this.queue.addBulk([
         ...[CLEANUP_RECEIPTS, SEND_REPLIES].map((name) => ({
@@ -169,7 +169,6 @@ export class DepositMaintenanceProcessor extends WorkerHost {
           },
         })),
       ]);
-      const counts = await this.workflowRows.deadlineHealth();
       if (counts.awaiting)
         this.logger[counts.stuck ? 'error' : 'log'](
           buildBackendLog(DepositMaintenanceProcessor.name, {

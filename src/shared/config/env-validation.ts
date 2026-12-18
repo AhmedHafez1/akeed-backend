@@ -1,3 +1,4 @@
+import { databaseTlsOptions } from './database-tls.config';
 import {
   ANNOUNCEMENT_EMAIL_CONFIG,
   parseAnnouncementEmailConfig,
@@ -125,6 +126,7 @@ export function validateEnv(
     return typeof value === 'string' ? value : undefined;
   };
 
+  databaseTlsOptions(read('DATABASE_TLS_CA') ?? '');
   const nodeEnv = read('NODE_ENV') ?? 'development';
   const isProductionLike = nodeEnv !== 'development' && nodeEnv !== 'test';
   const errors: string[] = [];

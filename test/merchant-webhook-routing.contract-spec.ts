@@ -227,6 +227,16 @@ describe('merchant webhook routing PostgreSQL contract', () => {
       expect(
         (await inquiries.page(f.orgId, 'unread', 30, undefined, '20100')).total,
       ).toBe(1);
+      const unread = await inquiries.page(f.orgId, 'unread', 30);
+      const after = await inquiries.page(
+        f.orgId,
+        'unread',
+        30,
+        unread.items[0],
+        undefined,
+        false,
+      );
+      expect(after.items).toEqual([]);
       await controller.markRead(f.user, f.verificationId, {
         message_ids: [latest.data[0].id, earlier.data[0].id],
       });

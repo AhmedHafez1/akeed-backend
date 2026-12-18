@@ -29,6 +29,7 @@ import {
   GetVerificationOverviewQueryDto,
   GetVerificationStatsQueryDto,
   GetVerificationsQueryDto,
+  VerificationProgressQueryDto,
   PaginatedResponse,
   VerificationListItemDto,
   VerificationOverviewDto,
@@ -103,6 +104,27 @@ export class VerificationsController {
     return this.verificationsService.exportByOrg(user.orgId, query);
   }
 
+  @Get('progress')
+  @Header('Cache-Control', 'private, no-store')
+  async progress(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: VerificationProgressQueryDto,
+  ) {
+    const result = await this.verificationsService.progress(user.orgId, query);
+    return { ...result, data: this.visibleRows(result.data, user) };
+  }
+
+  private visibleRows(
+    rows: VerificationListItemDto[],
+    user: AuthenticatedUser,
+  ) {
+    return rows.map((item) =>
+      item.deposit && !canWriteOrganization(user.role)
+        ? { ...item, deposit: { ...item.deposit, allowedActions: [] } }
+        : item,
+    );
+  }
+
   @Get()
   async listVerifications(
     @CurrentUser() user: AuthenticatedUser,
@@ -112,11 +134,7 @@ export class VerificationsController {
     const canWrite = canWriteOrganization(user.role);
     return {
       ...result,
-      data: result.data.map((item) =>
-        item.deposit && !canWrite
-          ? { ...item, deposit: { ...item.deposit, allowedActions: [] } }
-          : item,
-      ),
+      data: this.visibleRows(result.data, user),
       page_context: result.page_context
         ? {
             ...result.page_context,
