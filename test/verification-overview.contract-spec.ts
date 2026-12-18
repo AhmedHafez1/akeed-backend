@@ -1,3 +1,9 @@
+import {
+  createRequestContext,
+  runRequestContext,
+  rememberAuthIntegration,
+  recordQuery,
+} from '../src/shared/request-context/request-context';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -749,6 +755,7 @@ describe('tab counts and list filters', () => {
     });
     expect(byNumber.map((row) => row.id)).toEqual([ids.afterFollowUp]);
     expect(byNumber[0].actionReason).toBe('no_reply_after_follow_up');
+    expect(byNumber[0].confirmationCycle).toBe(1);
 
     const byPhone = await repository.findByOrg(orgA, undefined, period(), {
       searchDigits: '1007611456',
@@ -1380,6 +1387,155 @@ describe('list count reuse over PostgreSQL', () => {
       }
     },
   );
+
+  it('keeps continuation rows and tenant scope while skipping repeat context reads', async () => {
+    const first = await service.listByOrg(orgA, {
+      limit: 1,
+      include_context: 'false',
+    });
+    expect(first.page_context).toBeDefined();
+    expect(first.next_cursor).toBeTruthy();
+    const request = { limit: 30, cursor: first.next_cursor! };
+    try {
+      capturedStatements = [];
+      const legacy = await service.listByOrg(orgA, request);
+      const originalQueries = capturedStatements.length;
+      expect(legacy.data.length).toBeGreaterThan(0);
+      capturedStatements = [];
+      const lean = await service.listByOrg(orgA, {
+        ...request,
+        include_context: 'false',
+      });
+      expect(lean).toEqual({
+        data: legacy.data,
+        next_cursor: legacy.next_cursor,
+      });
+      expect(capturedStatements.length).toBeLessThan(originalQueries);
+      expect(
+        capturedStatements.map(({ query }) => query).join(' '),
+      ).not.toMatch(/"access_token"|"webhook_secret"|"wa_message_id"/);
+      const foreign = await service.listByOrg(orgB, {
+        ...request,
+        include_context: 'false',
+      });
+      const own = new Set(lean.data.map((row) => row.id));
+      expect(foreign.data.some((row) => own.has(row.id))).toBe(false);
+    } finally {
+      capturedStatements = null;
+    }
+  });
+
+  it('reuses only the authenticated source of this organization while it is current', async () => {
+    const sources = new IntegrationsRepository(
+      db as never,
+      { get: () => undefined } as never,
+    );
+    const [source] = await sources.findByOrg(orgA);
+    const readsFullSource = async (orgId: string) => {
+      capturedStatements = [];
+      await service.listByOrg(orgId, { limit: 1 });
+      return capturedStatements.some(({ query }) =>
+        query.includes('"access_token"'),
+      );
+    };
+    try {
+      await runRequestContext(createRequestContext(), async () => {
+        rememberAuthIntegration(source);
+        expect(await readsFullSource(orgA)).toBe(false);
+        expect(await readsFullSource(orgB)).toBe(true);
+        rememberAuthIntegration({
+          ...source,
+          updatedAt: '2001-01-01T00:00:00Z',
+        });
+        expect(await readsFullSource(orgA)).toBe(true);
+        rememberAuthIntegration(source);
+        recordQuery('update integrations', 1);
+        expect(await readsFullSource(orgA)).toBe(true);
+      });
+    } finally {
+      capturedStatements = null;
+    }
+  });
+
+  it('refreshes just the first 30 after ten pages and reuses only matching details', async () => {
+    const orgId = randomUUID();
+    const integrationId = randomUUID();
+    await db
+      .insert(tables.organizations)
+      .values({ id: orgId, name: 'Refresh', slug: orgId });
+    await db.insert(tables.integrations).values({
+      id: integrationId,
+      orgId,
+      platformType: 'shopify',
+      platformStoreUrl: orgId + '.myshopify.com',
+      isActive: true,
+      timezone: 'UTC',
+    });
+    await client`
+      WITH inserted AS (
+        INSERT INTO orders (org_id, integration_id, external_order_id, order_number, customer_phone, created_at)
+        SELECT ${orgId}, ${integrationId}, 'refresh-' || n, n::text, '+201' || lpad(n::text,9,'0'), date_trunc('second',now()) - n * interval '1 minute'
+        FROM generate_series(1, 301) n RETURNING id,created_at
+      )
+      INSERT INTO verifications (org_id, order_id, status, created_at)
+      SELECT ${orgId},id,'confirmed',created_at FROM inserted`;
+    try {
+      let cursor: string | undefined;
+      capturedStatements = [];
+      for (let page = 0; page < 10; page++) {
+        const result = await service.listByOrg(orgId, { limit: 30, cursor });
+        cursor = result.next_cursor!;
+      }
+      const oldQueries = capturedStatements.length;
+      const initial = await service.listByOrg(orgId, {
+        limit: 30,
+        known_details: 'initial',
+      });
+      const ids = initial.data.map((row) => row.id);
+      const versions = initial.data.map((row) => row.details_version).join(',');
+      expect(versions.split(',')).toHaveLength(30);
+      expect(initial.data[0].details_version).toMatch(/^[0-9a-f]{32}$/);
+      await client`UPDATE orders SET shipping_address='changed' WHERE id=${initial.data[0].order_id}`;
+      await client`UPDATE verifications SET status='canceled' WHERE id=${ids[1]}`;
+      capturedStatements = [];
+      const next = await service.listByOrg(orgId, {
+        limit: 30,
+        known_details: versions,
+      });
+      expect(capturedStatements.length).toBeLessThanOrEqual(oldQueries / 5);
+      expect(next.data.map((row) => row.id)).toEqual(ids);
+      expect(next.data[0]).toMatchObject({
+        reuse_details: false,
+        shipping_address: 'changed',
+      });
+      expect(next.data[1]).toMatchObject({
+        reuse_details: true,
+        status: 'canceled',
+      });
+      expect(next.data.filter((row) => row.reuse_details)).toHaveLength(29);
+      const target = await service.progress(orgId, {
+        kind: 'row',
+        ids: [ids[1]],
+      });
+      expect(target.data).toHaveLength(1);
+      expect(target.data[0]).toMatchObject({ id: ids[1], status: 'canceled' });
+      expect(
+        await service.progress(orgB, { kind: 'row', ids: [ids[1]] }),
+      ).toEqual({ data: [] });
+      await client`UPDATE verifications SET status='blocked' WHERE id=${ids[0]}`;
+      expect(
+        await repository.completedProgress(orgId, ids.slice(0, 2), 'capacity'),
+      ).toEqual([ids[1]]);
+      expect(
+        await repository.completedProgress(orgB, ids.slice(0, 2), 'deposits'),
+      ).toEqual([]);
+      expect(
+        await repository.completedProgress(orgId, [ids[1]], 'deposits'),
+      ).toEqual([ids[1]]);
+    } finally {
+      capturedStatements = null;
+    }
+  });
 
   it('keeps an explicit status and search narrower than the tab counts', async () => {
     const count = jest.spyOn(repository, 'countByOrg');

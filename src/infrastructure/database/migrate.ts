@@ -1,3 +1,4 @@
+import { databaseTlsOptions } from '../../shared/config/database-tls.config';
 import * as dotenv from 'dotenv';
 import * as path from 'path';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -44,7 +45,10 @@ export async function runMigrations(): Promise<void> {
 
   console.log(`[Migrate] Applying pending migrations (env: ${envFile})...`);
 
-  const sql = postgres(databaseUrl, { max: 1 });
+  const sql = postgres(databaseUrl, {
+    ...databaseTlsOptions(),
+    max: 1,
+  });
   const db = drizzle(sql);
   let lockAcquired = false;
 

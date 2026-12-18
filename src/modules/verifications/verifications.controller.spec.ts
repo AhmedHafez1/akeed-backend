@@ -84,6 +84,23 @@ describe('Cancellation response compatibility bridge', () => {
 });
 
 describe('Dashboard overview and manual confirmation routes', () => {
+  it('keeps progress scoped and removes deposit actions for viewers', async () => {
+    const progress = jest.fn().mockResolvedValue({
+      data: [{ deposit: { allowedActions: ['received'] } }],
+    });
+    const controller = new VerificationsController(
+      { progress } as never,
+      {} as never,
+      {} as never,
+    );
+    const query = { kind: 'row' as const, ids: ['item'] };
+    const result = await controller.progress(
+      { orgId: 'org-a', role: 'viewer' } as never,
+      query,
+    );
+    expect(progress).toHaveBeenCalledWith('org-a', query);
+    expect(result.data[0].deposit?.allowedActions).toEqual([]);
+  });
   it('scopes the overview to the authenticated org, never the query', async () => {
     const overview = { needs_action: { count: 0, items: [] } };
     const service = { getOverview: jest.fn().mockResolvedValue(overview) };
