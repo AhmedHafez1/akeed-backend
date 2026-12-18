@@ -252,6 +252,16 @@ describe('credit foundation on disposable PostgreSQL', () => {
       ).split('--> statement-breakpoint'))
         if (/"credit_/.test(statement)) await tx.execute(sql.raw(statement));
     });
+    // 0134 adds the top-up bonus and lets a purchase entry carry it.
+    await db.transaction(async (tx) => {
+      for (const statement of readFileSync(
+        resolve(__dirname, '../drizzle/0134_purchase_bonus.sql'),
+        'utf8',
+      )
+        .replaceAll('"public"', `"${namespace}"`)
+        .split('--> statement-breakpoint'))
+        if (statement.trim()) await tx.execute(sql.raw(statement));
+    });
   });
 
   afterAll(async () => {

@@ -22,6 +22,7 @@ export type NewPaymentPurchase = Pick<
   | 'requestKey'
   | 'requestHash'
   | 'quantity'
+  | 'bonusQuantity'
   | 'unitPriceMinor'
   | 'totalMinor'
   | 'currency'
@@ -54,6 +55,7 @@ export class PaymentPurchasesRepository {
       .select({
         reference: paymentPurchases.reference,
         quantity: paymentPurchases.quantity,
+        bonusQuantity: paymentPurchases.bonusQuantity,
         unitPriceMinor: paymentPurchases.unitPriceMinor,
         totalMinor: paymentPurchases.totalMinor,
         currency: paymentPurchases.currency,
@@ -79,6 +81,7 @@ export class PaymentPurchasesRepository {
       .select({
         reference: paymentPurchases.reference,
         quantity: paymentPurchases.quantity,
+        bonusQuantity: paymentPurchases.bonusQuantity,
         unitPriceMinor: paymentPurchases.unitPriceMinor,
         totalMinor: paymentPurchases.totalMinor,
         currency: paymentPurchases.currency,

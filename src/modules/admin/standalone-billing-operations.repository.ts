@@ -336,7 +336,7 @@ export class StandaloneBillingOperationsRepository {
           eq(paymentPurchases.orgId, orgId),
           sql`(
             ${granted} <> (${paymentPurchases}.status IN ('successful', 'refunded'))
-            OR ${netReversed} > ${paymentPurchases}.quantity
+            OR ${netReversed} > ${paymentPurchases}.quantity + ${paymentPurchases}.bonus_quantity
             OR ${netReversed} < 0
           )`,
         ),
@@ -510,6 +510,7 @@ export class StandaloneBillingOperationsRepository {
         status: paymentPurchases.status,
         disputeStatus: paymentPurchases.disputeStatus,
         quantity: paymentPurchases.quantity,
+        bonusQuantity: paymentPurchases.bonusQuantity,
         unitPriceMinor: paymentPurchases.unitPriceMinor,
         totalMinor: paymentPurchases.totalMinor,
         currency: paymentPurchases.currency,

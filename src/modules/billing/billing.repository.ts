@@ -86,6 +86,7 @@ export class BillingRepository {
         status: paymentPurchases.status,
         disputeStatus: paymentPurchases.disputeStatus,
         quantity: paymentPurchases.quantity,
+        bonusQuantity: paymentPurchases.bonusQuantity,
         unitPriceMinor: paymentPurchases.unitPriceMinor,
         totalMinor: paymentPurchases.totalMinor,
         currency: paymentPurchases.currency,

@@ -10,6 +10,8 @@ Prepaid merchants see money: their balance, costs and top-ups are in EGP. A mess
 
 Akeed has two billing models. **Shopify (embedded)** merchants subscribe to a monthly plan billed through Shopify, and this document describes that model in detail. **Standalone** merchants have no plan: they buy prepaid credits through Paymob, and one credit pays for one WhatsApp message. Standalone onboarding is described in [standalone-onboarding-v2.md](standalone-onboarding-v2.md), Paymob configuration in `ENVIRONMENT.md`, and staff procedures in `STANDALONE_BILLING_OPERATIONS_RUNBOOK.md`. Standalone merchants can also add orders by file; see `BULK_ORDER_IMPORT.md`.
 
+**Top-up bonus.** A larger top-up earns bonus credits: 4% from EGP 500, 8% from EGP 1,000, 10% from EGP 2,000 and 12% from EGP 5,000, rounded down to whole stored credits. The tiers live in `src/modules/billing/top-up-bonus.policy.ts` and follow the money paid, not the credit count, and the credit summary returns them as `bonusTiers`. The bonus is fixed in `payment_purchases.bonus_quantity` when the checkout is created, so a later tier change never alters it. The single `purchase` ledger entry grants the paid credits and the bonus together. A full refund or a chargeback takes both back. A partial refund takes back the refunded credits plus the same share of the bonus, rounded down, and a later full refund takes the rest.
+
 Onboarding, for a Shopify merchant, is the process they go through after installing the Akeed app. The merchant configures their store, selects a billing plan, and activates their subscription before verification processing begins. Billing controls whether Akeed can send WhatsApp verification messages by enforcing plan-level usage limits.
 
 ## Scope
