@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../../infrastructure/database/database.module';
 import { CustomerMessagesController } from './customer-messages.controller';
 import { CustomerMessagesService } from './customer-messages.service';
+import { CustomerRepliesService } from './customer-replies.service';
+import { WhatsappConnectionsRepository } from '../../infrastructure/database/repositories/whatsapp-connections.repository';
 import { VerificationsController } from './verifications.controller';
 import { ChangeRequestsController } from './change-requests.controller';
 import { ShippingNeedsActionController } from './shipping-needs-action.controller';
@@ -30,6 +32,8 @@ import { AutoCancellationModule } from '../auto-cancellation/auto-cancellation.m
     OnboardingTestService,
     PhoneService,
     CustomerMessagesService,
+    CustomerRepliesService,
+    WhatsappConnectionsRepository,
   ],
   exports: [VerificationsService, TestVerificationService],
 })

@@ -91,7 +91,7 @@ export class CustomerMessagesRepository {
       SELECT d.sender_phone_number_id, c.waba_id
         FROM verification_message_dispatches d
         JOIN whatsapp_connections c ON c.id = d.sender_connection_id AND c.org_id = d.org_id
-        WHERE d.provider_message_id = ${wamid} AND d.sender_kind = 'merchant_own' AND d.kind::text = 'change_acknowledgment'
+        WHERE d.provider_message_id = ${wamid} AND d.sender_kind = 'merchant_own' AND d.kind::text IN ('change_acknowledgment', 'merchant_reply')
       UNION ALL
       SELECT s.sender_phone_number_id, NULL FROM verification_service_messages s WHERE s.provider_message_id = ${wamid}
       UNION ALL
@@ -536,6 +536,15 @@ export class CustomerMessagesRepository {
       const rows = await this.db.execute(sql`
         DELETE FROM customer_messages WHERE id IN (
           SELECT id FROM customer_messages WHERE expires_at <= now() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED
+        ) RETURNING id`);
+      deleted += rows.length;
+      if (rows.length < 500) break;
+    }
+    // The merchant's replies are kept exactly as long.
+    for (let batch = 0; batch < 10; batch++) {
+      const rows = await this.db.execute(sql`
+        DELETE FROM customer_message_replies WHERE id IN (
+          SELECT id FROM customer_message_replies WHERE expires_at <= now() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED
         ) RETURNING id`);
       deleted += rows.length;
       if (rows.length < 500) break;

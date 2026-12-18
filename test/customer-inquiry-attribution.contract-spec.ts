@@ -116,6 +116,7 @@ const controller = new CustomerMessagesController(
   inquiries,
   new PhoneService(),
   new CustomerMessagesService(inquiries, markers),
+  { availability: () => Promise.resolve(null) } as never,
 );
 const hub = { finalizeVerification: jest.fn().mockResolvedValue(undefined) };
 const nudges = {

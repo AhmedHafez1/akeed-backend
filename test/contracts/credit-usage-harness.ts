@@ -220,6 +220,7 @@ export function creditUsageHarness(
     // Customer history, which a customer redact also clears.
     await migrate('0129_customer_order_outcomes.sql');
     await migrate('0130_refused_order_cost.sql');
+    await migrate('0131_customer_message_replies.sql');
   }
 
   async function merchant(quantity = 3, platformType = 'standalone') {

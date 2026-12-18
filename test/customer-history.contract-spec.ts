@@ -177,6 +177,7 @@ beforeAll(async () => {
     // Touched by the customer redact.
     tables.webhookEvents,
     tables.customerMessages,
+    tables.customerMessageReplies,
     tables.verificationDepositReceipts,
     tables.metaWebhookEvents,
     tables.whatsappConnections,

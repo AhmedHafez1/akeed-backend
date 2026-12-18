@@ -131,6 +131,7 @@ export class MessageDispatchResolutionService {
       dispatch.kind !== 'change_acknowledgment' &&
       dispatch.kind !== 'deposit_request' &&
       dispatch.kind !== 'deposit_reply' &&
+      dispatch.kind !== 'merchant_reply' &&
       order &&
       event &&
       (await this.dispatches.isLatestGeneration(dispatchId))

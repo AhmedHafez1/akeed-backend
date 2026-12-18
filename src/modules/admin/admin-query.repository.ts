@@ -813,9 +813,9 @@ export class AdminQueryRepository {
         INNER JOIN orders ord ON ord.id = v.order_id
         WHERE d.accepted_at >= ${filter.from}::timestamptz
           AND d.accepted_at < ${filter.toExclusive}::timestamptz
-          -- A thank-you or deposit request is free-form text after the
-          -- outcome, not a template send.
-          AND d.kind::text NOT IN ('acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply')
+          -- A thank-you, deposit request or merchant reply is free-form text,
+          -- not a template send.
+          AND d.kind::text NOT IN ('acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply', 'merchant_reply')
           ${testFilter}
       ),
       credited AS (

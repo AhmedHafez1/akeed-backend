@@ -98,6 +98,7 @@ describe('merchant webhook routing PostgreSQL contract', () => {
     inquiries,
     new PhoneService(),
     new CustomerMessagesService(inquiries),
+    { availability: () => Promise.resolve(null) } as never,
   );
   async function inquiryFixture(
     own = false,
@@ -188,7 +189,7 @@ describe('merchant webhook routing PostgreSQL contract', () => {
         unread_order_count: 1,
       });
       const page = await controller.history(f.user, f.verificationId, {});
-      expect(page.reply).toEqual({ phone, language: 'ar', shared: !own });
+      expect(page.reply).toMatchObject({ phone, language: 'ar', shared: !own });
       expect(page.data).toHaveLength(1);
       const ids = page.data.map((item) => item.id);
       await customers.admit(f.route, f.quote('Another question'));

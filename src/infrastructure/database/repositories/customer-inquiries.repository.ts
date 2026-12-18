@@ -116,6 +116,11 @@ export class CustomerInquiriesRepository {
     };
   }
 
+  /**
+   * An order's conversation, newest first: the customer's messages and the
+   * merchant's replies in one list. `latest` describes the customer's last
+   * message, which decides where and until when a reply can go.
+   */
   async history(
     orgId: string,
     verificationId: string,
@@ -124,35 +129,100 @@ export class CustomerInquiriesRepository {
   ) {
     const rows = await this.db.execute<{
       id: string | null;
+      direction: 'in' | 'out' | null;
       body: string;
       received_at: string;
       merchant_read_at: string | null;
+      dispatch_state: string | null;
+      delivered_at: string | null;
+      read_at: string | null;
+      failed_at: string | null;
       unread_count: number;
       phone: string | null;
       current_phone: string;
       language: string | null;
       shared: boolean;
+      connection_id: string | null;
+      last_received_at: string;
     }>(sql`
       WITH messages AS (
-        SELECT m.id,m.body,m.received_at,m.merchant_read_at,m.customer_phone AS phone,
+        SELECT m.id,m.body,m.received_at,m.merchant_read_at,m.customer_phone AS phone,m.connection_id,
           o.customer_phone AS current_phone,d.resolved_language AS language, d.sender_kind='akeed_system' AS shared
         ${visible(orgId)} AND m.verification_id=${verificationId}
       ), latest AS (
-        SELECT phone,current_phone,language,shared FROM messages ORDER BY received_at DESC,id DESC LIMIT 1
+        SELECT phone,current_phone,language,shared,connection_id,received_at::text AS last_received_at
+        FROM messages ORDER BY received_at DESC,id DESC LIMIT 1
+      ), items AS (
+        SELECT id,'in'::text AS direction,body,received_at,merchant_read_at,
+          NULL::text AS dispatch_state,NULL::timestamptz AS delivered_at,NULL::timestamptz AS read_at,NULL::timestamptz AS failed_at
+        FROM messages
+        UNION ALL
+        SELECT r.id,'out',r.body,r.created_at,NULL,d.state::text,d.delivered_at,d.read_at,d.failed_at
+        FROM customer_message_replies r
+        LEFT JOIN verification_message_dispatches d ON d.org_id=r.org_id AND d.id=r.dispatch_id
+        WHERE r.org_id=${orgId} AND r.verification_id=${verificationId}
+          AND r.redacted_at IS NULL AND r.expires_at > now() AND r.body IS NOT NULL
       ), page AS (
-        SELECT * FROM messages
+        SELECT * FROM items
         ${cursor ? sql`WHERE (received_at,id)<(${cursor.createdAt}::timestamptz,${cursor.id}::uuid)` : sql``}
         ORDER BY received_at DESC,id DESC LIMIT ${limit + 1}
       )
-      SELECT page.id,page.body,page.received_at::text,page.merchant_read_at::text, latest.*,
+      SELECT page.id,page.direction,page.body,page.received_at::text,page.merchant_read_at::text,
+        page.dispatch_state,page.delivered_at::text,page.read_at::text,page.failed_at::text, latest.*,
         (SELECT count(*)::int FROM messages WHERE merchant_read_at IS NULL) AS unread_count
       FROM latest LEFT JOIN page ON true ORDER BY page.received_at DESC,page.id DESC`);
     return {
       latest: rows[0],
-      items: rows.flatMap(({ id, body, received_at, merchant_read_at }) =>
-        id ? [{ id, body, received_at, merchant_read_at }] : [],
+      items: rows.flatMap((row) =>
+        row.id && row.direction
+          ? [
+              {
+                id: row.id,
+                direction: row.direction,
+                body: row.body,
+                received_at: row.received_at,
+                merchant_read_at: row.merchant_read_at,
+                dispatch: {
+                  state: row.dispatch_state,
+                  deliveredAt: row.delivered_at,
+                  readAt: row.read_at,
+                  failedAt: row.failed_at,
+                },
+              },
+            ]
+          : [],
       ),
     };
+  }
+
+  /**
+   * Where a reply to an order's customer would go: the customer's last
+   * visible message, the number that received it and the order's store.
+   */
+  async replyTarget(orgId: string, verificationId: string) {
+    const [row] = await this.db.execute<{
+      phone: string | null;
+      currentPhone: string;
+      connectionId: string | null;
+      receivedAt: string;
+      language: string | null;
+      integrationId: string;
+      platformType: string;
+      storeName: string | null;
+      integrationActive: boolean;
+    }>(sql`
+      WITH latest AS (
+        SELECT m.customer_phone AS phone, o.customer_phone AS current_phone, m.connection_id,
+          m.received_at, d.resolved_language AS language, o.integration_id
+        ${visible(orgId)} AND m.verification_id=${verificationId}
+        ORDER BY m.received_at DESC, m.id DESC LIMIT 1
+      )
+      SELECT l.phone, l.current_phone AS "currentPhone", l.connection_id AS "connectionId",
+        l.received_at::text AS "receivedAt", l.language, l.integration_id AS "integrationId",
+        i.platform_type AS "platformType", i.store_name AS "storeName",
+        coalesce(i.is_active, false) AS "integrationActive"
+      FROM latest l JOIN integrations i ON i.org_id=${orgId} AND i.id=l.integration_id`);
+    return row ?? null;
   }
 
   /** Whether the order has an unread message the merchant can see: the marker's source of truth. */
@@ -241,6 +311,15 @@ export class CustomerInquiriesRepository {
         )
       ORDER BY s.updated_at NULLS FIRST, o.id
       LIMIT ${limit}`);
+  }
+
+  /** Marks every visible unread message of an order read: a reply answers them all. */
+  async acknowledgeAll(orgId: string, verificationId: string) {
+    await this.db.execute(sql`
+     UPDATE customer_messages SET merchant_read_at=now()
+     WHERE org_id=${orgId} AND verification_id=${verificationId} AND merchant_read_at IS NULL
+       AND redacted_at IS NULL AND expires_at>now()
+       AND id IN (SELECT m.id ${visible(orgId)} AND m.verification_id=${verificationId})`);
   }
 
   async acknowledge(
