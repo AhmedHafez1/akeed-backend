@@ -222,6 +222,7 @@ export function creditUsageHarness(
     await migrate('0130_refused_order_cost.sql');
     await migrate('0131_customer_message_replies.sql');
     await migrate('0132_security_advisor_hardening.sql');
+    await migrate('0133_service_role_policies.sql');
   }
 
   async function merchant(quantity = 3, platformType = 'standalone') {
