@@ -24,6 +24,7 @@ interface PurchaseRow {
   status: PurchaseStatus;
   disputeStatus: DisputeStatus;
   quantity: number;
+  bonusQuantity: number;
   unitPriceMinor: number;
   totalMinor: number;
   currency: string;
@@ -58,6 +59,7 @@ const purchase: PurchaseRow = {
   status: 'pending',
   disputeStatus: 'none',
   quantity: 100,
+  bonusQuantity: 0,
   unitPriceMinor: 200,
   totalMinor: 20000,
   currency: 'EGP',
@@ -182,6 +184,25 @@ describe('PaymentCallbackService.ingest', () => {
       idempotencyKey: `purchase:${purchase.reference}:v1`,
       postedBalanceBefore: 30,
       postedBalanceAfter: 130,
+    });
+  });
+
+  it('grants the bonus in the same purchase entry as the paid credits', async () => {
+    const { service, credits } = setup({ purchase: { bonusQuantity: 8 } });
+    await expect(service.ingest(event())).resolves.toMatchObject({
+      outcome: 'granted',
+    });
+    expect(credits.insertLedgerEntry).toHaveBeenCalledTimes(1);
+    const [, entry] = credits.insertLedgerEntry.mock.calls[0] as [
+      unknown,
+      Record<string, unknown>,
+    ];
+    expect(entry).toMatchObject({
+      type: 'purchase',
+      quantity: 108,
+      purchaseId: 'purchase-1',
+      postedBalanceBefore: 30,
+      postedBalanceAfter: 138,
     });
   });
 

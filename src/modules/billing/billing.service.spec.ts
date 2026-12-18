@@ -40,6 +40,7 @@ const purchaseRow = {
   status: 'pending' as const,
   disputeStatus: 'none' as const,
   quantity: 100,
+  bonusQuantity: 0,
   unitPriceMinor: 200,
   totalMinor: 20000,
   currency: 'EGP',
@@ -166,6 +167,12 @@ describe('BillingService.readCredits', () => {
         currency: 'EGP',
       },
       range: { min: 200, max: 10000, step: 100 },
+      bonusTiers: [
+        { minTotalMinor: 50000, percent: 4 },
+        { minTotalMinor: 100000, percent: 8 },
+        { minTotalMinor: 200000, percent: 10 },
+        { minTotalMinor: 500000, percent: 12 },
+      ],
       canPurchase: true,
       purchaseDenialReason: null,
     });
@@ -389,6 +396,31 @@ describe('BillingService.createPurchase', () => {
     });
     expect(input.requestHash).toMatch(/^[a-f0-9]{64}$/);
     expect(String(input.reference)).toMatch(/^akd_[a-f0-9]{32}$/);
+  });
+
+  it('snapshots the bonus for the amount paid on the purchase', async () => {
+    const { service, purchases } = setup();
+    await service.createPurchase(owner, 'idem-key-1', 1000);
+    await service.createPurchase(owner, 'idem-key-2', 450);
+    const inputs = (purchases.createPending.mock.calls as unknown[][]).map(
+      (call) => call[1] as Record<string, unknown>,
+    );
+    expect(inputs[0]).toMatchObject({ quantity: 1000, bonusQuantity: 80 });
+    expect(inputs[1]).toMatchObject({ quantity: 450, bonusQuantity: 0 });
+  });
+
+  it('answers the bonus in displayed credits', async () => {
+    const { service } = setup({
+      createPending: jest.fn().mockResolvedValue({
+        purchase: { ...purchaseRow, quantity: 1000, bonusQuantity: 80 },
+        duplicate: true,
+      }),
+    });
+    await expect(
+      service.createMerchantPurchase(owner, 'idem-key-1', {
+        displayQuantity: 2000,
+      }),
+    ).resolves.toMatchObject({ quantity: 2000, bonusQuantity: 160 });
   });
 
   it('returns the checkout URL exactly once, on the call that created it', async () => {

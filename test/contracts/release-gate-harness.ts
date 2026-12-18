@@ -515,6 +515,7 @@ export function releaseGateHarness(
     await migrate('0131_customer_message_replies.sql');
     await migrate('0132_security_advisor_hardening.sql');
     await migrate('0133_service_role_policies.sql');
+    await migrate('0134_purchase_bonus.sql');
     for (const name of [
       '0037_order_import_batches.sql',
       '0038_order_import_validation_version.sql',
