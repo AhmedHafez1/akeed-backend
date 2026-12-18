@@ -131,12 +131,12 @@ Plan definitions are in `src/shared/billing/billing-plan.ts`.
 
 On Shopify, the paid plans' Akeed-number allowance depends on the store's country group, because Meta prices each utility message by the recipient's country. The table and the country lists live in `src/shared/billing/basic-allowance-countries.ts`; `resolvePeriodicPlanAllowances` in `src/shared/billing/billing-plan.ts` is the only resolver.
 
-| Plan | Low-cost (EG, TR, IN, CO, MX, DZ, BR, IQ) | Default (every other country) | Expensive (KW) |
+| Plan | Low-cost (EG, TR, IN, CO, MX, DZ, BR, IQ, US, LY) | Default (every other country) | Expensive (KW) |
 | --- | ---: | ---: | ---: |
 | Lite | 150 | 120 | 60 |
 | Basic | 400 | 300 | 150 |
 | Pro | 1,500 | 800 | 400 |
-| Scale | 4,000 in DZ, CO, EG, IN, TR; 3,000 in BR, IQ, MX | 2,000 | 1,000 |
+| Scale | 4,000 in DZ, CO, EG, IN, TR; 3,000 in BR, IQ, LY, MX, US | 2,000 | 1,000 |
 
 The country is `integrations.allowance_country_code`, stamped once at the first plan activation from the merchant's WhatsApp number, else the shop country. Starter, the price and the own-number pool are the same everywhere. Sources that are not Shopify keep fixed allowances (Basic 300, Pro 1,000, Scale 2,500).
 

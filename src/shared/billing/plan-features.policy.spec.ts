@@ -146,6 +146,8 @@ describe('Lite plan and allowances', () => {
     ['DZ', 150],
     ['BR', 150],
     ['IQ', 150],
+    ['US', 150],
+    ['LY', 150],
     ['KW', 60],
     ['MA', 120],
     ['PK', 120],
@@ -165,6 +167,8 @@ describe('Lite plan and allowances', () => {
     ['DZ', 400],
     ['BR', 400],
     ['IQ', 400],
+    ['US', 400],
+    ['LY', 400],
     ['KW', 150],
     ['CL', 300],
   ])('gives Basic in %s %i messages', (country, limit) => {
