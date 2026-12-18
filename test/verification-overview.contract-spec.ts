@@ -925,6 +925,7 @@ describe('overview aggregate', () => {
       confirmed: 0,
       canceled: 0,
       no_reply: 0,
+      other_stores: 0,
     });
     expect(overview.needs_action.items[0].reason).toMatchObject({
       type: 'send_failed',
@@ -1100,7 +1101,13 @@ describe('customer track record', () => {
   it('reads a single order as a customer with no other orders', async () => {
     const list = await service.listByOrg(orgA, { q: '1132' });
     expect(list.data.map((row) => row.customer_history)).toEqual([
-      { other_orders: 0, confirmed: 0, canceled: 0, no_reply: 0 },
+      {
+        other_orders: 0,
+        confirmed: 0,
+        canceled: 0,
+        no_reply: 0,
+        other_stores: 0,
+      },
     ]);
   });
 });

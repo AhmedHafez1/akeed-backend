@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { CustomerPhoneHasher } from '../../shared/customers/customer-phone-hasher';
 import { CommerceOutcomeRegistryService } from '../commerce-outcomes/commerce-outcome-registry.service';
 import { ShopifyOutcomeAdapter } from '../../infrastructure/spokes/shopify/services/shopify-outcome.adapter';
 import { BadGatewayException, BadRequestException } from '@nestjs/common';
@@ -1633,11 +1635,208 @@ describe('Customer track record and export', () => {
       '+201000000002',
     ]);
     expect(result.data.map((item) => item.customer_history)).toEqual([
-      { other_orders: 4, confirmed: 3, canceled: 1, no_reply: 0 },
-      { other_orders: 4, confirmed: 2, canceled: 2, no_reply: 0 },
-      { other_orders: 0, confirmed: 0, canceled: 0, no_reply: 0 },
+      {
+        other_orders: 4,
+        confirmed: 3,
+        canceled: 1,
+        no_reply: 0,
+        other_stores: 0,
+      },
+      {
+        other_orders: 4,
+        confirmed: 2,
+        canceled: 2,
+        no_reply: 0,
+        other_stores: 0,
+      },
+      {
+        other_orders: 0,
+        confirmed: 0,
+        canceled: 0,
+        no_reply: 0,
+        other_stores: 0,
+      },
       null,
     ]);
+  });
+
+  describe('other stores', () => {
+    const hasher = new CustomerPhoneHasher(new ConfigService({}));
+    const counts = (partial: Record<string, number>) => ({
+      orders: 0,
+      confirmed: 0,
+      canceled_by_customer: 0,
+      canceled_other: 0,
+      no_reply: 0,
+      no_whatsapp: 0,
+      delivered: 0,
+      stores: 0,
+      ...partial,
+    });
+
+    function buildWithArchive(
+      repo: Record<string, unknown>,
+      archive: { findPhoneHistory: jest.Mock },
+    ) {
+      return new VerificationsService(
+        withHeldDefaults(repo) as never,
+        {
+          beginReads: jest.fn(),
+          readEntitlement: jest.fn().mockResolvedValue({
+            consumedCount: 0,
+            includedLimit: 30,
+            periodEnd: null,
+          }),
+        } as never,
+        {
+          findByOrg: jest.fn().mockResolvedValue([
+            {
+              id: 'int-1',
+              orgId: 'org-1',
+              isActive: true,
+              platformType: 'shopify',
+              timezone: 'Africa/Cairo',
+            },
+          ]),
+        } as never,
+        {} as never,
+        new CommerceOutcomeRegistryService({} as never, [
+          new ShopifyOutcomeAdapter({} as never),
+        ]),
+        { finalizeVerification: jest.fn() } as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        hasher,
+        archive as never,
+      );
+    }
+
+    const page = () => ({
+      findByOrg: jest.fn().mockResolvedValue([
+        row('a', 'confirmed', { customerPhone: '+201000000001' }),
+        row('b', 'sent', { customerPhone: '+20 100 000 0002' }),
+        row('t', 'confirmed', {
+          customerPhone: '+201000000003',
+          isTest: true,
+        }),
+      ]),
+      countByOrg: jest.fn().mockResolvedValue(3),
+      getCustomerHistoryByPhones: jest.fn().mockResolvedValue([
+        {
+          phone: '+201000000001',
+          orders: 2,
+          confirmed: 2,
+          canceled: 0,
+          noReply: 0,
+        },
+      ]),
+    });
+
+    it("adds two or more orders at other stores, read without the user's org", async () => {
+      const first = hasher.hash('+201000000001')!;
+      const second = hasher.hash('+20 100 000 0002')!;
+      const archive = {
+        findPhoneHistory: jest.fn().mockResolvedValue(
+          new Map([
+            [
+              first,
+              counts({
+                orders: 4,
+                confirmed: 1,
+                canceled_by_customer: 1,
+                canceled_other: 1,
+                no_reply: 1,
+                stores: 2,
+              }),
+            ],
+            [second, counts({ orders: 1, no_reply: 1, stores: 1 })],
+          ]),
+        ),
+      };
+
+      const result = await buildWithArchive(page(), archive).listByOrg(
+        'org-1',
+        {},
+      );
+
+      expect(archive.findPhoneHistory).toHaveBeenCalledTimes(1);
+      expect(archive.findPhoneHistory).toHaveBeenCalledWith([first, second], {
+        excludeOrgId: 'org-1',
+      });
+      expect(result.data.map((item) => item.customer_history)).toEqual([
+        {
+          other_orders: 5,
+          confirmed: 2,
+          canceled: 2,
+          no_reply: 1,
+          other_stores: 2,
+        },
+        // One order elsewhere is not shown.
+        {
+          other_orders: 0,
+          confirmed: 0,
+          canceled: 0,
+          no_reply: 0,
+          other_stores: 0,
+        },
+        null,
+      ]);
+    });
+
+    it("keeps this store's history when the other stores read fails", async () => {
+      const archive = {
+        findPhoneHistory: jest
+          .fn()
+          .mockRejectedValue(new Error('pool stalled')),
+      };
+
+      const result = await buildWithArchive(page(), archive).listByOrg(
+        'org-1',
+        {},
+      );
+
+      expect(result.data.map((item) => item.customer_history)).toEqual([
+        {
+          other_orders: 1,
+          confirmed: 1,
+          canceled: 0,
+          no_reply: 0,
+          other_stores: 0,
+        },
+        {
+          other_orders: 0,
+          confirmed: 0,
+          canceled: 0,
+          no_reply: 0,
+          other_stores: 0,
+        },
+        null,
+      ]);
+    });
+
+    it('asks nothing of the other stores for a page of test orders only', async () => {
+      const archive = { findPhoneHistory: jest.fn() };
+      const repo = {
+        ...page(),
+        findByOrg: jest.fn().mockResolvedValue([
+          row('t', 'confirmed', {
+            customerPhone: '+201000000003',
+            isTest: true,
+          }),
+        ]),
+      };
+
+      await buildWithArchive(repo, archive).listByOrg('org-1', {});
+
+      expect(archive.findPhoneHistory).not.toHaveBeenCalled();
+    });
   });
 
   it('exports the filtered list for the authenticated org as CSV', async () => {
