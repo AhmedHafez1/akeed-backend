@@ -3058,6 +3058,8 @@ export const paymentPurchases = pgTable(
     requestKey: text('request_key').notNull(),
     requestHash: text('request_hash').notNull(),
     quantity: integer('quantity').notNull(),
+    /** Bonus credits snapshotted at checkout; granted with `quantity`. */
+    bonusQuantity: integer('bonus_quantity').notNull().default(0),
     unitPriceMinor: integer('unit_price_minor').notNull(),
     totalMinor: integer('total_minor').notNull(),
     currency: text('currency').notNull(),
@@ -3116,6 +3118,10 @@ export const paymentPurchases = pgTable(
       sql`request_hash ~ '^[a-f0-9]{64}$'`,
     ),
     check('payment_purchases_quantity_check', sql`quantity > 0`),
+    check(
+      'payment_purchases_bonus_quantity_check',
+      sql`bonus_quantity >= 0 AND bonus_quantity <= quantity`,
+    ),
     check(
       'payment_purchases_unit_price_minor_check',
       sql`unit_price_minor > 0`,

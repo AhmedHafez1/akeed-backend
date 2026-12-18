@@ -292,6 +292,108 @@ describe('PostgreSQL Paymob checkout and callbacks', () => {
     ).toHaveLength(1);
   });
 
+  it('grants a top-up bonus once and takes it back with refunds', async () => {
+    const merchant = await buyer(0);
+    // EGP 1,000 earns 8%: 80 bonus credits on 1,000 paid.
+    const purchase = await billing.createPurchase(
+      merchant.user,
+      `bonus-${Date.now()}`,
+      1000,
+    );
+    expect(await harness.purchaseRow(purchase.reference)).toMatchObject({
+      quantity: 1000,
+      bonusQuantity: 80,
+    });
+    const paid = { amountMinor: 100000 };
+    const success = paymob.event(purchase.reference, paid);
+    await expect(callbacks.ingest(success)).resolves.toMatchObject({
+      outcome: 'granted',
+    });
+    await expect(callbacks.ingest(success)).resolves.toMatchObject({
+      outcome: 'duplicate',
+    });
+    await harness.balance(merchant.orgId, 1080);
+    const grants = (await harness.ledger(merchant.orgId)).filter(
+      (entry) => entry.type === 'purchase',
+    );
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).toMatchObject({ quantity: 1080 });
+
+    // EGP 250 back: 250 paid credits and a quarter of the bonus.
+    await callbacks.ingest(
+      paymob.event(purchase.reference, {
+        ...paid,
+        signal: 'refund',
+        refundedMinorTotal: 25000,
+        sourceReference: 'bonus-refund-partial',
+        payment: { providerTransactionId: 'txn-bonus-partial' },
+      }),
+    );
+    await harness.balance(merchant.orgId, 810);
+
+    // The rest of the money back takes the rest of the bonus.
+    await callbacks.ingest(
+      paymob.event(purchase.reference, {
+        ...paid,
+        signal: 'refund',
+        refundedMinorTotal: 100000,
+        sourceReference: 'bonus-refund-full',
+        payment: { providerTransactionId: 'txn-bonus-full' },
+      }),
+    );
+    await harness.balance(merchant.orgId, 0);
+    expect(await harness.purchaseRow(purchase.reference)).toMatchObject({
+      status: 'refunded',
+      reconciliationRequired: false,
+    });
+  });
+
+  it('charges back a top-up bonus with its purchase and reinstates both', async () => {
+    const merchant = await buyer(0);
+    // EGP 500 earns 4%: 20 bonus credits.
+    const purchase = await billing.createPurchase(
+      merchant.user,
+      `bonus-cb-${Date.now()}`,
+      500,
+    );
+    const paid = { amountMinor: 50000 };
+    await callbacks.ingest(paymob.event(purchase.reference, paid));
+    await harness.balance(merchant.orgId, 520);
+    await callbacks.ingest(
+      paymob.event(purchase.reference, {
+        ...paid,
+        signal: 'chargeback_open',
+        sourceReference: 'bonus-dispute',
+        payment: { providerTransactionId: 'txn-bonus-cb-open' },
+      }),
+    );
+    await harness.balance(merchant.orgId, 0);
+    await callbacks.ingest(
+      paymob.event(purchase.reference, {
+        ...paid,
+        signal: 'chargeback_won',
+        sourceReference: 'bonus-dispute',
+        payment: { providerTransactionId: 'txn-bonus-cb-won' },
+      }),
+    );
+    await harness.balance(merchant.orgId, 520);
+  });
+
+  it('refuses a purchase entry that does not match paid credits plus bonus', async () => {
+    const merchant = await buyer(0);
+    const purchase = await billing.createPurchase(
+      merchant.user,
+      `bonus-guard-${Date.now()}`,
+      1000,
+    );
+    await expect(
+      db
+        .update(paymentPurchases)
+        .set({ bonusQuantity: 1001 })
+        .where(eq(paymentPurchases.reference, purchase.reference)),
+    ).rejects.toThrow();
+  });
+
   it('reuses a purchase for the same idempotency key and refuses a changed quantity', async () => {
     const merchant = await buyer();
     const first = await billing.createPurchase(

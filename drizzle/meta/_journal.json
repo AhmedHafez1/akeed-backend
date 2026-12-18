@@ -946,6 +946,13 @@
       "when": 1798416000000,
       "tag": "0133_service_role_policies",
       "breakpoints": true
+    },
+    {
+      "idx": 135,
+      "version": "7",
+      "when": 1798502400000,
+      "tag": "0134_purchase_bonus",
+      "breakpoints": true
     }
   ]
 }

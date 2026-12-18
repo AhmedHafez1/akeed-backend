@@ -75,6 +75,8 @@ Available for successful and refunded purchases.
 - **Chargeback won:** use the **same dispute id**. Reinstates exactly what the chargeback took, once.
 - A currency or amount that does not match the purchase, or a missing provider id, is flagged for review and changes no credits. Re-submitting the same evidence is a no-op.
 
+A purchase with a top-up bonus (`bonus_quantity` above 0) granted the paid credits plus the bonus in one entry. A whole-credit refund also takes back the same share of the bonus, rounded down, and a full refund or chargeback takes back all of it.
+
 Reversals can leave the merchant in debt. That blocks new sends until they buy credits or finance approves an adjustment.
 
 ### Repair a drifted projection

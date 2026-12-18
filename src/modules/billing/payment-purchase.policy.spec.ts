@@ -38,6 +38,7 @@ function snapshot(overrides: Partial<PurchaseSnapshot> = {}): PurchaseSnapshot {
     status: 'successful',
     disputeStatus: 'none',
     quantity: 100,
+    bonusQuantity: 0,
     unitPriceMinor: 200,
     totalMinor: 20000,
     refundedMinor: 0,
@@ -376,6 +377,99 @@ describe('decidePurchaseTransition', () => {
         status: 'refunded',
         reversal: { type: 'refund_reversal', quantity: -100 },
       });
+    });
+  });
+
+  describe('bonus credits', () => {
+    /** 100 paid credits plus 8 bonus, EGP 200. */
+    const withBonus = (overrides: Partial<PurchaseSnapshot> = {}) =>
+      snapshot({ bonusQuantity: 8, ...overrides });
+
+    it('grants the paid credits and the bonus together, once', () => {
+      expect(
+        decide({
+          current: withBonus({ status: 'pending' }),
+          signal: 'success',
+        }),
+      ).toMatchObject({ status: 'successful', grant: { quantity: 108 } });
+      expect(
+        decide({ current: withBonus(), signal: 'success' }).grant,
+      ).toBeNull();
+    });
+
+    it('takes the bonus back with a full refund', () => {
+      expect(
+        decide({
+          current: withBonus(),
+          signal: 'refund',
+          refundedMinorTotal: 20000,
+          sourceReference: 'rf-b1',
+        }),
+      ).toMatchObject({
+        status: 'refunded',
+        reversal: { type: 'refund_reversal', quantity: -108 },
+      });
+    });
+
+    it('takes a proportional share of the bonus on a partial refund, rounded down', () => {
+      // EGP 50 of 200: 25 paid credits and floor(8 * 0.25) = 2 bonus.
+      expect(
+        decide({
+          current: withBonus(),
+          signal: 'refund',
+          refundedMinorTotal: 5000,
+          sourceReference: 'rf-b2',
+        }),
+      ).toMatchObject({
+        status: 'successful',
+        reversal: { type: 'refund_reversal', quantity: -27 },
+      });
+      // EGP 2 of 200: 1 paid credit, and a bonus share that rounds to 0.
+      expect(
+        decide({
+          current: withBonus(),
+          signal: 'refund',
+          refundedMinorTotal: 200,
+          sourceReference: 'rf-b3',
+        }).reversal,
+      ).toMatchObject({ quantity: -1 });
+    });
+
+    it('takes the remainder of the bonus when a partial refund becomes full', () => {
+      expect(
+        decide({
+          current: withBonus({
+            refundedMinor: 5000,
+            refundReversedCredits: 27,
+          }),
+          signal: 'refund',
+          refundedMinorTotal: 20000,
+          sourceReference: 'rf-b4',
+        }),
+      ).toMatchObject({
+        status: 'refunded',
+        reversal: { quantity: -81 },
+      });
+    });
+
+    it('charges back the bonus with the paid credits, net of earlier refunds', () => {
+      expect(
+        decide({
+          current: withBonus(),
+          signal: 'chargeback_open',
+          sourceReference: 'cb-b1',
+        }).reversal,
+      ).toMatchObject({ type: 'chargeback_reversal', quantity: -108 });
+      expect(
+        decide({
+          current: withBonus({
+            refundedMinor: 5000,
+            refundReversedCredits: 27,
+          }),
+          signal: 'chargeback_lost',
+          sourceReference: 'cb-b2',
+        }).reversal,
+      ).toMatchObject({ type: 'chargeback_reversal', quantity: -81 });
     });
   });
 

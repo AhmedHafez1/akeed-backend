@@ -91,6 +91,12 @@ export interface CreditSummaryResponseDto {
     currency: string;
   };
   range: { min: number; max: number; step: number };
+  /**
+   * Bonus tiers for larger top-ups, ascending. A payment of at least
+   * `minTotalMinor` earns `percent` of its credits as bonus, rounded down in
+   * stored credits. The checkout response carries the exact bonus.
+   */
+  bonusTiers: { minTotalMinor: number; percent: number }[];
   canPurchase: boolean;
   purchaseDenialReason: PurchaseDenialCode | null;
 }
@@ -125,6 +131,8 @@ export interface PurchaseSummaryDto {
   status: PurchaseStatus;
   disputeStatus: DisputeStatus;
   quantity: number;
+  /** Bonus credits granted with `quantity`, in the same displayed unit. */
+  bonusQuantity: number;
   unitPriceMinor: number;
   totalMinor: number;
   currency: string;

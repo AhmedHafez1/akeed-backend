@@ -1,3 +1,4 @@
+import { TOP_UP_BONUS_TIERS, bonusCreditsFor } from './top-up-bonus.policy';
 import {
   BadGatewayException,
   BadRequestException,
@@ -216,6 +217,7 @@ export class BillingService {
         max: toDisplayedCredits(pricing.purchaseMax),
         step: toDisplayedCredits(pricing.purchaseStep),
       },
+      bonusTiers: TOP_UP_BONUS_TIERS.map((tier) => ({ ...tier })),
       canPurchase: denial === null,
       purchaseDenialReason: denial,
     };
@@ -439,6 +441,7 @@ export class BillingService {
           requestKey,
           requestHash: buildRequestHash({ orgId: user.orgId, ...priced }),
           quantity: priced.quantity,
+          bonusQuantity: bonusCreditsFor(priced.quantity, priced.totalMinor),
           unitPriceMinor: priced.unitPriceMinor,
           totalMinor: priced.totalMinor,
           currency: priced.currency,
@@ -495,6 +498,7 @@ export class BillingService {
           userId: user.userId,
           reference: purchase.reference,
           quantity: purchase.quantity,
+          bonusQuantity: purchase.bonusQuantity,
         }),
       );
       return {
@@ -589,6 +593,7 @@ export class BillingService {
     status: PurchaseSummaryDto['status'];
     disputeStatus: PurchaseSummaryDto['disputeStatus'];
     quantity: number;
+    bonusQuantity: number;
     unitPriceMinor: number;
     totalMinor: number;
     currency: string;
@@ -603,6 +608,7 @@ export class BillingService {
       status: purchase.status,
       disputeStatus: purchase.disputeStatus,
       ...displayedPurchaseTerms(purchase),
+      bonusQuantity: toDisplayedCredits(purchase.bonusQuantity),
       totalMinor: purchase.totalMinor,
       currency: purchase.currency,
       refundedMinor: purchase.refundedMinor,

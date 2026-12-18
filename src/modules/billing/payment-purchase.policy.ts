@@ -1,3 +1,4 @@
+import { bonusShareFor } from './top-up-bonus.policy';
 import type {
   DisputeStatus,
   ProviderEventSource,
@@ -22,6 +23,8 @@ export interface PurchaseSnapshot {
   status: PurchaseStatus;
   disputeStatus: DisputeStatus;
   quantity: number;
+  /** Bonus credits snapshotted at checkout, granted and reversed with `quantity`. */
+  bonusQuantity: number;
   unitPriceMinor: number;
   totalMinor: number;
   refundedMinor: number;
@@ -75,6 +78,11 @@ export interface PurchaseDecision {
   reversal: LedgerReversal | null;
   reconciliationCode: ReconciliationCode | null;
   rejected: PurchaseRejection | null;
+}
+
+/** Everything one purchase grants: what was paid for plus its bonus. */
+function grantedCredits(current: PurchaseSnapshot): number {
+  return current.quantity + current.bonusQuantity;
 }
 
 /** A purchase is only ever granted from these states. */
@@ -166,7 +174,7 @@ export function decidePurchaseTransition(
       ...hold(current),
       changed: true,
       status: 'successful',
-      grant: { quantity: current.quantity },
+      grant: { quantity: grantedCredits(current) },
     };
   }
 
@@ -219,7 +227,7 @@ function decideRefund(input: PurchaseTransition): PurchaseDecision {
       changed: true,
       status: 'refunded',
       refundedMinor: refundedMinorTotal,
-      reversal: reversal(outstanding(current.quantity)),
+      reversal: reversal(outstanding(grantedCredits(current))),
     };
 
   if (refundedMinorTotal % current.unitPriceMinor === 0)
@@ -228,7 +236,14 @@ function decideRefund(input: PurchaseTransition): PurchaseDecision {
       changed: true,
       refundedMinor: refundedMinorTotal,
       reversal: reversal(
-        outstanding(refundedMinorTotal / current.unitPriceMinor),
+        outstanding(
+          refundedMinorTotal / current.unitPriceMinor +
+            bonusShareFor(
+              current.bonusQuantity,
+              refundedMinorTotal,
+              current.totalMinor,
+            ),
+        ),
       ),
     };
 
@@ -284,7 +299,7 @@ function decideDispute(input: PurchaseTransition): PurchaseDecision {
     signal === 'chargeback_open' ? 'dispute_open' : 'dispute_lost';
   // Opening and then losing the same dispute must not take the credits twice.
   const outstanding = Math.max(
-    current.quantity -
+    grantedCredits(current) -
       current.refundReversedCredits -
       current.chargebackReversedCredits,
     0,
