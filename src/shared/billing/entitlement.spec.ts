@@ -288,6 +288,8 @@ describe('provider-neutral entitlement policy', () => {
       ['business', 'DZ', 4000, 30000],
       ['business', 'BR', 3000, 30000],
       ['business', 'IQ', 3000, 30000],
+      ['business', 'US', 3000, 30000],
+      ['business', 'LY', 3000, 30000],
       ['business', 'MX', 3000, 30000],
       ['business', 'MA', 2000, 30000],
       ['business', 'KW', 1000, 30000],
