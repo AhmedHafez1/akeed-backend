@@ -7044,6 +7044,66 @@ export const deletedStoreOrderTotals = pgTable(
   ],
 );
 
+/**
+ * What a phone's customer history keeps after its stores are deleted: hashed
+ * counts only. No store, order, amount, currency or timestamp finer than a
+ * month, and no foreign keys, so a store delete never reaches it.
+ */
+export const customerPhoneArchive = pgTable(
+  'customer_phone_archive',
+  {
+    phoneHash: text('phone_hash').primaryKey().notNull(),
+    phoneCountry: char('phone_country', { length: 2 }),
+    orders: integer().default(0).notNull(),
+    confirmed: integer().default(0).notNull(),
+    canceledByCustomer: integer('canceled_by_customer').default(0).notNull(),
+    canceledOther: integer('canceled_other').default(0).notNull(),
+    noReply: integer('no_reply').default(0).notNull(),
+    noWhatsapp: integer('no_whatsapp').default(0).notNull(),
+    delivered: integer().default(0).notNull(),
+    stores: integer().default(0).notNull(),
+    firstSeenMonth: date('first_seen_month', { mode: 'string' }).notNull(),
+    lastSeenMonth: date('last_seen_month', { mode: 'string' }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    check(
+      'customer_phone_archive_hash_check',
+      sql`${table.phoneHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check('customer_phone_archive_orders_check', sql`${table.orders} >= 0`),
+    check(
+      'customer_phone_archive_confirmed_check',
+      sql`${table.confirmed} >= 0`,
+    ),
+    check(
+      'customer_phone_archive_canceled_by_customer_check',
+      sql`${table.canceledByCustomer} >= 0`,
+    ),
+    check(
+      'customer_phone_archive_canceled_other_check',
+      sql`${table.canceledOther} >= 0`,
+    ),
+    check('customer_phone_archive_no_reply_check', sql`${table.noReply} >= 0`),
+    check(
+      'customer_phone_archive_no_whatsapp_check',
+      sql`${table.noWhatsapp} >= 0`,
+    ),
+    check(
+      'customer_phone_archive_delivered_check',
+      sql`${table.delivered} >= 0`,
+    ),
+    check('customer_phone_archive_stores_check', sql`${table.stores} >= 0`),
+    check(
+      'customer_phone_archive_months_check',
+      sql`extract(day FROM ${table.firstSeenMonth}) = 1 AND extract(day FROM ${table.lastSeenMonth}) = 1 AND ${table.firstSeenMonth} <= ${table.lastSeenMonth}`,
+    ),
+    depositServicePolicy('Service role manages customer phone archive'),
+  ],
+).enableRLS();
+
 export const verificationOrderEditLinks = pgTable(
   'verification_order_edit_links',
   {

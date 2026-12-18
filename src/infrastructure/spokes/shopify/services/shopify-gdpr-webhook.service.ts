@@ -1,7 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { databaseErrorCode } from '../../../../shared/database/serializable-retry';
 import { buildBackendLog } from '../../../../shared/logging/backend-log.util';
+import { CustomerPhoneHasher } from '../../../../shared/customers/customer-phone-hasher';
 import { PhoneService } from '../../../../shared/services/phone.service';
+import { CustomerPhoneArchiveRepository } from '../../../database/repositories/customer-phone-archive.repository';
 import { IntegrationsRepository } from '../../../database/repositories/integrations.repository';
 import {
   hasShopifyCustomerKeys,
@@ -42,6 +44,8 @@ export class ShopifyGdprWebhookService {
     private readonly webhookEventsRepo: WebhookEventsRepository,
     private readonly storeDataDeletion: StoreDataDeletionRepository,
     private readonly phoneService: PhoneService,
+    private readonly phoneHasher: CustomerPhoneHasher,
+    private readonly phoneArchive: CustomerPhoneArchiveRepository,
   ) {}
 
   async handleCustomerDataRequest(
@@ -176,6 +180,16 @@ export class ShopifyGdprWebhookService {
       return { received: true, duplicate: true };
     }
 
+    const keys = buildShopifyCustomerKeys(
+      payload.customer,
+      payload.orders_to_redact,
+      this.phoneService,
+    );
+    // The customer's archived history goes whether or not the store still
+    // exists: the archive outlives deleted stores and holds no store link.
+    const archivedPhoneHashes = new Set(this.phoneHasher.hashAll(keys.phones));
+    await this.phoneArchive.deleteByPhoneHashes([...archivedPhoneHashes]);
+
     if (!integration || !orgId) {
       this.logger.warn(
         buildBackendLog('ShopifyGdprWebhookService', {
@@ -187,11 +201,6 @@ export class ShopifyGdprWebhookService {
       return { received: true };
     }
 
-    const keys = buildShopifyCustomerKeys(
-      payload.customer,
-      payload.orders_to_redact,
-      this.phoneService,
-    );
     if (!hasShopifyCustomerKeys(keys)) {
       this.logger.warn(
         buildBackendLog('ShopifyGdprWebhookService', {
@@ -202,6 +211,19 @@ export class ShopifyGdprWebhookService {
       );
       return { received: true };
     }
+
+    // Orders matched by id or email carry phones the request did not name.
+    // Erased before the redact, which strips them from the orders.
+    const matchedHashes = this.phoneHasher
+      .hashAll(
+        await this.ordersRepo.findShopifyCustomerPhones(
+          orgId,
+          integration.id,
+          keys,
+        ),
+      )
+      .filter((hash) => !archivedPhoneHashes.has(hash));
+    await this.phoneArchive.deleteByPhoneHashes(matchedHashes);
 
     const redacted = await this.ordersRepo.redactShopifyCustomer(
       orgId,
