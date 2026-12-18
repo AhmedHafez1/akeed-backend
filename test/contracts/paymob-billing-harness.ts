@@ -252,6 +252,7 @@ export function paymobBillingHarness(
     await migrate('0124_customer_order_editor.sql');
     await migrate('0131_customer_message_replies.sql');
     await migrate('0132_security_advisor_hardening.sql');
+    await migrate('0133_service_role_policies.sql');
   }
 
   /** An active Standalone merchant holding `quantity` granted credits. */
