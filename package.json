@@ -53,6 +53,7 @@
     "test:contract:tips-campaigns": "jest --config ./test/jest-tips-campaigns-contract.json --runInBand",
     "test:contract:paymob-checkout": "jest --config ./test/jest-paymob-checkout-contract.json --runInBand",
     "test:contract:acknowledgment-billing": "jest --config ./test/jest-acknowledgment-billing-contract.json --runInBand",
+    "test:contract:customer-replies": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-customer-replies-contract.ps1",
     "test:contract:credit-usage": "jest --config ./test/jest-credit-usage-contract.json --runInBand",
     "test:contract:own-number-billing": "jest --config ./test/jest-own-number-billing-contract.json --runInBand",
     "test:contract:shipping-billing": "jest --config ./test/jest-shipping-billing-contract.json --runInBand",

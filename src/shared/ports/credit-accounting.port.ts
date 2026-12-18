@@ -50,6 +50,7 @@ export interface BillableIdentity {
     | 'acknowledgment'
     | 'deposit_request'
     | 'deposit_reply'
-    | 'order_edit_link';
+    | 'order_edit_link'
+    | 'merchant_reply';
   generation: number;
 }

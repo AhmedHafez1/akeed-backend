@@ -1,7 +1,11 @@
 import { getTableColumns } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import * as schema from '../index';
-import { integrations, verificationMessageDispatches } from '../schema';
+import {
+  integrationMonthlyUsage,
+  integrations,
+  verificationMessageDispatches,
+} from '../schema';
 import { PeriodicPlanAccounting } from './periodic-plan-accounting';
 import { UsageAccountingRouter } from './usage-accounting.router';
 import {
@@ -81,6 +85,24 @@ function integrationRow(overrides: Record<string, unknown> = {}) {
   );
 }
 
+function usageRow() {
+  const values: Record<string, unknown> = {
+    id: 'usage-1',
+    org_id: 'org-1',
+    integration_id: 'integration-1',
+    period_start: '2026-05-01',
+    included_limit: 100,
+    consumed_count: 0,
+    blocked_count: 0,
+    own_number_consumed: 0,
+    overage_consumed: 0,
+    overage_micros: 0,
+  };
+  return Object.values(getTableColumns(integrationMonthlyUsage)).map(
+    (column) => values[column.name] ?? null,
+  );
+}
+
 function build(
   options: {
     /** What a select on the ledger returns; none means no row yet. */
@@ -98,6 +120,8 @@ function build(
         return Promise.resolve({
           rows: [integrationRow(options.integration)],
         });
+      if (query.includes('from "integration_monthly_usage"'))
+        return Promise.resolve({ rows: [usageRow()] });
       if (query.includes('from "credit_accounts"'))
         return Promise.resolve({ rows: [['org-1']] });
       if (query.includes('from "verifications"'))

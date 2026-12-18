@@ -126,6 +126,7 @@ export const verificationDispatchKind = pgEnum('verification_dispatch_kind', [
   'deposit_request',
   'deposit_reply',
   'order_edit_link',
+  'merchant_reply',
 ]);
 
 export const verificationDispatchState = pgEnum('verification_dispatch_state', [
@@ -1481,6 +1482,7 @@ export const verificationMessageDispatches = pgTable(
     verificationId: uuid('verification_id').notNull(),
     dispatchKey: text('dispatch_key').notNull(),
     depositReplyServiceMessageId: uuid('deposit_reply_service_message_id'),
+    merchantReplyId: uuid('merchant_reply_id'),
     generation: integer('generation').notNull().default(1),
     accountingMode: text('accounting_mode')
       .$type<'periodic_plan' | 'prepaid_credit'>()
@@ -1648,11 +1650,18 @@ export const verificationMessageDispatches = pgTable(
     uniqueIndex('dispatch_one_active_generation')
       .on(table.verificationId, table.kind, table.confirmationCycle)
       .where(
-        sql`${table.depositReplyServiceMessageId} IS NULL AND (state IN ('ready', 'sending', 'outcome_unknown') OR (state = 'accepted' AND failed_at IS NULL))`,
+        sql`${table.depositReplyServiceMessageId} IS NULL AND ${table.merchantReplyId} IS NULL AND (state IN ('ready', 'sending', 'outcome_unknown') OR (state = 'accepted' AND failed_at IS NULL))`,
       ),
     uniqueIndex('dispatch_deposit_reply_once')
       .on(table.depositReplyServiceMessageId)
       .where(sql`${table.depositReplyServiceMessageId} IS NOT NULL`),
+    uniqueIndex('dispatch_merchant_reply_once')
+      .on(table.merchantReplyId)
+      .where(sql`${table.merchantReplyId} IS NOT NULL`),
+    check(
+      'dispatch_merchant_reply_identity_check',
+      sql`(${table.kind}::text = 'merchant_reply') = (${table.merchantReplyId} IS NOT NULL)`,
+    ),
     check(
       'dispatch_deposit_reply_identity_check',
       sql`(${table.kind}::text = 'deposit_reply') = (${table.depositReplyServiceMessageId} IS NOT NULL)`,
@@ -3200,7 +3209,7 @@ export const creditReservations = pgTable(
     }),
     check(
       'credit_reservations_kind_check',
-      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply', 'order_edit_link')`,
+      sql`kind::text IN ('initial', 'follow_up', 'acknowledgment', 'change_acknowledgment', 'deposit_request', 'deposit_reply', 'order_edit_link', 'merchant_reply')`,
     ),
     check('credit_reservations_generation_check', sql`generation > 0`),
     check('credit_reservations_quantity_check', sql`quantity > 0`),
@@ -6086,6 +6095,82 @@ export const customerMessages = pgTable(
     check(
       'customer_messages_redaction_check',
       sql`${table.redactedAt} IS NULL OR (${table.body} IS NULL AND ${table.customerPhone} IS NULL AND ${table.customerUserId} IS NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/**
+ * A merchant's reply to a customer message, sent from the number the customer
+ * wrote to. Kept as long as customer messages and erased with them. Delivery
+ * is read from the reply's dispatch.
+ */
+export const customerMessageReplies = pgTable(
+  'customer_message_replies',
+  {
+    id: uuid('id').defaultRandom().primaryKey().notNull(),
+    orgId: uuid('org_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    verificationId: uuid('verification_id').notNull(),
+    authorUserId: uuid('author_user_id'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    connectionId: uuid('connection_id'),
+    customerPhone: text('customer_phone'),
+    body: text('body'),
+    state: text('state')
+      .$type<'sending' | 'sent'>()
+      .notNull()
+      .default('sending'),
+    dispatchId: uuid('dispatch_id').unique(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+    sentAt: timestamp('sent_at', { withTimezone: true, mode: 'string' }),
+    expiresAt: timestamp('expires_at', {
+      withTimezone: true,
+      mode: 'string',
+    }).notNull(),
+    redactedAt: timestamp('redacted_at', {
+      withTimezone: true,
+      mode: 'string',
+    }),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.verificationId, table.orgId],
+      foreignColumns: [verifications.id, verifications.orgId],
+      name: 'customer_message_replies_verification_fkey',
+    }).onDelete('cascade'),
+    unique('customer_message_replies_idempotency_key').on(
+      table.orgId,
+      table.idempotencyKey,
+    ),
+    index('customer_message_replies_verification_idx').on(
+      table.orgId,
+      table.verificationId,
+      table.createdAt.desc(),
+      table.id.desc(),
+    ),
+    index('customer_message_replies_org_phone_idx').on(
+      table.orgId,
+      table.customerPhone,
+    ),
+    index('customer_message_replies_expiry_idx').on(table.expiresAt),
+    check(
+      'customer_message_replies_state_check',
+      sql`${table.state} IN ('sending', 'sent')`,
+    ),
+    check(
+      'customer_message_replies_key_check',
+      sql`length(${table.idempotencyKey}) BETWEEN 8 AND 100`,
+    ),
+    check(
+      'customer_message_replies_body_check',
+      sql`${table.body} IS NULL OR char_length(${table.body}) BETWEEN 1 AND 1000`,
+    ),
+    check(
+      'customer_message_replies_redaction_check',
+      sql`${table.redactedAt} IS NULL OR (${table.body} IS NULL AND ${table.customerPhone} IS NULL)`,
     ),
   ],
 ).enableRLS();

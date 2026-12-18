@@ -207,6 +207,7 @@ beforeAll(async () => {
     tables.orderImportBatches,
     tables.orderImportRows,
     tables.customerMessages,
+    tables.customerMessageReplies,
     tables.verificationDeposits,
     tables.verificationDepositReceipts,
     tables.metaWebhookEvents,

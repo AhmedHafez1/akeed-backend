@@ -63,6 +63,7 @@ import { TipsCampaignsRepository } from './repositories/tips-campaigns.repositor
 import { MetaWebhookEventsRepository } from './repositories/meta-webhook-events.repository';
 import { CustomerInquiriesRepository } from './repositories/customer-inquiries.repository';
 import { CustomerMessagesRepository } from './repositories/customer-messages.repository';
+import { CustomerMessageRepliesRepository } from './repositories/customer-message-replies.repository';
 import { ShopifyOverageReportsRepository } from './repositories/shopify-overage-reports.repository';
 import { ShopifyOverageAuthorizationsRepository } from './repositories/shopify-overage-authorizations.repository';
 import { CustomerOrderOutcomesRepository } from './repositories/customer-order-outcomes.repository';
@@ -73,6 +74,7 @@ import { CustomerOrderOutcomesRepository } from './repositories/customer-order-o
     CreditUsageRepository,
     WhatsappSenderReadRepository,
     CustomerMessagesRepository,
+    CustomerMessageRepliesRepository,
     CustomerOrderOutcomesRepository,
     CustomerInquiriesRepository,
     CreditAccountingRepository,
@@ -140,6 +142,7 @@ import { CustomerOrderOutcomesRepository } from './repositories/customer-order-o
     WhatsappSenderReadRepository,
     WhatsappSenderAlertsRepository,
     CustomerMessagesRepository,
+    CustomerMessageRepliesRepository,
     CustomerOrderOutcomesRepository,
     CustomerInquiriesRepository,
     CreditAccountingRepository,
