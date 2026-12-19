@@ -967,6 +967,20 @@
       "when": 1798675200000,
       "tag": "0136_customer_phone_archive_shipped",
       "breakpoints": true
+    },
+    {
+      "idx": 138,
+      "version": "7",
+      "when": 1798761600000,
+      "tag": "0137_customer_phone_exclusions",
+      "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1798848000000,
+      "tag": "0138_customer_phone_archive_network",
+      "breakpoints": true
     }
   ]
 }

@@ -21,6 +21,9 @@ import { ConfigService } from '@nestjs/config';
 import { IntegrationsRepository } from '../src/infrastructure/database/repositories/integrations.repository';
 import { CustomerOrderOutcomesRepository } from '../src/infrastructure/database/repositories/customer-order-outcomes.repository';
 import { CustomerPhoneArchiveRepository } from '../src/infrastructure/database/repositories/customer-phone-archive.repository';
+import { NETWORK_MIN_STORE_ORDERS } from '../src/infrastructure/database/repositories/customer-phone-archive.sql';
+import { CustomerPhoneExclusionsRepository } from '../src/infrastructure/database/repositories/customer-phone-exclusions.repository';
+import { CustomerPhoneExclusionsService } from '../src/modules/customer-history/customer-phone-exclusions.service';
 import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
 import { CustomerHistoryService } from '../src/modules/customer-history/customer-history.service';
 import { CustomerPhoneHasher } from '../src/shared/customers/customer-phone-hasher';
@@ -81,6 +84,10 @@ const history = new CustomerHistoryService(
   new ConfigService({}),
 );
 const phoneArchive = new CustomerPhoneArchiveRepository(db);
+const exclusions = new CustomerPhoneExclusionsService(
+  new CustomerPhoneExclusionsRepository(db),
+  phoneHasher,
+);
 const retention = new WebhookEventsRetentionRepository(db);
 const events = new WebhookEventsRepository(db as never);
 let createdSchema = false;
@@ -770,6 +777,44 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
     }
     const counters = (row: Record<string, unknown> | undefined) =>
       row ? Object.fromEntries(COUNTERS.map((c) => [c, row[c]])) : undefined;
+    const NETWORK = [
+      'net_orders',
+      'net_confirmed',
+      'net_refused',
+      'net_no_reply',
+      'net_stores',
+    ] as const;
+    const network = (row: Record<string, unknown> | undefined) =>
+      row ? Object.fromEntries(NETWORK.map((c) => [c, row[c]])) : undefined;
+    const netZero = (
+      partial: Partial<Record<(typeof NETWORK)[number], number>> = {},
+    ) => Object.fromEntries(NETWORK.map((c) => [c, partial[c] ?? 0]));
+
+    /** Tops the store up to `total` real orders that have no outcome. */
+    async function realOrders(
+      store: StoreIdentity,
+      total = NETWORK_MIN_STORE_ORDERS,
+    ) {
+      const have = await countWhere(
+        'orders',
+        `integration_id = '${store.integrationId}' AND is_test = false AND external_order_id NOT LIKE 'akeed-test-%'`,
+      );
+      for (let index = have; index < total; index += 1)
+        await seed('orders', {
+          org_id: store.orgId,
+          integration_id: store.integrationId,
+          external_order_id: `filler-${randomUUID()}`,
+          customer_phone: '+201000000001',
+          is_test: false,
+          created_at: NOW.toISOString(),
+        });
+    }
+    /** A store whose outcomes may count in other stores' history. */
+    const eligibleStore = async (label: string) => {
+      const store = await seedStore(label);
+      await realOrders(store);
+      return store;
+    };
     const archiveSnapshot = async () =>
       JSON.stringify(
         await client.unsafe(
@@ -883,6 +928,7 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
           'phone_hash',
           'phone_country',
           ...COUNTERS,
+          ...NETWORK,
           'first_seen_month',
           'last_seen_month',
           'updated_at',
@@ -891,7 +937,7 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
     });
 
     it('adds nothing when a deletion is rerun', async () => {
-      const store = await seedStore('rerun');
+      const store = await eligibleStore('rerun');
       const phone = uniquePhone();
       await addOrder(store, { phone, status: 'confirmed' });
       await history.sync();
@@ -899,6 +945,9 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       const first = await archiveSnapshot();
       expect(counters(await archived(phone))).toEqual(
         zero({ orders: 1, confirmed: 1, stores: 1 }),
+      );
+      expect(network(await archived(phone))).toEqual(
+        netZero({ net_orders: 1, net_confirmed: 1, net_stores: 1 }),
       );
 
       await deletion.deleteStoreData(store, { scope: 'store' });
@@ -990,7 +1039,7 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
     });
 
     it('rolls back with no archive write when credit records block the delete', async () => {
-      const store = await seedStore('blocked');
+      const store = await eligibleStore('blocked');
       await seed('credit_accounts', { org_id: store.orgId });
       await seed('credit_reservations', {
         org_id: store.orgId,
@@ -1077,8 +1126,8 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
 
       it('unlocks only two eligible outcomes across stores, including archives regardless of age', async () => {
         const own = await seedStore('window-own');
-        const other = await seedStore('window-other');
-        const removed = await seedStore('window-removed');
+        const other = await eligibleStore('window-other');
+        const removed = await eligibleStore('window-removed');
         const phone = uniquePhone();
         const anchor = await addOrder(own, {
           phone,
@@ -1208,8 +1257,8 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
 
       it("leaves out the current org's live rows and keeps everything else", async () => {
         const current = await seedStore('read-exclude-current');
-        const other = await seedStore('read-exclude-other');
-        const deleted = await seedStore('read-exclude-deleted');
+        const other = await eligibleStore('read-exclude-other');
+        const deleted = await eligibleStore('read-exclude-deleted');
         const phone = uniquePhone();
         await addOrder(current, { phone, status: 'confirmed' });
         await addOrder(current, { phone, status: 'confirmed' });
@@ -1317,6 +1366,366 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
                   : zero(),
           ]),
         );
+      });
+    });
+
+    describe('network trust', () => {
+      const hashOf = (phone: string) => phoneHasher.hash(phone)!;
+      const otherView = async (phone: string, viewer: StoreIdentity) =>
+        (
+          await phoneArchive.findPhoneHistory([hashOf(phone)], {
+            excludeOrgId: viewer.orgId,
+          })
+        ).get(hashOf(phone));
+      const fullView = async (phone: string) =>
+        (await phoneArchive.findPhoneHistory([hashOf(phone)])).get(
+          hashOf(phone),
+        );
+      const anchorView = async (
+        store: StoreIdentity,
+        phone: string,
+        orderId: string,
+      ) =>
+        (
+          await phoneArchive.findOrderHistory(store.orgId, [
+            { orderId, phoneHash: hashOf(phone) },
+          ])
+        ).get(orderId);
+      const anchor = (store: StoreIdentity, phone: string, createdAt: string) =>
+        addOrder(store, { phone, status: 'pending', createdAt });
+      const refused = { status: 'canceled', cancellationSource: 'customer' };
+      const setPhones = (
+        store: StoreIdentity,
+        phones: { merchant?: string; shop?: string },
+      ) =>
+        client.unsafe(
+          `UPDATE "${namespace}".integrations
+           SET merchant_whatsapp_phone = COALESCE($2, merchant_whatsapp_phone),
+             shop_phone = COALESCE($3, shop_phone)
+           WHERE id = $1`,
+          [store.integrationId, phones.merchant ?? null, phones.shop ?? null],
+        );
+      const exclusionRows = (phones: string[]) =>
+        client.unsafe<Array<Record<string, unknown>>>(
+          `SELECT phone_hash, source, first_seen_at::text AS first_seen_at,
+             refreshed_at::text AS refreshed_at
+           FROM "${namespace}".customer_phone_exclusions
+           WHERE phone_hash = ANY($1) ORDER BY phone_hash`,
+          [phones.map(hashOf)],
+        );
+
+      it('never counts a merchant number from either field, including archived history', async () => {
+        const viewer = await seedStore('trust-viewer');
+        const live = await eligibleStore('trust-live');
+        const gone = await eligibleStore('trust-gone');
+        const whatsappOwner = await seedStore('trust-owner-whatsapp');
+        const shopOwner = await seedStore('trust-owner-shop');
+        const whatsapp = uniquePhone();
+        const shop = uniquePhone();
+        const before = '2026-03-01T00:00:00Z';
+        const anchors = new Map<string, string>();
+        for (const phone of [whatsapp, shop]) {
+          await addOrder(viewer, {
+            phone,
+            status: 'confirmed',
+            createdAt: before,
+          });
+          await addOrder(live, {
+            phone,
+            status: 'confirmed',
+            createdAt: before,
+          });
+          await addOrder(live, { phone, ...refused, createdAt: before });
+          await addOrder(gone, {
+            phone,
+            status: 'no_reply',
+            createdAt: before,
+          });
+          anchors.set(
+            phone,
+            (await anchor(viewer, phone, '2026-03-05T00:00:00Z')).orderId,
+          );
+        }
+        await history.sync();
+        await deletion.deleteStoreData(gone, { scope: 'organization' });
+        const full = zero({
+          orders: 4,
+          confirmed: 2,
+          canceled_by_customer: 1,
+          no_reply: 1,
+          stores: 3,
+        });
+
+        for (const phone of [whatsapp, shop]) {
+          expect(network(await archived(phone))).toEqual(
+            netZero({ net_orders: 1, net_no_reply: 1, net_stores: 1 }),
+          );
+          expect(await otherView(phone, viewer)).toEqual(
+            zero({
+              orders: 3,
+              confirmed: 1,
+              canceled_by_customer: 1,
+              no_reply: 1,
+              stores: 2,
+            }),
+          );
+          expect(await anchorView(viewer, phone, anchors.get(phone)!)).toEqual({
+            confirmed: 2,
+            refused: 1,
+            no_reply: 1,
+            other_stores: 2,
+          });
+        }
+
+        await setPhones(whatsappOwner, { merchant: whatsapp });
+        await setPhones(shopOwner, { shop });
+        await exclusions.refresh();
+
+        for (const phone of [whatsapp, shop]) {
+          expect(await otherView(phone, viewer)).toEqual(zero());
+          // Own history and the unrestricted internal read are unchanged.
+          expect(await anchorView(viewer, phone, anchors.get(phone)!)).toEqual({
+            confirmed: 1,
+            refused: 0,
+            no_reply: 0,
+            other_stores: 0,
+          });
+          expect(await fullView(phone)).toEqual(full);
+        }
+      });
+
+      it('leaves out excluded stores and stores below 20 real orders, keeping their own history', async () => {
+        const viewer = await seedStore('trust-threshold-viewer');
+        const excluded = await eligibleStore('trust-excluded');
+        await client.unsafe(
+          `UPDATE "${namespace}".integrations SET network_excluded = true WHERE id = $1`,
+          [excluded.integrationId],
+        );
+        const small = await seedStore('trust-small');
+        const exact = await seedStore('trust-exact');
+        const phone = uniquePhone();
+        const other = uniquePhone();
+        const at = '2026-03-01T00:00:00Z';
+        await addOrder(excluded, { phone, status: 'confirmed', createdAt: at });
+        await addOrder(excluded, { phone, ...refused, createdAt: at });
+        await addOrder(small, { phone, status: 'confirmed', createdAt: at });
+        await addOrder(small, { phone, status: 'no_reply', createdAt: at });
+        // The anchors are real orders too, so they come before the top-up.
+        const excludedAnchor = await anchor(
+          excluded,
+          phone,
+          '2026-03-05T00:00:00Z',
+        );
+        const smallAnchor = await anchor(small, phone, '2026-03-05T00:00:00Z');
+        await realOrders(small, NETWORK_MIN_STORE_ORDERS - 1);
+        // Test orders never reach the threshold.
+        await addOrder(small, { phone, status: 'confirmed', isTest: true });
+        await addOrder(small, {
+          phone,
+          status: 'confirmed',
+          externalOrderId: `akeed-test-${randomUUID()}`,
+        });
+        await addOrder(exact, {
+          phone: other,
+          status: 'confirmed',
+          createdAt: at,
+        });
+        await addOrder(exact, { phone: other, ...refused, createdAt: at });
+        await realOrders(exact, NETWORK_MIN_STORE_ORDERS);
+        await history.sync();
+
+        expect(await otherView(phone, viewer)).toEqual(zero());
+        expect(await otherView(other, viewer)).toEqual(
+          zero({ orders: 2, confirmed: 1, canceled_by_customer: 1, stores: 1 }),
+        );
+        expect(
+          await anchorView(excluded, phone, excludedAnchor.orderId),
+        ).toEqual({ confirmed: 1, refused: 1, no_reply: 0, other_stores: 0 });
+        expect(await anchorView(small, phone, smallAnchor.orderId)).toEqual({
+          confirmed: 1,
+          refused: 0,
+          no_reply: 1,
+          other_stores: 0,
+        });
+
+        await realOrders(small, NETWORK_MIN_STORE_ORDERS);
+        expect(await otherView(phone, viewer)).toEqual(
+          zero({ orders: 2, confirmed: 1, no_reply: 1, stores: 1 }),
+        );
+
+        await deletion.deleteStoreData(excluded, { scope: 'organization' });
+        const row = await archived(phone);
+        expect(counters(row)).toEqual(
+          zero({ orders: 2, confirmed: 1, canceled_by_customer: 1, stores: 1 }),
+        );
+        expect(network(row)).toEqual(netZero());
+      });
+
+      it('lets one store add only its latest three outcomes, the same before and after the fold', async () => {
+        const viewer = await seedStore('trust-seventy-viewer');
+        const store = await eligibleStore('trust-seventy');
+        const phone = uniquePhone();
+        const minute = (index: number) =>
+          new Date(Date.UTC(2026, 1, 1) + index * 60_000).toISOString();
+        for (let index = 0; index < 70; index += 1)
+          await addOrder(store, {
+            phone,
+            createdAt: minute(index),
+            ...(index === 67
+              ? refused
+              : { status: index < 67 ? 'confirmed' : 'no_reply' }),
+          });
+        // Newer, but says nothing other stores see: it takes no slot.
+        await addOrder(store, {
+          phone,
+          status: 'canceled',
+          cancellationSource: 'store',
+          createdAt: minute(70),
+        });
+        await history.sync();
+        const shared = zero({
+          orders: 3,
+          canceled_by_customer: 1,
+          no_reply: 2,
+          stores: 1,
+        });
+
+        expect(await otherView(phone, viewer)).toEqual(shared);
+
+        await deletion.deleteStoreData(store, { scope: 'organization' });
+
+        expect(await otherView(phone, viewer)).toEqual(shared);
+        const row = await archived(phone);
+        expect(counters(row)).toEqual(
+          zero({
+            orders: 71,
+            confirmed: 67,
+            canceled_by_customer: 1,
+            no_reply: 2,
+            canceled_other: 1,
+            stores: 1,
+          }),
+        );
+        expect(network(row)).toEqual(
+          netZero({
+            net_orders: 3,
+            net_refused: 1,
+            net_no_reply: 2,
+            net_stores: 1,
+          }),
+        );
+        const snapshot = await archiveSnapshot();
+        await deletion.deleteStoreData(store, { scope: 'organization' });
+        expect(await archiveSnapshot()).toBe(snapshot);
+      });
+
+      it('cuts off before choosing the three, breaks ties by order id and hides a lone store', async () => {
+        const viewer = await seedStore('trust-ties-viewer');
+        const first = await eligibleStore('trust-ties-a');
+        const second = await eligibleStore('trust-ties-b');
+        const phone = uniquePhone();
+        const lone = uniquePhone();
+        const tie = '2026-04-03T00:00:00Z';
+        const tied = [
+          await addOrder(first, { phone, status: 'confirmed', createdAt: tie }),
+          await addOrder(first, { phone, ...refused, createdAt: tie }),
+          await addOrder(first, { phone, status: 'no_reply', createdAt: tie }),
+          await addOrder(first, { phone, status: 'no_reply', createdAt: tie }),
+        ];
+        const statusOf = new Map([
+          [tied[0].orderId, 'confirmed'],
+          [tied[1].orderId, 'refused'],
+          [tied[2].orderId, 'no_reply'],
+          [tied[3].orderId, 'no_reply'],
+        ]);
+        await addOrder(first, {
+          phone,
+          status: 'confirmed',
+          createdAt: '2026-04-01T00:00:00Z',
+        });
+        // Newer than the anchor's cutoff: never counted, never takes a slot.
+        await addOrder(first, {
+          phone,
+          ...refused,
+          createdAt: '2026-04-09T12:00:00Z',
+        });
+        await addOrder(second, {
+          phone,
+          status: 'confirmed',
+          createdAt: '2026-04-05T00:00:00Z',
+        });
+        await addOrder(first, {
+          phone: lone,
+          status: 'confirmed',
+          createdAt: '2026-04-01T00:00:00Z',
+        });
+        await addOrder(first, {
+          phone: lone,
+          status: 'no_reply',
+          createdAt: '2026-04-02T00:00:00Z',
+        });
+        const target = await anchor(viewer, phone, '2026-04-10T00:00:00Z');
+        const loneTarget = await anchor(viewer, lone, '2026-04-10T00:00:00Z');
+        await history.sync();
+
+        const kept = [...statusOf.keys()].sort().reverse().slice(0, 3);
+        const count = (status: string) =>
+          kept.filter((id) => statusOf.get(id) === status).length;
+        const expected = {
+          confirmed: count('confirmed') + 1,
+          refused: count('refused'),
+          no_reply: count('no_reply'),
+          other_stores: 2,
+        };
+        expect(await anchorView(viewer, phone, target.orderId)).toEqual(
+          expected,
+        );
+        expect(await anchorView(viewer, phone, target.orderId)).toEqual(
+          expected,
+        );
+        expect(await anchorView(viewer, lone, loneTarget.orderId)).toEqual({
+          confirmed: 1,
+          refused: 0,
+          no_reply: 1,
+          other_stores: 0,
+        });
+      });
+
+      it('adds each merchant number once, keeps first sightings and numbers changed away from', async () => {
+        const one = await seedStore('exclusions-one');
+        const two = await seedStore('exclusions-two');
+        const merchant = uniquePhone();
+        const shared = uniquePhone();
+        const replacement = uniquePhone();
+        await setPhones(one, { merchant, shop: shared });
+        await setPhones(two, { shop: shared });
+
+        await exclusions.refresh();
+        const first = await exclusionRows([merchant, shared]);
+        expect(first.map((row) => row.source).sort()).toEqual([
+          'merchant_whatsapp_phone',
+          'shop_phone',
+        ]);
+        // A rerun or a retry adds nothing and keeps the first sighting.
+        await exclusions.refresh();
+        const again = await exclusionRows([merchant, shared]);
+        const firstSighting = (rows: typeof first) =>
+          rows.map((row) => [row.phone_hash, row.source, row.first_seen_at]);
+        expect(firstSighting(again)).toEqual(firstSighting(first));
+
+        await setPhones(one, { merchant: replacement });
+        await exclusions.refresh();
+        expect(
+          (await exclusionRows([merchant, shared, replacement])).length,
+        ).toBe(3);
+
+        const stored = JSON.stringify(
+          await client.unsafe(
+            `SELECT * FROM "${namespace}".customer_phone_exclusions`,
+          ),
+        );
+        for (const phone of [merchant, shared, replacement])
+          expect(stored).not.toContain(phone.replace(/\D/g, ''));
       });
     });
 
@@ -2175,6 +2584,93 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       ).rejects.toMatchObject({
         constraint_name: 'customer_phone_archive_months_check',
       });
+    });
+  });
+
+  describe('migrations 0137 and 0138', () => {
+    const apply = async (name: string) => {
+      const migration = readFileSync(
+        resolve(__dirname, '../drizzle', name),
+        'utf8',
+      );
+      for (const statement of migration.split('--> statement-breakpoint'))
+        if (statement.trim()) await client.unsafe(statement);
+    };
+    const secured = async (table: string) => {
+      const [row] = await client<Array<{ secured: boolean }>>`
+        SELECT c.relrowsecurity AS secured FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = ${namespace} AND c.relname = ${table}`;
+      return row.secured;
+    };
+
+    it('create the exclusions and network counters, and re-apply cleanly', async () => {
+      await client.unsafe(
+        `DROP TABLE "${namespace}".customer_phone_exclusions;
+         ALTER TABLE "${namespace}".integrations DROP COLUMN network_excluded;
+         ALTER TABLE "${namespace}".customer_phone_archive
+           DROP COLUMN IF EXISTS net_orders, DROP COLUMN IF EXISTS net_confirmed,
+           DROP COLUMN IF EXISTS net_refused, DROP COLUMN IF EXISTS net_no_reply,
+           DROP COLUMN IF EXISTS net_stores`,
+      );
+      for (let run = 0; run < 2; run += 1) {
+        await apply('0137_customer_phone_exclusions.sql');
+        await apply('0138_customer_phone_archive_network.sql');
+      }
+
+      expect(await secured('customer_phone_exclusions')).toBe(true);
+      const orgId = (await seed('organizations', { name: 'migration org' }))!;
+      const integrationId = (await seed('integrations', {
+        org_id: orgId,
+        platform_type: 'shopify',
+        platform_store_url: `migration-${randomUUID().slice(0, 8)}.myshopify.com`,
+      }))!;
+      expect(
+        await countWhere(
+          'integrations',
+          `id = '${integrationId}' AND network_excluded = false`,
+        ),
+      ).toBe(1);
+      const [archive] = await client.unsafe<Array<Record<string, number>>>(
+        `INSERT INTO "${namespace}".customer_phone_archive
+           (phone_hash, orders, first_seen_month, last_seen_month)
+         VALUES ($1, 1, '2026-01-01', '2026-01-01')
+         RETURNING net_orders, net_confirmed, net_refused, net_no_reply, net_stores`,
+        ['e'.repeat(64)],
+      );
+      expect(Object.values(archive)).toEqual([0, 0, 0, 0, 0]);
+    });
+
+    it('refuses a bad hash, an unknown source and a negative network counter', async () => {
+      const exclude = (hash: string, source: string) =>
+        client.unsafe(
+          `INSERT INTO "${namespace}".customer_phone_exclusions (phone_hash, source)
+           VALUES ($1, $2)`,
+          [hash, source],
+        );
+      await exclude('f'.repeat(64), 'shop_phone');
+      await expect(exclude('not-a-hash', 'shop_phone')).rejects.toMatchObject({
+        constraint_name: 'customer_phone_exclusions_hash_check',
+      });
+      await expect(exclude('1'.repeat(64), 'staff')).rejects.toMatchObject({
+        constraint_name: 'customer_phone_exclusions_source_check',
+      });
+      for (const column of [
+        'net_orders',
+        'net_confirmed',
+        'net_refused',
+        'net_no_reply',
+        'net_stores',
+      ])
+        await expect(
+          client.unsafe(
+            `UPDATE "${namespace}".customer_phone_archive SET ${column} = -1
+             WHERE phone_hash = $1`,
+            ['e'.repeat(64)],
+          ),
+        ).rejects.toMatchObject({
+          constraint_name: `customer_phone_archive_${column}_check`,
+        });
     });
   });
 });

@@ -740,6 +740,11 @@ describe('Shopify isolated PostgreSQL contract', () => {
         schema.verifications,
         schema.webhookEvents,
         schema.customerMessages,
+        // Customer redact also clears the store's replies.
+        schema.customerMessageReplies,
+        // And the erased customers' history.
+        schema.customerOrderOutcomes,
+        schema.customerPhoneArchive,
         schema.verificationDeposits,
         schema.verificationDepositReceipts,
         schema.metaWebhookEvents,

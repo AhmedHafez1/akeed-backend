@@ -206,6 +206,8 @@ beforeAll(async () => {
     tables.integrations,
     tables.orders,
     tables.customerPhoneArchive,
+    // Read by the order history for other stores.
+    tables.customerPhoneExclusions,
     tables.deletedStoreOrderTotals,
     tables.verifications,
     tables.verificationMessageDispatches,
