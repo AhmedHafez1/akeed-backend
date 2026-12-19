@@ -904,43 +904,6 @@ export class VerificationsRepository {
   }
 
   /**
-   * How each phone's real orders with this org ended, for the customer's
-   * track record on the confirmations list. One grouped read for a whole page
-   * of rows; a phone with no real orders has no row.
-   */
-  async getCustomerHistoryByPhones(
-    orgId: string,
-    phones: string[],
-  ): Promise<CustomerHistoryRow[]> {
-    if (phones.length === 0) return [];
-    return this.db
-      .select({
-        phone: orders.customerPhone,
-        orders: sql<number>`count(*)::int`,
-        confirmed: sql<number>`count(*) FILTER (WHERE ${verifications.status} = 'confirmed')::int`,
-        canceled: sql<number>`count(*) FILTER (WHERE ${verifications.status} = 'canceled')::int`,
-        noReply: sql<number>`count(*) FILTER (WHERE ${verifications.status} = 'no_reply')::int`,
-      })
-      .from(orders)
-      .innerJoin(
-        verifications,
-        and(
-          eq(verifications.orderId, orders.id),
-          eq(verifications.orgId, orders.orgId),
-        ),
-      )
-      .where(
-        and(
-          eq(orders.orgId, orgId),
-          inArray(orders.customerPhone, phones),
-          eq(orders.isTest, false),
-          sql`${orders.externalOrderId} NOT LIKE 'akeed-test-%'`,
-        ),
-      )
-      .groupBy(orders.customerPhone);
-  }
-
-  /**
    * The rows a confirmations export contains, newest first.
    *
    * Filtered by the same conditions as the list, so the file holds what the
@@ -1975,15 +1938,6 @@ export interface VerificationListRefinement {
   withActionReason?: boolean;
   /** Only rows waiting on the merchant for this reason. */
   reason?: NeedsActionReasonFilter;
-}
-
-/** How one phone's real orders with an org ended. */
-export interface CustomerHistoryRow {
-  phone: string;
-  orders: number;
-  confirmed: number;
-  canceled: number;
-  noReply: number;
 }
 
 /** One line of the confirmations export. */

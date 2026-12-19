@@ -255,10 +255,7 @@ export interface VerificationListItemDto {
    * once it went out, was skipped or failed, or when reminders are off.
    */
   follow_up_scheduled_for: string | null;
-  /**
-   * How this customer's other real orders with the merchant ended. Null for
-   * test rows, which describe no customer.
-   */
+  /** Eligible prior outcomes across stores. Null for test rows or unavailable history. */
   customer_history: CustomerHistory | null;
   /**
    * The row's automatic cancellation: decided, or projected from its

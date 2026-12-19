@@ -7,7 +7,6 @@ function fixture() {
     countByTab: jest.fn().mockResolvedValue({ all: 0 }),
     findHeldByOrg: jest.fn().mockResolvedValue([]),
     countHeldByOrg: jest.fn().mockResolvedValue(0),
-    getCustomerHistoryByPhones: jest.fn().mockResolvedValue([]),
   };
   const service = new VerificationsService(
     repo as never,

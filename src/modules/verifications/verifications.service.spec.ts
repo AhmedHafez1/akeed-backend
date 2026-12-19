@@ -19,7 +19,6 @@ function withHeldDefaults(repo: Record<string, unknown>) {
     findHeldByOrg: jest.fn().mockResolvedValue([]),
     countHeldByOrg: jest.fn().mockResolvedValue(0),
     countBlocked: jest.fn().mockResolvedValue(0),
-    getCustomerHistoryByPhones: jest.fn().mockResolvedValue([]),
     countByTab: jest.fn().mockResolvedValue({
       all: 0,
       needs_action: 0,
@@ -1630,79 +1629,12 @@ describe('Customer track record and export', () => {
     },
   });
 
-  it('reports the other orders of each customer from one grouped read', async () => {
-    const repo = {
-      findByOrg: jest.fn().mockResolvedValue([
-        row('a', 'canceled', { customerPhone: '+201000000001' }),
-        row('b', 'confirmed', { customerPhone: '+201000000001' }),
-        row('c', 'sent', { customerPhone: '+201000000002' }),
-        row('t', 'confirmed', {
-          customerPhone: '+201000000003',
-          isTest: true,
-        }),
-      ]),
-      countByOrg: jest.fn().mockResolvedValue(4),
-      getCustomerHistoryByPhones: jest.fn().mockResolvedValue([
-        {
-          phone: '+201000000001',
-          orders: 5,
-          confirmed: 3,
-          canceled: 2,
-          noReply: 0,
-        },
-      ]),
-    };
-
-    const result = await buildService(repo).listByOrg('org-1', {});
-
-    expect(repo.getCustomerHistoryByPhones).toHaveBeenCalledTimes(1);
-    expect(repo.getCustomerHistoryByPhones).toHaveBeenCalledWith('org-1', [
-      '+201000000001',
-      '+201000000002',
-    ]);
-    expect(result.data.map((item) => item.customer_history)).toEqual([
-      {
-        other_orders: 4,
-        confirmed: 3,
-        canceled: 1,
-        no_reply: 0,
-        other_stores: 0,
-      },
-      {
-        other_orders: 4,
-        confirmed: 2,
-        canceled: 2,
-        no_reply: 0,
-        other_stores: 0,
-      },
-      {
-        other_orders: 0,
-        confirmed: 0,
-        canceled: 0,
-        no_reply: 0,
-        other_stores: 0,
-      },
-      null,
-    ]);
-  });
-
-  describe('other stores', () => {
+  describe('order history', () => {
     const hasher = new CustomerPhoneHasher(new ConfigService({}));
-    const counts = (partial: Record<string, number>) => ({
-      orders: 0,
-      confirmed: 0,
-      canceled_by_customer: 0,
-      canceled_other: 0,
-      no_reply: 0,
-      no_whatsapp: 0,
-      shipped: 0,
-      stores: 0,
-      ...partial,
-    });
 
     function buildWithArchive(
       repo: Record<string, unknown>,
-      archive: { findPhoneHistory: jest.Mock },
+      archive: { findOrderHistory: jest.Mock },
     ) {
       return new VerificationsService(
         withHeldDefaults(repo) as never,
@@ -1744,124 +1676,103 @@ describe('Customer track record and export', () => {
       );
     }
 
+    const phone = '+201000000001';
     const page = () => ({
-      findByOrg: jest.fn().mockResolvedValue([
-        row('a', 'confirmed', { customerPhone: '+201000000001' }),
-        row('b', 'sent', { customerPhone: '+20 100 000 0002' }),
-        row('t', 'confirmed', {
-          customerPhone: '+201000000003',
-          isTest: true,
-        }),
-      ]),
+      findByOrg: jest
+        .fn()
+        .mockResolvedValue([
+          row('a', 'confirmed', { customerPhone: phone }),
+          row('b', 'canceled', { customerPhone: phone }),
+          row('t', 'confirmed', { customerPhone: phone, isTest: true }),
+        ]),
       countByOrg: jest.fn().mockResolvedValue(3),
-      getCustomerHistoryByPhones: jest.fn().mockResolvedValue([
-        {
-          phone: '+201000000001',
-          orders: 2,
-          confirmed: 2,
-          canceled: 0,
-          noReply: 0,
-        },
-      ]),
     });
 
-    it("adds two or more orders at other stores, read without the user's org", async () => {
-      const first = hasher.hash('+201000000001')!;
-      const second = hasher.hash('+20 100 000 0002')!;
-      const archive = {
-        findPhoneHistory: jest.fn().mockResolvedValue(
-          new Map([
-            [
-              first,
-              counts({
-                orders: 4,
-                confirmed: 1,
-                canceled_by_customer: 1,
-                canceled_other: 1,
-                no_reply: 1,
-                stores: 2,
-              }),
-            ],
-            [second, counts({ orders: 1, no_reply: 1, stores: 1 })],
-          ]),
-        ),
-      };
-
-      const result = await buildWithArchive(page(), archive).listByOrg(
-        'org-1',
-        {},
+    it('batches by order even for repeated phones and skips synthetic rows', async () => {
+      const first = { confirmed: 1, refused: 0, no_reply: 0, other_stores: 0 };
+      const second = { ...first, refused: 1 };
+      const findOrderHistory = jest.fn().mockResolvedValue(
+        new Map([
+          ['order-a', first],
+          ['order-b', second],
+        ]),
       );
-
-      expect(archive.findPhoneHistory).toHaveBeenCalledTimes(1);
-      expect(archive.findPhoneHistory).toHaveBeenCalledWith([first, second], {
-        excludeOrgId: 'org-1',
-      });
+      const result = await buildWithArchive(page(), {
+        findOrderHistory,
+      }).listByOrg('org-1', {});
+      expect(findOrderHistory).toHaveBeenCalledTimes(1);
+      expect(findOrderHistory).toHaveBeenCalledWith(
+        'org-1',
+        ['order-a', 'order-b'].map((orderId) => ({
+          orderId,
+          phoneHash: hasher.hash(phone),
+        })),
+      );
       expect(result.data.map((item) => item.customer_history)).toEqual([
-        {
-          other_orders: 5,
-          confirmed: 2,
-          canceled: 2,
-          no_reply: 1,
-          other_stores: 2,
-        },
-        // One order elsewhere is not shown.
-        {
-          other_orders: 0,
-          confirmed: 0,
-          canceled: 0,
-          no_reply: 0,
-          other_stores: 0,
-        },
+        first,
+        second,
         null,
       ]);
     });
 
-    it("keeps this store's history when the other stores read fails", async () => {
-      const archive = {
-        findPhoneHistory: jest
-          .fn()
-          .mockRejectedValue(new Error('pool stalled')),
-      };
-
-      const result = await buildWithArchive(page(), archive).listByOrg(
-        'org-1',
-        {},
-      );
-
-      expect(result.data.map((item) => item.customer_history)).toEqual([
-        {
-          other_orders: 1,
-          confirmed: 1,
-          canceled: 0,
-          no_reply: 0,
-          other_stores: 0,
-        },
-        {
-          other_orders: 0,
-          confirmed: 0,
-          canceled: 0,
-          no_reply: 0,
-          other_stores: 0,
-        },
-        null,
-      ]);
+    it('omits history on failure without logging the underlying error or customer identity', async () => {
+      const findOrderHistory = jest
+        .fn()
+        .mockRejectedValue(new Error(phone + hasher.hash(phone)));
+      const service = buildWithArchive(page(), { findOrderHistory });
+      const warn = jest
+        .spyOn(service['logger'], 'warn')
+        .mockImplementation(() => undefined);
+      try {
+        const result = await service.listByOrg('org-1', {});
+        expect(
+          result.data.every((item) => item.customer_history === null),
+        ).toBe(true);
+        expect(warn).toHaveBeenCalled();
+        const logs = JSON.stringify(warn.mock.calls);
+        expect(logs.includes(phone) || logs.includes(hasher.hash(phone)!)).toBe(
+          false,
+        );
+      } finally {
+        warn.mockRestore();
+      }
     });
 
-    it('asks nothing of the other stores for a page of test orders only', async () => {
-      const archive = { findPhoneHistory: jest.fn() };
+    it('uses the order ID for a held row without a verification', async () => {
+      const counts = { confirmed: 2, refused: 0, no_reply: 0, other_stores: 0 };
+      const findOrderHistory = jest
+        .fn()
+        .mockResolvedValue(new Map([['held', counts]]));
       const repo = {
-        ...page(),
-        findByOrg: jest.fn().mockResolvedValue([
-          row('t', 'confirmed', {
-            customerPhone: '+201000000003',
-            isTest: true,
-          }),
+        findByOrg: jest.fn().mockResolvedValue([]),
+        countByOrg: jest.fn().mockResolvedValue(0),
+        countHeldByOrg: jest.fn().mockResolvedValue(1),
+        findHeldByOrg: jest.fn().mockResolvedValue([
+          {
+            ...row('held', 'pending', {}).order,
+            id: 'held',
+            orderId: 'held',
+            customerPhone: phone,
+            createdAt: '2026-01-01T00:00:00Z',
+            stage: 'awaiting_start',
+          },
         ]),
       };
+      const result = await buildWithArchive(repo, {
+        findOrderHistory,
+      }).listByOrg('org-1', {});
+      expect(result.data[0].customer_history).toEqual(counts);
+    });
 
-      await buildWithArchive(repo, archive).listByOrg('org-1', {});
-
-      expect(archive.findPhoneHistory).not.toHaveBeenCalled();
+    it('does not read history for test or missing identities', async () => {
+      const findOrderHistory = jest.fn();
+      const repo = page();
+      repo.findByOrg.mockResolvedValue([
+        row('t', 'confirmed', { customerPhone: phone, isTest: true }),
+        row('x', 'pending', {}),
+      ]);
+      await buildWithArchive(repo, { findOrderHistory }).listByOrg('org-1', {});
+      expect(findOrderHistory).not.toHaveBeenCalled();
     });
   });
 

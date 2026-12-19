@@ -1016,6 +1016,100 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       expect(await outcomeRows(store)).toBe(outcomesBefore);
     });
 
+    describe('order history windows', () => {
+      const empty = { confirmed: 0, refused: 0, no_reply: 0, other_stores: 0 };
+      const read = (store: StoreIdentity, phone: string, ...ids: string[]) =>
+        phoneArchive.findOrderHistory(
+          store.orgId,
+          ids.map((orderId) => ({
+            orderId,
+            phoneHash: phoneHasher.hash(phone)!,
+          })),
+        );
+
+      it('gives nearby rows identical history and includes exactly 24 hours but never newer orders', async () => {
+        const store = await seedStore('windows');
+        const phone = uniquePhone();
+        const add = (
+          createdAt: string,
+          status: string,
+          cancellationSource?: string,
+        ) => addOrder(store, { phone, createdAt, status, cancellationSource });
+        await add(
+          '2026-03-01T00:00:00Z',
+          'canceled',
+          'automatic_deposit_overdue',
+        );
+        await add('2026-03-01T00:00:00Z', 'canceled', 'store');
+        await add('2026-03-01T00:00:00Z', 'delivered');
+        await add('2026-03-01T00:00:00Z', 'no_whatsapp');
+        const first = await add('2026-03-02T00:00:00Z', 'confirmed');
+        const second = await add(
+          '2026-03-02T00:00:01Z',
+          'canceled',
+          'customer',
+        );
+        const later = await add('2026-03-03T00:00:00Z', 'confirmed');
+        const last = await add('2026-03-03T00:00:01Z', 'pending');
+        await history.sync();
+        const rows = await read(
+          store,
+          phone,
+          first.orderId,
+          second.orderId,
+          later.orderId,
+          last.orderId,
+        );
+        expect(rows.get(first.orderId)).toEqual({ ...empty, no_reply: 1 });
+        expect(rows.get(second.orderId)).toEqual(rows.get(first.orderId));
+        expect(rows.get(later.orderId)).toEqual({
+          ...empty,
+          no_reply: 1,
+          confirmed: 1,
+        });
+        expect(rows.get(last.orderId)).toEqual({
+          ...empty,
+          no_reply: 1,
+          confirmed: 1,
+          refused: 1,
+        });
+      });
+
+      it('unlocks only two eligible outcomes across stores, including archives regardless of age', async () => {
+        const own = await seedStore('window-own');
+        const other = await seedStore('window-other');
+        const removed = await seedStore('window-removed');
+        const phone = uniquePhone();
+        const anchor = await addOrder(own, {
+          phone,
+          status: 'pending',
+          createdAt: '2026-03-02T00:00:00Z',
+        });
+        const old = { phone, createdAt: '2026-03-01T00:00:00Z' };
+        const foreign = await addOrder(other, { ...old, status: 'confirmed' });
+        await addOrder(other, {
+          ...old,
+          status: 'canceled',
+          cancellationSource: 'store',
+        });
+        await addOrder(other, { ...old, status: 'no_whatsapp' });
+        await addOrder(removed, {
+          phone,
+          createdAt: '2026-03-01T00:00:01Z',
+          status: 'canceled',
+          cancellationSource: 'customer',
+        });
+        await history.sync();
+        const before = await read(own, phone, anchor.orderId, foreign.orderId);
+        expect(before.has(foreign.orderId)).toBe(false);
+        expect(before.get(anchor.orderId)).toEqual(empty);
+        await deletion.deleteStoreData(removed, { scope: 'organization' });
+        expect(
+          (await read(own, phone, anchor.orderId)).get(anchor.orderId),
+        ).toEqual({ ...empty, confirmed: 1, refused: 1, other_stores: 2 });
+      });
+    });
+
     describe('phone history read', () => {
       const read = async (phones: string[], excludeOrgId?: string) => {
         const result = await phoneArchive.findPhoneHistory(

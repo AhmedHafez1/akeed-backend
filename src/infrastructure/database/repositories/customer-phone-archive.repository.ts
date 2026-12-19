@@ -2,20 +2,59 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DRIZZLE, type DrizzleDB } from '../database.provider';
 import {
   deletePhoneArchiveRows,
+  orderHistorySql,
+  type HistoryOrder,
   PHONE_HISTORY_BATCH_MAX,
   PHONE_HISTORY_COUNTER_NAMES,
   phoneHistorySql,
   type PhoneHistoryCounts,
 } from './customer-phone-archive.sql';
 
-/**
- * Hashed per-phone counts kept after a store is deleted. Written only by the
- * store deletions (`archiveStoreCustomerHistory`). No merchant request reads
- * it yet.
- */
+import {
+  addOtherStores,
+  type CustomerHistory,
+} from '../../../shared/verification/customer-history';
+
 @Injectable()
 export class CustomerPhoneArchiveRepository {
   constructor(@Inject(DRIZZLE) private readonly db: DrizzleDB) {}
+
+  async findOrderHistory(
+    orgId: string,
+    orders: HistoryOrder[],
+  ): Promise<Map<string, CustomerHistory>> {
+    if (!orders.length) return new Map();
+    if (orders.length > PHONE_HISTORY_BATCH_MAX)
+      throw new RangeError('History page too large');
+    const rows = await this.db.execute<{
+      order_id: string;
+      confirmed: number;
+      refused: number;
+      no_reply: number;
+      other_confirmed: number;
+      other_refused: number;
+      other_no_reply: number;
+      other_stores: number;
+    }>(orderHistorySql(orgId, orders));
+    return new Map(
+      Array.from(rows, (row) => [
+        row.order_id,
+        addOtherStores(
+          {
+            confirmed: row.confirmed,
+            refused: row.refused,
+            no_reply: row.no_reply,
+          },
+          {
+            confirmed: row.other_confirmed,
+            refused: row.other_refused,
+            no_reply: row.other_no_reply,
+            other_stores: row.other_stores,
+          },
+        ),
+      ]),
+    );
+  }
 
   /** A customer's erasure request: their archive rows go entirely. */
   deleteByPhoneHashes(phoneHashes: string[]): Promise<number> {

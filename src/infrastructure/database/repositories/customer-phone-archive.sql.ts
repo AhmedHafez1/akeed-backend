@@ -159,6 +159,60 @@ export function phoneHistorySql(
     LEFT JOIN customer_phone_archive a ON a.phone_hash = i.phone_hash`;
 }
 
+export interface HistoryOrder {
+  orderId: string;
+  phoneHash: string;
+}
+
+/**
+ * Anchor each cutoff to the requesting org's order, including held orders.
+ * Aggregate before joining the archive so its timeless totals are added once.
+ */
+export function orderHistorySql(orgId: string, orders: HistoryOrder[]): SQL {
+  const values = orders.map(
+    ({ orderId, phoneHash }) => sql`(${orderId}::uuid, ${phoneHash}::text)`,
+  );
+  return sql`
+    WITH input(order_id, phone_hash) AS (VALUES ${sql.join(values, sql`, `)}),
+    anchors AS (
+      SELECT i.order_id, i.phone_hash, o.org_id, o.created_at - interval '24 hours' AS cutoff
+      FROM input i
+      JOIN orders o ON o.id = i.order_id AND o.org_id = ${orgId}::uuid
+      WHERE o.is_test = false AND o.external_order_id NOT LIKE 'akeed-test-%'
+    ),
+    eligible AS (
+      SELECT a.order_id, c.org_id = a.org_id AS own, c.integration_id,
+        ${OUTCOME_BUCKET} AS bucket
+      FROM anchors a
+      JOIN customer_order_outcomes c ON c.phone_hash = a.phone_hash
+        AND c.order_created_at <= a.cutoff AND c.order_id <> a.order_id
+      JOIN orders o ON o.id = c.order_id AND o.org_id = c.org_id
+      WHERE o.is_test = false AND o.external_order_id NOT LIKE 'akeed-test-%'
+    ),
+    live AS (
+      SELECT order_id,
+        count(*) FILTER (WHERE own AND bucket = 'confirmed')::int AS confirmed,
+        count(*) FILTER (WHERE own AND bucket = 'canceled_by_customer')::int AS refused,
+        count(*) FILTER (WHERE own AND bucket = 'no_reply')::int AS no_reply,
+        count(*) FILTER (WHERE NOT own AND bucket = 'confirmed')::int AS other_confirmed,
+        count(*) FILTER (WHERE NOT own AND bucket = 'canceled_by_customer')::int AS other_refused,
+        count(*) FILTER (WHERE NOT own AND bucket = 'no_reply')::int AS other_no_reply,
+        count(DISTINCT integration_id) FILTER (WHERE NOT own)::int AS other_stores
+      FROM eligible
+      WHERE bucket IN ('confirmed', 'canceled_by_customer', 'no_reply')
+      GROUP BY order_id
+    )
+    SELECT a.order_id, coalesce(l.confirmed, 0) AS confirmed,
+      coalesce(l.refused, 0) AS refused, coalesce(l.no_reply, 0) AS no_reply,
+      coalesce(l.other_confirmed, 0) + coalesce(h.confirmed, 0) AS other_confirmed,
+      coalesce(l.other_refused, 0) + coalesce(h.canceled_by_customer, 0) AS other_refused,
+      coalesce(l.other_no_reply, 0) + coalesce(h.no_reply, 0) AS other_no_reply,
+      coalesce(l.other_stores, 0) + coalesce(h.stores, 0) AS other_stores
+    FROM anchors a
+    LEFT JOIN live l ON l.order_id = a.order_id
+    LEFT JOIN customer_phone_archive h ON h.phone_hash = a.phone_hash`;
+}
+
 /**
  * Records the store's real orders the five-minute sync has not reached yet,
  * so the fold sees every order. Hashing needs the app key, so it happens here
