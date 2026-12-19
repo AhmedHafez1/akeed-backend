@@ -1383,6 +1383,14 @@ export const verifications = pgTable(
     // The earlier order of the same store this one was held as a possible
     // duplicate of (status `on_hold`). Kept after the merchant decides.
     duplicateOfOrderId: uuid('duplicate_of_order_id'),
+    riskLevel:
+      text('risk_level').$type<
+        import('../../shared/verification/customer-history').RiskLevel
+      >(),
+    riskCounts:
+      jsonb('risk_counts').$type<
+        import('../../shared/verification/customer-history').CustomerHistory
+      >(),
     metadata: jsonb().default({}),
     createdAt: timestamp('created_at', {
       withTimezone: true,
@@ -1437,6 +1445,10 @@ export const verifications = pgTable(
       foreignColumns: [orders.id, orders.orgId],
       name: 'verifications_duplicate_of_order_fkey',
     }),
+    check(
+      'verifications_risk_level_check',
+      sql`risk_level IN ('reliable', 'risky')`,
+    ),
     check(
       'verifications_on_hold_duplicate_check',
       sql`status::text <> 'on_hold' OR duplicate_of_order_id IS NOT NULL`,

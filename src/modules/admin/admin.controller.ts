@@ -49,6 +49,12 @@ export class AdminController {
     private readonly config: ConfigService,
   ) {}
 
+  @Get('customer-history/weekly')
+  @Header('Cache-Control', 'private, no-store')
+  getWeeklyCustomerHistory() {
+    return this.storesService.getWeeklyCustomerHistory();
+  }
+
   @Get('session')
   @Header('Cache-Control', 'private, no-store')
   getSession(@Req() request: RequestWithAdmin) {

@@ -1,3 +1,7 @@
+import {
+  weeklyHistorySql,
+  type WeeklyHistoryRow,
+} from './admin-customer-history';
 import { effectiveBillingStatusSql } from '../../shared/utils/billing.util';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
@@ -413,6 +417,10 @@ export class AdminQueryRepository {
     @Inject(DRIZZLE)
     private readonly db: PostgresJsDatabase<typeof schema>,
   ) {}
+
+  async weeklyCustomerHistory(now = new Date()) {
+    return this.db.execute<WeeklyHistoryRow>(weeklyHistorySql(now));
+  }
 
   async findStores(
     options: { platforms?: string[] } = {},

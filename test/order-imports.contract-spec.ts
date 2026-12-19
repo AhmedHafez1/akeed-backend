@@ -453,6 +453,7 @@ describe('order imports PostgreSQL contract', () => {
         '0123_customer_cancellations.sql',
         '0124_customer_order_editor.sql',
         '0125_customer_inquiries.sql',
+        '0139_verification_risk_snapshot.sql',
       ]) {
         for (const statement of readFileSync(
           resolve(__dirname, '../drizzle', migration),

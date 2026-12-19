@@ -174,6 +174,10 @@ function createMocks() {
   };
   const usageAlerts = { evaluateOrg: jest.fn().mockResolvedValue(undefined) };
 
+  const phoneHasher = { hash: jest.fn().mockReturnValue('synthetic-hash') };
+  const phoneArchive = {
+    findOrderHistory: jest.fn().mockResolvedValue(new Map()),
+  };
   const service = new VerificationHubService(
     ordersRepo as any,
     verificationsRepo as any,
@@ -191,9 +195,16 @@ function createMocks() {
     automationProducer as any,
     undefined,
     usageAlerts as any,
+    undefined,
+    undefined,
+    undefined,
+    phoneHasher as never,
+    phoneArchive as never,
   );
 
   return {
+    phoneHasher,
+    phoneArchive,
     service,
     ordersRepo,
     verificationsRepo,
@@ -1570,7 +1581,7 @@ describe('VerificationHubService', () => {
       expect(orderTaggingPort.addOrderTag).not.toHaveBeenCalled();
     });
   });
-  describe('handleNewOrder — possible duplicates', () => {
+  describe('handleNewOrder — history and possible duplicates', () => {
     function eligibleNewOrder(mocks: ReturnType<typeof createMocks>) {
       mocks.orderEligibilityService.evaluateOrderForVerification.mockReturnValue(
         { eligible: true, reason: 'cod_match' },
@@ -1591,6 +1602,90 @@ describe('VerificationHubService', () => {
         status: 'sent',
       });
     }
+
+    it.each([
+      ['pending', 3, 0, 'reliable'],
+      ['blocked', 2, 1, 'risky'],
+      ['on_hold', 0, 2, 'risky'],
+      ['pending', 1, 0, null],
+      ['pending', 3, 1, 'reliable'],
+    ] as const)(
+      'snapshots %s with %i confirmed and %i unanswered',
+      async (status, confirmed, no_reply, riskLevel) => {
+        const mocks = createMocks();
+        eligibleNewOrder(mocks);
+        if (status === 'blocked')
+          mocks.billingEntitlementService.hasAvailableSlot.mockResolvedValue({
+            available: false,
+            reason: 'plan_limit_reached',
+          });
+        if (status === 'on_hold')
+          mocks.ordersRepo.findPossibleDuplicateOf.mockResolvedValue('prior');
+        const riskCounts = { confirmed, refused: 0, no_reply, other_stores: 2 };
+        mocks.phoneArchive.findOrderHistory.mockResolvedValue(
+          new Map([['order-db-2', riskCounts]]),
+        );
+        await mocks.service.handleNewOrder(buildOrder(), buildIntegration());
+        expect(mocks.phoneArchive.findOrderHistory).toHaveBeenCalledWith(
+          'org-1',
+          [{ orderId: 'order-db-2', phoneHash: 'synthetic-hash' }],
+        );
+        expect(mocks.verificationsRepo.create).toHaveBeenCalledWith(
+          expect.objectContaining({ status, riskLevel, riskCounts }),
+        );
+        mocks.verificationsRepo.findByOrderId.mockResolvedValue({
+          id: 'ver-2',
+          status: 'sent',
+        });
+        await mocks.service.handleNewOrder(buildOrder(), buildIntegration());
+        expect(mocks.phoneArchive.findOrderHistory).toHaveBeenCalledTimes(1);
+        expect(mocks.verificationsRepo.create).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each([{ isTest: true }, { externalOrderId: 'akeed-test-fixture' }])(
+      'skips history for %j',
+      async (flags) => {
+        const mocks = createMocks();
+        eligibleNewOrder(mocks);
+        mocks.ordersRepo.createIfAbsent.mockResolvedValue({
+          id: 'order-db-2',
+          orgId: 'org-1',
+          ...flags,
+        });
+        await mocks.service.handleNewOrder(buildOrder(), buildIntegration());
+        expect(mocks.phoneHasher.hash).not.toHaveBeenCalled();
+        expect(mocks.phoneArchive.findOrderHistory).not.toHaveBeenCalled();
+        expect(mocks.verificationsRepo.create).toHaveBeenCalledWith(
+          expect.objectContaining({ riskLevel: null, riskCounts: null }),
+        );
+      },
+    );
+
+    it('warns without query details and still sends on a history failure', async () => {
+      const mocks = createMocks();
+      eligibleNewOrder(mocks);
+      const warning = jest
+        .spyOn(mocks.service['logger'], 'warn')
+        .mockImplementation(() => undefined);
+      mocks.phoneArchive.findOrderHistory.mockRejectedValue(
+        new Error('unsafe query +12025550123 synthetic-hash'),
+      );
+      await mocks.service.handleNewOrder(buildOrder(), buildIntegration());
+      expect(mocks.verificationsRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({ riskLevel: null, riskCounts: null }),
+      );
+      expect(mocks.verificationSendService.sendInitial).toHaveBeenCalledWith(
+        'ver-2',
+      );
+      expect(JSON.stringify(warning.mock.calls)).toContain(
+        'verification-risk-snapshot',
+      );
+      expect(JSON.stringify(warning.mock.calls)).not.toMatch(
+        /unsafe query|12025550123|synthetic-hash/,
+      );
+      warning.mockRestore();
+    });
 
     it('holds an order matching an earlier one, unsent and uncharged', async () => {
       const mocks = createMocks();
