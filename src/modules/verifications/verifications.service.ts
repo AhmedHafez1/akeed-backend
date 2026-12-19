@@ -123,15 +123,9 @@ import {
   resolveHeldScheduledFor,
   resolveScheduledFor,
 } from './verification-schedule.policy';
-import {
-  addOtherStores,
-  resolveCustomerHistory,
-  type CustomerHistory,
-  type OtherStoresHistory,
-} from '../../shared/verification/customer-history';
+import type { CustomerHistory } from '../../shared/verification/customer-history';
 import { CustomerPhoneHasher } from '../../shared/customers/customer-phone-hasher';
 import { CustomerPhoneArchiveRepository } from '../../infrastructure/database/repositories/customer-phone-archive.repository';
-import { PHONE_HISTORY_BATCH_MAX } from '../../infrastructure/database/repositories/customer-phone-archive.sql';
 import {
   VERIFICATION_EXPORT_ROW_LIMIT,
   buildVerificationsCsv,
@@ -1108,16 +1102,9 @@ export class VerificationsService {
     return buildVerificationsCsv(rows, reportingTimezone);
   }
 
-  /**
-   * Track records for a page of rows: one grouped read of this org's orders
-   * and, alongside it, one read of the same phones at other stores.
-   *
-   * Test rows describe no customer and get null. A held row has no
-   * verification, so the totals never counted it and nothing is subtracted.
-   */
   private async loadCustomerHistory<
     Row extends {
-      status: string | null;
+      orderId: string;
       order?: {
         customerPhone?: string | null;
         isTest?: boolean | null;
@@ -1125,80 +1112,29 @@ export class VerificationsService {
       } | null;
     },
   >(orgId: string, rows: Row[]): Promise<(row: Row) => CustomerHistory | null> {
-    const phones = [
-      ...new Set(
-        rows
-          .filter((row) => !isSyntheticOrder(row.order))
-          .map((row) => row.order?.customerPhone)
-          .filter((phone): phone is string => Boolean(phone)),
-      ),
-    ];
-    const [ownTotals, otherStores] = await Promise.all([
-      this.verificationsRepo.getCustomerHistoryByPhones(orgId, phones),
-      this.loadOtherStoresHistory(orgId, phones),
-    ]);
-    const totals = new Map(ownTotals.map((row) => [row.phone, row]));
-    return (row) => {
-      const phone = row.order?.customerPhone;
-      if (!phone || isSyntheticOrder(row.order)) return null;
-      return addOtherStores(
-        resolveCustomerHistory(totals.get(phone), {
-          status: row.status,
-          countsItself: !isHeldRow(row),
-        }),
-        otherStores.get(phone),
-      );
-    };
-  }
-
-  /**
-   * Each phone's orders at every other store, live and deleted, keyed by the
-   * phone as the page has it. The other stores add to the history but are not
-   * needed for the list, so a failed read leaves this store's history alone.
-   */
-  private async loadOtherStoresHistory(
-    orgId: string,
-    phones: string[],
-  ): Promise<Map<string, OtherStoresHistory>> {
-    const byPhone = new Map<string, OtherStoresHistory>();
     const hasher = this.phoneHasher;
     const archive = this.phoneArchive;
-    if (!hasher || !archive || phones.length === 0) return byPhone;
+    if (!hasher || !archive) return () => null;
     try {
-      const hashOf = new Map(
-        phones.flatMap((phone) => {
-          const hash = hasher.hash(phone);
-          return hash ? [[phone, hash] as const] : [];
-        }),
-      );
-      const hashes = [...new Set(hashOf.values())];
-      const byHash = new Map<string, OtherStoresHistory>();
-      for (
-        let start = 0;
-        start < hashes.length;
-        start += PHONE_HISTORY_BATCH_MAX
-      )
-        for (const [hash, counts] of await archive.findPhoneHistory(
-          hashes.slice(start, start + PHONE_HISTORY_BATCH_MAX),
-          { excludeOrgId: orgId },
-        ))
-          byHash.set(hash, counts);
-      for (const [phone, hash] of hashOf) {
-        const counts = byHash.get(hash);
-        if (counts) byPhone.set(phone, counts);
-      }
-    } catch (error) {
+      const orders = rows.flatMap(({ order, orderId }) => {
+        if (isSyntheticOrder(order)) return [];
+        const phoneHash = hasher.hash(order?.customerPhone);
+        return phoneHash ? [{ orderId, phoneHash }] : [];
+      });
+      if (!orders.length) return () => null;
+      const history = await archive.findOrderHistory(orgId, orders);
+      return (row) => history.get(row.orderId) ?? null;
+    } catch {
+      // Database errors may contain query parameters. Keep the list available.
       this.logger.warn(
         buildBackendLog(VerificationsService.name, {
-          action: 'customer-history-other-stores-read',
+          action: 'customer-history-read',
           outcome: 'failure',
           orgId,
-          ...normalizeError(error),
         }),
       );
-      byPhone.clear();
+      return () => null;
     }
-    return byPhone;
   }
 
   /** How confirmations behave for one source; all off when there is none. */

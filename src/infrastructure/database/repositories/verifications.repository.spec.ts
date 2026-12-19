@@ -183,21 +183,6 @@ describe('Dashboard insight SQL contract', () => {
     expect(params).toContain('org-1');
   });
 
-  it('groups a page of phones in one org-scoped query and skips an empty page', async () => {
-    const { execute, repository } = build();
-    await expect(
-      repository.getCustomerHistoryByPhones('org-1', []),
-    ).resolves.toEqual([]);
-    expect(execute).not.toHaveBeenCalled();
-
-    await repository.getCustomerHistoryByPhones('org-1', ['+201', '+202']);
-    const [query, params] = execute.mock.calls[0];
-    expect(query).toMatch(/"orders"\."org_id" = \$\d+/);
-    expect(query).toMatch(/"orders"\."customer_phone" in \(\$\d+, \$\d+\)/);
-    expect(query).toContain('group by "orders"."customer_phone"');
-    expect(params).toEqual(expect.arrayContaining(['org-1', '+201', '+202']));
-  });
-
   it('exports with the list filters, without test orders, up to the limit', async () => {
     const { execute, repository } = build();
     await repository.findForExport(

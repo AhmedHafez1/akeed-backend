@@ -30,8 +30,8 @@ function fixture(withSync = true) {
     countByTab: jest.fn().mockResolvedValue(counts),
     findHeldByOrg: jest.fn().mockResolvedValue([]),
     countHeldByOrg: jest.fn().mockResolvedValue(3),
-    getCustomerHistoryByPhones: jest.fn().mockResolvedValue([]),
   };
+  const archive = { findOrderHistory: jest.fn().mockResolvedValue(new Map()) };
   const syncs = { findByCorrelationIds: jest.fn().mockResolvedValue([]) };
   const autoCancellations = {
     findByVerificationIds: jest.fn().mockResolvedValue([]),
@@ -45,8 +45,17 @@ function fixture(withSync = true) {
     {} as never,
     withSync ? (syncs as never) : undefined,
     autoCancellations as never,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { hash: () => 'hash' } as never,
+    archive as never,
   );
-  return { service, repo, syncs, counts, autoCancellations };
+  return { service, repo, syncs, archive, counts, autoCancellations };
 }
 
 function verification(id: string) {
@@ -203,34 +212,30 @@ describe('Verification list read efficiency', () => {
   });
 
   it('starts both enrichment reads before either settles', async () => {
-    const { service, repo, syncs } = fixture();
-    const history = deferred<[]>();
+    const { service, repo, syncs, archive } = fixture();
+    const { findOrderHistory } = archive;
+    const history = deferred<Map<string, never>>();
     const synchronization = deferred<[]>();
     repo.findByOrg.mockResolvedValue([verification('v1')]);
-    repo.getCustomerHistoryByPhones.mockReturnValue(history.promise);
+    findOrderHistory.mockReturnValue(history.promise);
     syncs.findByCorrelationIds.mockReturnValue(synchronization.promise);
     const response = service.listByOrg('org-a', {});
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(syncs.findByCorrelationIds).toHaveBeenCalledWith('org-a', ['v1']);
-    expect(repo.getCustomerHistoryByPhones).toHaveBeenCalledWith('org-a', [
-      '+201000000001',
+    expect(findOrderHistory).toHaveBeenCalledWith('org-a', [
+      { orderId: 'order-v1', phoneHash: 'hash' },
     ]);
-    history.resolve([]);
+    history.resolve(new Map<string, never>());
     synchronization.resolve([]);
     expect((await response).data).toHaveLength(1);
   });
 
-  it.each(['sync', 'history'])(
-    'propagates a failed %s read',
-    async (failed) => {
-      const { service, repo, syncs } = fixture();
-      const error = new Error('read unavailable');
-      if (failed === 'sync')
-        syncs.findByCorrelationIds.mockRejectedValue(error);
-      else repo.getCustomerHistoryByPhones.mockRejectedValue(error);
-      await expect(service.listByOrg('org-a', {})).rejects.toBe(error);
-    },
-  );
+  it('propagates a failed sync read', async () => {
+    const { service, syncs } = fixture();
+    const error = new Error('read unavailable');
+    syncs.findByCorrelationIds.mockRejectedValue(error);
+    await expect(service.listByOrg('org-a', {})).rejects.toBe(error);
+  });
 
   it('keeps synchronization optional', async () => {
     const { service, repo } = fixture(false);

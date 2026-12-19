@@ -1,3 +1,6 @@
+import { ConfigService } from '@nestjs/config';
+import { CustomerPhoneHasher } from '../src/shared/customers/customer-phone-hasher';
+import { CustomerPhoneArchiveRepository } from '../src/infrastructure/database/repositories/customer-phone-archive.repository';
 import {
   createRequestContext,
   runRequestContext,
@@ -202,6 +205,7 @@ beforeAll(async () => {
     tables.organizations,
     tables.integrations,
     tables.orders,
+    tables.customerPhoneArchive,
     tables.deletedStoreOrderTotals,
     tables.verifications,
     tables.verificationMessageDispatches,
@@ -437,6 +441,17 @@ beforeAll(async () => {
     new OrdersRepository(db),
     { supports: () => true } as never,
     { finalizeVerification } as never,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new CustomerPhoneHasher(new ConfigService({})),
+    new CustomerPhoneArchiveRepository(db),
   );
 });
 
@@ -928,9 +943,8 @@ describe('overview aggregate', () => {
     expect(overview.needs_action.count).toBe(5);
     expect(overview.needs_action.items).toHaveLength(3);
     expect(overview.needs_action.items[1].customer_history).toEqual({
-      other_orders: 0,
       confirmed: 0,
-      canceled: 0,
+      refused: 0,
       no_reply: 0,
       other_stores: 0,
     });
@@ -1085,33 +1099,12 @@ describe('money saved', () => {
 });
 
 describe('customer track record', () => {
-  it('groups real orders by phone within the shop', async () => {
-    const rows = await repository.getCustomerHistoryByPhones(orgA, [
-      '+201007611456',
-      '+201000000007',
-      '+201000000010',
-    ]);
-    const byPhone = new Map(rows.map((row) => [row.phone, row]));
-    // The same phone has an order in another shop; it is not counted here.
-    expect(byPhone.get('+201007611456')?.orders).toBe(1);
-    expect(byPhone.get('+201000000007')).toEqual({
-      phone: '+201000000007',
-      orders: 1,
-      confirmed: 1,
-      canceled: 0,
-      noReply: 0,
-    });
-    // A test order describes no customer.
-    expect(byPhone.has('+201000000010')).toBe(false);
-  });
-
   it('reads a single order as a customer with no other orders', async () => {
     const list = await service.listByOrg(orgA, { q: '1132' });
     expect(list.data.map((row) => row.customer_history)).toEqual([
       {
-        other_orders: 0,
         confirmed: 0,
-        canceled: 0,
+        refused: 0,
         no_reply: 0,
         other_stores: 0,
       },

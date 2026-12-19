@@ -65,3 +65,22 @@ describe('CustomerPhoneArchiveRepository.findPhoneHistory', () => {
     });
   });
 });
+
+describe('CustomerPhoneArchiveRepository.findOrderHistory', () => {
+  it('reads 100 order windows in one query, skipping an empty page', async () => {
+    const execute = jest.fn().mockResolvedValue([]);
+    const repo = new CustomerPhoneArchiveRepository({
+      execute,
+    } as unknown as DrizzleDB);
+    await repo.findOrderHistory('org', []);
+    expect(execute).not.toHaveBeenCalled();
+    await repo.findOrderHistory(
+      'org',
+      Array.from({ length: 100 }, (_, i) => ({
+        orderId: String(i),
+        phoneHash: hash(1),
+      })),
+    );
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
