@@ -1,3 +1,10 @@
+import { CustomerPhoneArchiveRepository } from '../../infrastructure/database/repositories/customer-phone-archive.repository';
+import { CustomerPhoneHasher } from '../../shared/customers/customer-phone-hasher';
+import {
+  customerRiskLevel,
+  type CustomerHistory,
+  type RiskLevel,
+} from '../../shared/verification/customer-history';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { isPlanFeatureAvailable } from '../../shared/billing/plan-features.policy';
 import { NormalizedOrder } from '../../shared/interfaces/order.interface';
@@ -64,6 +71,11 @@ type SyntheticTestResult =
  */
 export type SyntheticTestMode = 'dashboard' | 'onboarding';
 
+type RiskSnapshot = {
+  riskLevel: RiskLevel | null;
+  riskCounts: CustomerHistory | null;
+};
+
 type PreparedVerification = {
   order: Awaited<ReturnType<OrdersRepository['create']>>;
   verification: {
@@ -101,6 +113,8 @@ export class VerificationHubService {
     private readonly customerCancellations?: CustomerCancellationsRepository,
     @Optional()
     private readonly cancellationQueue?: AutoCancellationProducer,
+    @Optional() private readonly phoneHasher?: CustomerPhoneHasher,
+    @Optional() private readonly phoneArchive?: CustomerPhoneArchiveRepository,
   ) {}
 
   async handleNewOrder(
@@ -611,6 +625,34 @@ export class VerificationHubService {
     });
   }
 
+  private async riskSnapshot(
+    order: PreparedVerification['order'],
+  ): Promise<RiskSnapshot> {
+    const empty = { riskLevel: null, riskCounts: null };
+    if (isSyntheticOrder(order)) return empty;
+    try {
+      const phoneHash = this.phoneHasher?.hash(order.customerPhone);
+      if (!phoneHash || !this.phoneArchive) return empty;
+      const history = await this.phoneArchive.findOrderHistory(order.orgId, [
+        { orderId: order.id, phoneHash },
+      ]);
+      const counts = history.get(order.id);
+      return counts
+        ? { riskLevel: customerRiskLevel(counts), riskCounts: counts }
+        : empty;
+    } catch {
+      // Query errors may contain sensitive parameters.
+      this.logger.warn(
+        buildBackendLog(VerificationHubService.name, {
+          action: 'verification-risk-snapshot',
+          outcome: 'failure',
+          orgId: order.orgId,
+        }),
+      );
+      return empty;
+    }
+  }
+
   private async prepareVerification(
     orderData: NormalizedOrder,
     integration: IntegrationRecord,
@@ -648,6 +690,8 @@ export class VerificationHubService {
       };
     }
 
+    const snapshot = await this.riskSnapshot(order);
+
     // Before the capacity check: a held order takes no capacity, and the send
     // path checks capacity again if the merchant sends it.
     if (options.checkDuplicate) {
@@ -661,6 +705,7 @@ export class VerificationHubService {
           order,
           integration,
           duplicateOfOrderId,
+          snapshot,
           options.initialSendMetadata,
         );
       }
@@ -678,6 +723,7 @@ export class VerificationHubService {
           order,
           integration,
           reason,
+          snapshot,
           options.initialSendMetadata,
         );
       }
@@ -704,6 +750,7 @@ export class VerificationHubService {
     }
 
     const created = await this.verificationsRepo.createForOrderIfAbsent({
+      ...snapshot,
       orgId: order.orgId,
       orderId: order.id,
       status: 'pending',
@@ -727,9 +774,11 @@ export class VerificationHubService {
     order: PreparedVerification['order'],
     integration: IntegrationRecord,
     duplicateOfOrderId: string,
+    snapshot: RiskSnapshot,
     initialSendMetadata?: Record<string, unknown>,
   ): Promise<PreparedVerification> {
     const created = await this.verificationsRepo.createForOrderIfAbsent({
+      ...snapshot,
       orgId: order.orgId,
       orderId: order.id,
       status: 'on_hold',
@@ -769,9 +818,11 @@ export class VerificationHubService {
     order: PreparedVerification['order'],
     integration: IntegrationRecord,
     reason: string,
+    snapshot: RiskSnapshot,
     initialSendMetadata?: Record<string, unknown>,
   ): Promise<PreparedVerification> {
     const created = await this.verificationsRepo.createForOrderIfAbsent({
+      ...snapshot,
       orgId: order.orgId,
       orderId: order.id,
       status: 'blocked',

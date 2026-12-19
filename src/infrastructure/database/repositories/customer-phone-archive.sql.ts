@@ -18,7 +18,7 @@ const RECORD_CHUNK = 500;
  * and the other pending states). `delivered` only means the WhatsApp message
  * arrived. Only `confirmed` records customer confirmation.
  */
-const OUTCOME_BUCKET = sql`CASE
+export const OUTCOME_BUCKET = sql`CASE
   WHEN c.status = 'confirmed' THEN 'confirmed'
   WHEN c.status = 'no_reply' THEN 'no_reply'
   WHEN c.status = 'no_whatsapp' THEN 'no_whatsapp'

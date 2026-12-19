@@ -1,3 +1,4 @@
+import { weeklyHistoryMetrics } from './admin-customer-history';
 import { rateOfSent } from '../../shared/verification/verification-metrics';
 import {
   BadRequestException,
@@ -287,6 +288,11 @@ export class AdminStoresService {
     @Optional() private readonly deletions?: AdminStoreDeletionRepository,
     @Optional() private readonly authUsers?: AdminAuthUsersService,
   ) {}
+
+  async getWeeklyCustomerHistory() {
+    const rows = await this.repository.weeklyCustomerHistory();
+    return { weeks: rows.map(weeklyHistoryMetrics) };
+  }
 
   async getStores(query: AdminStoresQueryDto) {
     const sort = query.sort ?? 'installed_at';

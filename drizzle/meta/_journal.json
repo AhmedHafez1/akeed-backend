@@ -981,6 +981,13 @@
       "when": 1798848000000,
       "tag": "0138_customer_phone_archive_network",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1798934400000,
+      "tag": "0139_verification_risk_snapshot",
+      "breakpoints": true
     }
   ]
 }

@@ -34,7 +34,14 @@ describe('Template metrics staff HTTP boundary', () => {
         // The real service, so the range rules are exercised over HTTP.
         AdminTemplateMetricsService,
         { provide: AdminQueryRepository, useValue: repository },
-        { provide: AdminStoresService, useValue: {} },
+        {
+          provide: AdminStoresService,
+          useValue: {
+            getWeeklyCustomerHistory: jest
+              .fn()
+              .mockResolvedValue({ weeks: [] }),
+          },
+        },
         { provide: AdminFunnelService, useValue: {} },
         { provide: MessageDispatchResolutionService, useValue: {} },
         { provide: ConfigService, useValue: new ConfigService(environment) },
@@ -74,6 +81,20 @@ describe('Template metrics staff HTTP boundary', () => {
     });
     afterAll(async () => app.close());
     beforeEach(() => jest.clearAllMocks());
+
+    it('restricts weekly customer history to staff and disables caching', async () => {
+      const path = '/api/admin/customer-history/weekly';
+      await http(app).get(path).expect(401);
+      await http(app)
+        .get(path)
+        .set('Authorization', 'Bearer merchant-owner')
+        .expect(403);
+      await http(app)
+        .get(path)
+        .set('Authorization', 'Bearer staff-aal2')
+        .expect('Cache-Control', 'private, no-store')
+        .expect(200, { weeks: [] });
+    });
 
     it('requires a token', async () => {
       await http(app).get(`${ROUTE}?from=2026-09-01&to=2026-09-30`).expect(401);

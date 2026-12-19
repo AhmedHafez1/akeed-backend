@@ -1,3 +1,5 @@
+import { AdminQueryRepository } from '../src/modules/admin/admin-query.repository';
+import { weeklyHistoryMetrics } from '../src/modules/admin/admin-customer-history';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -9,6 +11,7 @@ import postgres from 'postgres';
 import * as tables from '../src/infrastructure/database/schema';
 import * as schema from '../src/infrastructure/database';
 import { CustomerOrderOutcomesRepository } from '../src/infrastructure/database/repositories/customer-order-outcomes.repository';
+import { VerificationsRepository } from '../src/infrastructure/database/repositories/verifications.repository';
 import { OrdersRepository } from '../src/infrastructure/database/repositories/orders.repository';
 import { CustomerHistoryService } from '../src/modules/customer-history/customer-history.service';
 import { hashCustomerPhone } from '../src/shared/customers/customer-phone-hash';
@@ -186,6 +189,9 @@ beforeAll(async () => {
   await client.unsafe(`DO $$ BEGIN
     CREATE ROLE service_role NOLOGIN;
   EXCEPTION WHEN duplicate_object THEN NULL; END $$;`);
+  // Recreate the pre-snapshot verification shape and apply the real migration.
+  await client`ALTER TABLE verifications DROP COLUMN risk_level, DROP COLUMN risk_counts`;
+  await migrate('0139_verification_risk_snapshot.sql');
   await migrate('0129_customer_order_outcomes.sql');
   outcomes = new CustomerOrderOutcomesRepository(db as never);
   history = new CustomerHistoryService(outcomes, config);
@@ -371,5 +377,151 @@ describe('the sync', () => {
       SELECT count(*)::int AS n FROM customer_order_outcomes
       WHERE order_id IN (${byVerification.orderId}, ${byOrder.orderId})`;
     expect(left.n).toBe(0);
+  });
+});
+
+describe('weekly verification history', () => {
+  it('keeps the first level and counts when another insert loses the order conflict', async () => {
+    const { orderId, verificationId } = await seed({});
+    await client`DELETE FROM verifications WHERE id=${verificationId}`;
+    const repo = new VerificationsRepository(db);
+    const riskCounts = {
+      confirmed: 2,
+      refused: 1,
+      no_reply: 0,
+      other_stores: 2,
+    };
+    const original = await repo.createForOrderIfAbsent({
+      orderId,
+      orgId: orgA,
+      riskLevel: 'risky',
+      riskCounts,
+    });
+    expect(original.created).toBe(true);
+    const retry = await repo.createForOrderIfAbsent({
+      orderId,
+      orgId: orgA,
+      riskLevel: null,
+      riskCounts: null,
+    });
+    expect(retry).toMatchObject({
+      created: false,
+      verification: {
+        id: original.verification.id,
+        riskLevel: 'risky',
+        riskCounts,
+      },
+    });
+  });
+
+  it('rejects invalid snapshot levels', async () => {
+    const { verificationId } = await seed({});
+    await expect(
+      client`UPDATE verifications SET risk_level='unknown' WHERE id=${verificationId}`,
+    ).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('counts an order once across deposits and dispatches, with UTC and store boundaries', async () => {
+    const store = randomUUID(),
+      excluded = randomUUID();
+    await client`CREATE TABLE integrations (id uuid PRIMARY KEY, org_id uuid, network_excluded boolean)`;
+    await client`INSERT INTO integrations VALUES (${store},${orgA},false),(${excluded},${orgA},true)`;
+    await client`CREATE TABLE verification_message_dispatches (verification_id uuid, org_id uuid, accepted_at timestamptz)`;
+    const monday = '2026-12-14T00:00:00Z';
+    const add = async (
+      level: 'reliable' | 'risky' | null,
+      status: 'confirmed' | 'canceled' | 'no_reply' | 'pending',
+      source: string | null = null,
+      options: Parameters<typeof seed>[0] = {},
+      country: string | null = 'EG',
+    ) => {
+      const item = await seed({
+        integrationId: store,
+        createdAt: monday,
+        status,
+        ...options,
+      });
+      await client`UPDATE orders SET customer_country=${country} WHERE id=${item.orderId}`;
+      await client`UPDATE verifications SET risk_level=${level}, cancellation_source=${source},
+        canceled_at=CASE WHEN status='canceled' THEN created_at + interval '1 hour' END WHERE id=${item.verificationId}`;
+      return item;
+    };
+    const first = await add('reliable', 'confirmed');
+    await add('reliable', 'canceled', 'customer');
+    await add('reliable', 'no_reply');
+    await add('reliable', 'pending');
+    const deposit = await add('risky', 'confirmed');
+    await add('risky', 'canceled', 'customer');
+    await add('risky', 'canceled', 'automatic_no_reply');
+    const held = await add('risky', 'canceled', 'merchant_duplicate');
+    await client`UPDATE verifications SET duplicate_of_order_id=${first.orderId} WHERE id=${held.verificationId}`;
+    const sent = await add('risky', 'canceled', 'merchant_no_reply');
+    await client`INSERT INTO verification_message_dispatches VALUES
+      (${sent.verificationId},${orgA},${monday}),
+      (${sent.verificationId},${orgA},${monday})`;
+    await client`INSERT INTO verification_deposits
+      (org_id,integration_id,verification_id,order_id,confirmation_cycle,amount_minor,currency,order_total_minor,amount_type,amount_value,overdue_hours,customer_confirmed_at,requested_at)
+      SELECT ${orgA},${store},${deposit.verificationId},${deposit.orderId},cycle,5000,'EGP',45000,'fixed',5000,24,now(),now() FROM generate_series(1,2) cycle`;
+    await add(null, 'confirmed');
+    await add('risky', 'confirmed', null, { isTest: true });
+    await add('risky', 'confirmed', null, {
+      externalOrderId: 'akeed-test-weekly',
+    });
+    await add('risky', 'confirmed', null, { integrationId: excluded });
+    await add('risky', 'confirmed', null, {
+      createdAt: '2026-09-27T23:59:59Z',
+    });
+    await add(
+      null,
+      'pending',
+      null,
+      { createdAt: '2026-09-28T00:00:00Z' },
+      null,
+    );
+    await add('reliable', 'confirmed', null, {}, 'SA');
+    const rows = (
+      await new AdminQueryRepository(db).weeklyCustomerHistory(
+        new Date('2026-12-19T12:00:00Z'),
+      )
+    ).map(weeklyHistoryMetrics);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toEqual({
+      week: '2026-12-14',
+      country: 'EG',
+      total: 10,
+      badged: { count: 9, rate: 0.9 },
+      reliable: {
+        total: 4,
+        confirmed: { count: 1, rate: 0.25 },
+        refused: { count: 1, rate: 0.25 },
+        no_reply: { count: 1, rate: 0.25 },
+      },
+      risky: {
+        total: 5,
+        confirmed: { count: 1, rate: 0.2 },
+        refused: { count: 1, rate: 0.2 },
+        no_reply: { count: 2, rate: 0.4 },
+        duplicate_held: { count: 1, rate: 0.2 },
+        deposit_requested: { count: 1, rate: 0.2 },
+        canceled_before_message: { count: 1, rate: 0.2 },
+      },
+    });
+    expect(rows[1]).toMatchObject({
+      week: '2026-12-14',
+      country: 'SA',
+      total: 1,
+      badged: { count: 1, rate: 1 },
+      reliable: { confirmed: { count: 1, rate: 1 } },
+      risky: { total: 0, confirmed: { count: 0, rate: null } },
+    });
+    expect(rows[2]).toMatchObject({
+      week: '2026-09-28',
+      country: null,
+      total: 1,
+      badged: { count: 0, rate: 0 },
+      reliable: { total: 0 },
+      risky: { total: 0 },
+    });
+    expect(JSON.stringify(rows)).not.toContain(phone);
   });
 });

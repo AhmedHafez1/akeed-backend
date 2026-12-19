@@ -34,3 +34,13 @@ export function addOtherStores(
         : 0,
   };
 }
+
+export type RiskLevel = 'reliable' | 'risky';
+
+// Same boundary as resolveCustomerRecord in the dashboard (trusted = reliable).
+export function customerRiskLevel(history: CustomerHistory): RiskLevel | null {
+  const bad = history.refused + history.no_reply;
+  const total = history.confirmed + bad;
+  if (!Number.isFinite(total) || total < 2) return null;
+  return bad * 3 >= total ? 'risky' : 'reliable';
+}
