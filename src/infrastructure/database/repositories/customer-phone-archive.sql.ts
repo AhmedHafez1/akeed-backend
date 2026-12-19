@@ -15,15 +15,16 @@ const RECORD_CHUNK = 500;
 /**
  * The counter an outcome row adds to, or null when it says nothing about the
  * customer (failed, blocked, on hold, sent, read, awaiting deposit, expired
- * and the other pending states). `delivered` counts as confirmed as well.
+ * and the other pending states). `delivered` only means the WhatsApp message
+ * arrived. Only `confirmed` records customer confirmation.
  */
 const OUTCOME_BUCKET = sql`CASE
-  WHEN c.status IN ('confirmed', 'delivered') THEN 'confirmed'
+  WHEN c.status = 'confirmed' THEN 'confirmed'
   WHEN c.status = 'no_reply' THEN 'no_reply'
   WHEN c.status = 'no_whatsapp' THEN 'no_whatsapp'
   WHEN c.status = 'canceled' THEN CASE
     WHEN c.cancellation_source = 'customer' THEN 'canceled_by_customer'
-    WHEN c.cancellation_source IN ('automatic_no_reply', 'merchant_no_reply') THEN 'no_reply'
+    WHEN c.cancellation_source IN ('automatic_no_reply', 'merchant_no_reply', 'automatic_deposit_overdue') THEN 'no_reply'
     WHEN c.cancellation_source = 'merchant_no_whatsapp' THEN 'no_whatsapp'
     ELSE 'canceled_other'
   END
@@ -40,7 +41,7 @@ export const PHONE_HISTORY_COUNTER_NAMES = [
   'canceled_other',
   'no_reply',
   'no_whatsapp',
-  'delivered',
+  'shipped',
   'stores',
 ] as const;
 
@@ -64,7 +65,7 @@ function eachCounter(each: (name: SQL) => SQL): SQL {
  */
 function countedOutcomeRows(where: SQL): SQL {
   return sql`(
-    SELECT c.phone_hash, c.phone_country, c.integration_id, c.status,
+    SELECT c.phone_hash, c.phone_country, c.integration_id, c.shipped_at,
       c.order_created_at,
       date_trunc('month', c.order_created_at AT TIME ZONE 'UTC')::date AS month,
       ${OUTCOME_BUCKET} AS bucket
@@ -88,7 +89,7 @@ const PHONE_HISTORY_COUNTERS = sql`
   (count(*) FILTER (WHERE x.bucket = 'canceled_other'))::int AS canceled_other,
   (count(*) FILTER (WHERE x.bucket = 'no_reply'))::int AS no_reply,
   (count(*) FILTER (WHERE x.bucket = 'no_whatsapp'))::int AS no_whatsapp,
-  (count(*) FILTER (WHERE x.status = 'delivered'))::int AS delivered,
+  (count(*) FILTER (WHERE x.shipped_at IS NOT NULL))::int AS shipped,
   count(DISTINCT x.integration_id)::int AS stores`;
 
 /**

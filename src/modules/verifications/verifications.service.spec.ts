@@ -1695,7 +1695,7 @@ describe('Customer track record and export', () => {
       canceled_other: 0,
       no_reply: 0,
       no_whatsapp: 0,
-      delivered: 0,
+      shipped: 0,
       stores: 0,
       ...partial,
     });

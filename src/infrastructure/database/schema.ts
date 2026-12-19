@@ -7060,7 +7060,7 @@ export const customerPhoneArchive = pgTable(
     canceledOther: integer('canceled_other').default(0).notNull(),
     noReply: integer('no_reply').default(0).notNull(),
     noWhatsapp: integer('no_whatsapp').default(0).notNull(),
-    delivered: integer().default(0).notNull(),
+    shipped: integer().default(0).notNull(),
     stores: integer().default(0).notNull(),
     firstSeenMonth: date('first_seen_month', { mode: 'string' }).notNull(),
     lastSeenMonth: date('last_seen_month', { mode: 'string' }).notNull(),
@@ -7091,10 +7091,7 @@ export const customerPhoneArchive = pgTable(
       'customer_phone_archive_no_whatsapp_check',
       sql`${table.noWhatsapp} >= 0`,
     ),
-    check(
-      'customer_phone_archive_delivered_check',
-      sql`${table.delivered} >= 0`,
-    ),
+    check('customer_phone_archive_delivered_check', sql`${table.shipped} >= 0`),
     check('customer_phone_archive_stores_check', sql`${table.stores} >= 0`),
     check(
       'customer_phone_archive_months_check',
