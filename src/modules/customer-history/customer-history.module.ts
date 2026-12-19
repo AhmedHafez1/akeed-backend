@@ -6,8 +6,12 @@ import { CUSTOMER_HISTORY_QUEUE } from './customer-history.constants';
 import { CustomerHistoryProcessor } from './customer-history.processor';
 import { CustomerHistoryScheduler } from './customer-history.scheduler';
 import { CustomerHistoryService } from './customer-history.service';
+import { CustomerPhoneExclusionsService } from './customer-phone-exclusions.service';
 
-/** Saves how each real order ended, per customer phone. No routes. */
+/**
+ * Saves how each real order ended, per customer phone, and which phones are
+ * merchants' own. No routes.
+ */
 @Module({
   imports: [
     ConfigModule,
@@ -16,6 +20,7 @@ import { CustomerHistoryService } from './customer-history.service';
   ],
   providers: [
     CustomerHistoryService,
+    CustomerPhoneExclusionsService,
     CustomerHistoryProcessor,
     CustomerHistoryScheduler,
   ],

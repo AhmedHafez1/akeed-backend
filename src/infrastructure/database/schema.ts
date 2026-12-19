@@ -849,6 +849,9 @@ export const integrations = pgTable(
     // rewritten, so editing the number later does not change the allowance.
     allowanceCountryCode: varchar('allowance_country_code', { length: 2 }),
     shopPhone: text('shop_phone'),
+    // Staff-only: the store's orders never count in other stores' customer
+    // history. Never merchant-editable and never in an API response.
+    networkExcluded: boolean('network_excluded').default(false).notNull(),
     // The shop's email read from Shopify, where usage alerts go for an
     // embedded store. NULL until the shop profile is read again.
     notificationEmail: text('notification_email'),
@@ -7062,6 +7065,13 @@ export const customerPhoneArchive = pgTable(
     noWhatsapp: integer('no_whatsapp').default(0).notNull(),
     shipped: integer().default(0).notNull(),
     stores: integer().default(0).notNull(),
+    // What the phone's deleted stores may show other stores: each eligible
+    // store's latest three confirmed, refused or no-reply outcomes.
+    netOrders: integer('net_orders').default(0).notNull(),
+    netConfirmed: integer('net_confirmed').default(0).notNull(),
+    netRefused: integer('net_refused').default(0).notNull(),
+    netNoReply: integer('net_no_reply').default(0).notNull(),
+    netStores: integer('net_stores').default(0).notNull(),
     firstSeenMonth: date('first_seen_month', { mode: 'string' }).notNull(),
     lastSeenMonth: date('last_seen_month', { mode: 'string' }).notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
@@ -7093,11 +7103,48 @@ export const customerPhoneArchive = pgTable(
     ),
     check('customer_phone_archive_delivered_check', sql`${table.shipped} >= 0`),
     check('customer_phone_archive_stores_check', sql`${table.stores} >= 0`),
+    ...(
+      [
+        ['net_orders', table.netOrders],
+        ['net_confirmed', table.netConfirmed],
+        ['net_refused', table.netRefused],
+        ['net_no_reply', table.netNoReply],
+        ['net_stores', table.netStores],
+      ] as const
+    ).map(([name, column]) =>
+      check(`customer_phone_archive_${name}_check`, sql`${column} >= 0`),
+    ),
     check(
       'customer_phone_archive_months_check',
       sql`extract(day FROM ${table.firstSeenMonth}) = 1 AND extract(day FROM ${table.lastSeenMonth}) = 1 AND ${table.firstSeenMonth} <= ${table.lastSeenMonth}`,
     ),
     depositServicePolicy('Service role manages customer phone archive'),
+  ],
+).enableRLS();
+
+/**
+ * Hashes of merchants' own numbers (an integration's WhatsApp or shop phone).
+ * A daily job adds them and never removes one, so a number a merchant once
+ * used never counts as a customer in another store's history.
+ */
+export const customerPhoneExclusions = pgTable(
+  'customer_phone_exclusions',
+  {
+    phoneHash: text('phone_hash').primaryKey().notNull(),
+    source: text().notNull(),
+    firstSeenAt: depositTimestamp('first_seen_at').defaultNow().notNull(),
+    refreshedAt: depositTimestamp('refreshed_at').defaultNow().notNull(),
+  },
+  (table) => [
+    check(
+      'customer_phone_exclusions_hash_check',
+      sql`${table.phoneHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      'customer_phone_exclusions_source_check',
+      sql`${table.source} IN ('merchant_whatsapp_phone', 'shop_phone')`,
+    ),
+    depositServicePolicy('Service role manages customer phone exclusions'),
   ],
 ).enableRLS();
 

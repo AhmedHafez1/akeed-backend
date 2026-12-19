@@ -35,6 +35,8 @@ beforeAll(async () => {
     tables.verificationDeposits,
     tables.customerOrderOutcomes,
     tables.customerPhoneArchive,
+    // Read by the archive fold.
+    tables.customerPhoneExclusions,
   ];
   for (const table of needed) {
     const name = (table as unknown as Record<symbol, string>)[
