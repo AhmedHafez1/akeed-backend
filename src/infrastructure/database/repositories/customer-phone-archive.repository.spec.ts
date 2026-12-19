@@ -48,7 +48,7 @@ describe('CustomerPhoneArchiveRepository.findPhoneHistory', () => {
         canceled_other: 0,
         no_reply: 0,
         no_whatsapp: 0,
-        delivered: 1,
+        shipped: 1,
         stores: 2,
       },
     ]);
@@ -60,7 +60,7 @@ describe('CustomerPhoneArchiveRepository.findPhoneHistory', () => {
       canceled_other: 0,
       no_reply: 0,
       no_whatsapp: 0,
-      delivered: 1,
+      shipped: 1,
       stores: 2,
     });
   });

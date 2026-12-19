@@ -718,7 +718,7 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       'canceled_other',
       'no_reply',
       'no_whatsapp',
-      'delivered',
+      'shipped',
       'stores',
     ] as const;
     type Counter = (typeof COUNTERS)[number];
@@ -785,16 +785,12 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
         [string, string | null, Partial<Record<Counter, number>> | null]
       > = [
         ['confirmed', null, { orders: 1, confirmed: 1 }],
-        ['delivered', null, { orders: 1, confirmed: 1, delivered: 1 }],
+        ['delivered', null, null],
         ['canceled', 'customer', { orders: 1, canceled_by_customer: 1 }],
         ['canceled', 'automatic_no_reply', { orders: 1, no_reply: 1 }],
         ['canceled', 'merchant_no_reply', { orders: 1, no_reply: 1 }],
         ['canceled', 'merchant_no_whatsapp', { orders: 1, no_whatsapp: 1 }],
-        [
-          'canceled',
-          'automatic_deposit_overdue',
-          { orders: 1, canceled_other: 1 },
-        ],
+        ['canceled', 'automatic_deposit_overdue', { orders: 1, no_reply: 1 }],
         ['canceled', 'store', { orders: 1, canceled_other: 1 }],
         ['canceled', 'merchant_duplicate', { orders: 1, canceled_other: 1 }],
         [
@@ -1046,9 +1042,8 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
 
         expect(await read([phone])).toEqual([
           zero({
-            orders: 4,
-            confirmed: 2,
-            delivered: 1,
+            orders: 3,
+            confirmed: 1,
             canceled_by_customer: 1,
             no_whatsapp: 1,
             stores: 2,
@@ -1060,11 +1055,15 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
       it('reads the same counts from the archive after the store is deleted', async () => {
         const store = await seedStore('read-archive');
         const phones = [uniquePhone(), uniquePhone()];
-        await addOrder(store, { phone: phones[0], status: 'confirmed' });
+        await addOrder(store, { phone: phones[0], status: 'delivered' });
+        const shipped = await addOrder(store, {
+          phone: phones[0],
+          status: 'confirmed',
+        });
         await addOrder(store, {
           phone: phones[0],
           status: 'canceled',
-          cancellationSource: 'automatic_no_reply',
+          cancellationSource: 'automatic_deposit_overdue',
         });
         await addOrder(store, {
           phone: phones[1],
@@ -1073,6 +1072,10 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
         });
         await addOrder(store, { phone: phones[1], status: 'no_reply' });
         await history.sync();
+        await client.unsafe(
+          `UPDATE "${namespace}".customer_order_outcomes SET shipped_at = now() WHERE order_id = $1`,
+          [shipped.orderId],
+        );
         const before = await read(phones);
 
         await deletion.deleteStoreData(store, { scope: 'organization' });
@@ -1080,7 +1083,7 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
         expect(await outcomeRows(store)).toBe(0);
         expect(await read(phones)).toEqual(before);
         expect(before).toEqual([
-          zero({ orders: 2, confirmed: 1, no_reply: 1, stores: 1 }),
+          zero({ orders: 2, confirmed: 1, no_reply: 1, shipped: 1, stores: 1 }),
           zero({ orders: 2, canceled_other: 1, no_reply: 1, stores: 1 }),
         ]);
       });
@@ -2013,7 +2016,7 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
     });
   });
 
-  describe('migration 0135', () => {
+  describe('migrations 0135 and 0136', () => {
     const migration = readFileSync(
       resolve(__dirname, '../drizzle/0135_customer_phone_archive.sql'),
       'utf8',
@@ -2031,6 +2034,18 @@ describe('store data deletion and webhook retention (isolated PostgreSQL)', () =
         for (const statement of migration.split('--> statement-breakpoint'))
           if (statement.trim()) await client.unsafe(statement);
 
+      await client.unsafe(
+        readFileSync(
+          resolve(
+            __dirname,
+            '../drizzle/0136_customer_phone_archive_shipped.sql',
+          ),
+          'utf8',
+        ),
+      );
+      await client.unsafe(
+        `SELECT shipped FROM "${namespace}".customer_phone_archive LIMIT 0`,
+      );
       const [table] = await client<Array<{ secured: boolean }>>`
         SELECT c.relrowsecurity AS secured FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
